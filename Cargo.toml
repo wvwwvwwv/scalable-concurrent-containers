@@ -2,12 +2,12 @@
 name = "scc"
 description = "A collection of high-performance containers providing both asynchronous and synchronous interfaces"
 documentation = "https://docs.rs/scc"
-version = "3.4.8"
+version = "3.4.9"
 authors = ["wvwwvwwv <wvwwvwwv@me.com>"]
 edition = "2024"
 rust-version = "1.85.0"
 readme = "README.md"
-repository = "https://github.com/wvwwvwwv/scalable-concurrent-containers/"
+repository = "https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/"
 license = "Apache-2.0"
 categories = ["asynchronous", "caching", "concurrency", "data-structures"]
 keywords = ["async", "cache", "concurrent", "hashmap", "tree"]

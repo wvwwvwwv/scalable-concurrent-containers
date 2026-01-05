@@ -2,7 +2,6 @@
 
 [![Cargo](https://img.shields.io/crates/v/scc)](https://crates.io/crates/scc)
 ![Crates.io](https://img.shields.io/crates/l/scc)
-![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/wvwwvwwv/scalable-concurrent-containers/scc.yml?branch=main)
 
 A collection of high-performance containers providing both asynchronous and synchronous interfaces.
 
@@ -328,4 +327,4 @@ The expected tail latency of a distribution of latencies of 1048576 insertion op
 
 - [Results on Intel Xeon (48 cores, avx2)](https://codeberg.org/wvwwvwwv/conc-map-bench).
 
-## [Changelog](https://github.com/wvwwvwwv/scalable-concurrent-containers/blob/main/CHANGELOG.md)
+## [Changelog](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/src/branch/main/CHANGELOG.md)
