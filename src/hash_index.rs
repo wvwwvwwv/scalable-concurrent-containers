@@ -2082,8 +2082,8 @@ where
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Iter")
-            .field("current_index", &self.index)
-            .field("current_entry_ptr", &self.entry_ptr)
+            .field("current_bucket_index", &self.index)
+            .field("current_index_in_bucket", &self.entry_ptr.index())
             .finish()
     }
 }

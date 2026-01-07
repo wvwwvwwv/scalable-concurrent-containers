@@ -1448,7 +1448,6 @@ pub(super) const MAXIMUM_CAPACITY_LIMIT: usize = 1_usize << (usize::BITS - 2);
 pub(super) const RESIZING: usize = 1_usize << (usize::BITS - 1);
 
 /// [`LockedBucket`] has exclusive access to a [`Bucket`].
-#[derive(Debug)]
 pub(crate) struct LockedBucket<K, V, L: LruList, const TYPE: char> {
     /// Holds an exclusive lock on the [`Bucket`].
     pub writer: Writer<K, V, L, TYPE>,

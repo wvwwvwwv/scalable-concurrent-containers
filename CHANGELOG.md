@@ -6,6 +6,7 @@
 3.4.9
 
 * Migrate to [`codeberg`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers).
+* Better `Hash*` OOM handling.
 
 3.4.8
 

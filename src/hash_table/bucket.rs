@@ -1,5 +1,4 @@
 use std::cell::UnsafeCell;
-use std::fmt::{self, Debug};
 use std::mem::{MaybeUninit, forget, needs_drop};
 use std::ops::{Deref, Index};
 use std::ptr::{self, NonNull, from_ref};
@@ -20,10 +19,10 @@ use crate::async_helper::AsyncGuard;
 pub struct Bucket<K, V, L: LruList, const TYPE: char> {
     /// Number of entries in the [`Bucket`].
     len: AtomicUsize,
-    /// [`Bucket`] metadata.
-    metadata: Metadata<K, V, BUCKET_LEN>,
     /// Reader-writer lock.
     rw_lock: Lock,
+    /// [`Bucket`] metadata.
+    metadata: Metadata<K, V, BUCKET_LEN>,
     /// The LRU list of the [`Bucket`].
     lru_list: L,
 }
@@ -44,13 +43,11 @@ pub const BUCKET_LEN: usize = u32::BITS as usize;
 pub struct DataBlock<K, V, const LEN: usize>([UnsafeCell<MaybeUninit<(K, V)>>; LEN]);
 
 /// [`Writer`] holds an exclusive lock on a [`Bucket`].
-#[derive(Debug)]
 pub struct Writer<K, V, L: LruList, const TYPE: char> {
     bucket_ptr: NonNull<Bucket<K, V, L, TYPE>>,
 }
 
 /// [`Reader`] holds a shared lock on a [`Bucket`].
-#[derive(Debug)]
 pub struct Reader<K, V, L: LruList, const TYPE: char> {
     bucket_ptr: NonNull<Bucket<K, V, L, TYPE>>,
 }
@@ -85,21 +82,21 @@ pub trait LruList: 'static + Default {
 }
 
 /// [`DoublyLinkedList`] is an array of `(u8, u8)` implementing [`LruList`].
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct DoublyLinkedList([UnsafeCell<(u8, u8)>; BUCKET_LEN]);
 
 /// [`Metadata`] is a collection of metadata fields of [`Bucket`] and [`LinkedBucket`].
 struct Metadata<K, V, const LEN: usize> {
-    /// Linked list of entries.
-    link: AtomicShared<LinkedBucket<K, V>>,
     /// Occupied slot bitmap.
     occupied_bitmap: AtomicU32,
-    /// Removed slot bitmap, or the 1-based index of the most recently used entry if
-    /// `TYPE = CACHE` where `0` represents `nil`.
+    /// Removed slot bitmap, or the 1-based index of the most recently used entry where `0`
+    /// represents `nil` if `TYPE = CACHE`.
     removed_bitmap: AtomicU32,
     /// Partial hash array for fast hash lookup, or the epoch when the corresponding entry was
     /// removed if `TYPE = INDEX`.
-    partial_hash_array: [UnsafeCell<u8>; LEN],
+    partial_hash_array: UnsafeCell<[u8; LEN]>,
+    /// Linked list of entries.
+    link: AtomicShared<LinkedBucket<K, V>>,
 }
 
 /// The size of the linked data block.
@@ -110,10 +107,10 @@ const LINKED_BUCKET_LEN: usize = BUCKET_LEN / 4;
 struct LinkedBucket<K, V> {
     /// [`LinkedBucket`] metadata.
     metadata: Metadata<K, V, LINKED_BUCKET_LEN>,
-    /// Own data block.
-    data_block: DataBlock<K, V, LINKED_BUCKET_LEN>,
     /// Previous [`LinkedBucket`].
     prev_link: AtomicPtr<LinkedBucket<K, V>>,
+    /// Own data block.
+    data_block: DataBlock<K, V, LINKED_BUCKET_LEN>,
 }
 
 impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
@@ -124,10 +121,10 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             len: AtomicUsize::new(0),
             rw_lock: Lock::default(),
             metadata: Metadata {
-                link: AtomicShared::default(),
                 occupied_bitmap: AtomicU32::default(),
                 removed_bitmap: AtomicU32::default(),
-                partial_hash_array: Default::default(),
+                partial_hash_array: UnsafeCell::new(Default::default()),
+                link: AtomicShared::default(),
             },
             lru_list: L::default(),
         }
@@ -147,6 +144,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         hash: u64,
         entry: (K, V),
     ) -> EntryPtr<K, V, TYPE> {
+        let partial_hash = Self::partial_hash(hash);
         let occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
         let occupied_bitmap = if TYPE == INDEX
             && occupied_bitmap == u32::MAX
@@ -156,19 +154,19 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         } else {
             occupied_bitmap
         };
+
         let free_index = occupied_bitmap.trailing_ones() as usize;
         if free_index == BUCKET_LEN {
-            self.insert_overflow(hash, entry)
+            self.insert_overflow(partial_hash, entry)
         } else {
             self.insert_entry(
                 &self.metadata,
                 data_block_ref(data_block),
                 free_index,
                 occupied_bitmap,
-                hash,
+                partial_hash,
                 entry,
             );
-            self.len.store(self.len.load(Relaxed) + 1, Relaxed);
             EntryPtr {
                 link_ptr: ptr::null(),
                 index: free_index,
@@ -227,20 +225,16 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         self.len.store(self.len.load(Relaxed) - 1, Relaxed);
 
         if let Some(link) = link_ref(entry_ptr.link_ptr) {
-            self.write_cell(&link.metadata.partial_hash_array[entry_ptr.index], |h| {
-                *h = u8::from(guard.epoch());
-            });
-
+            link.metadata
+                .update_partial_hash(entry_ptr.index, u8::from(guard.epoch()));
             let mut removed_bitmap = link.metadata.removed_bitmap.load(Relaxed);
             debug_assert_eq!(removed_bitmap & (1_u32 << entry_ptr.index), 0);
 
             removed_bitmap |= 1_u32 << entry_ptr.index;
             link.metadata.removed_bitmap.store(removed_bitmap, Release);
         } else {
-            self.write_cell(&self.metadata.partial_hash_array[entry_ptr.index], |h| {
-                *h = u8::from(guard.epoch());
-            });
-
+            self.metadata
+                .update_partial_hash(entry_ptr.index, u8::from(guard.epoch()));
             let mut removed_bitmap = self.metadata.removed_bitmap.load(Relaxed);
             debug_assert_eq!(removed_bitmap & (1_u32 << entry_ptr.index), 0);
 
@@ -302,27 +296,41 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     pub(crate) fn reserve_slots(&self, additional: usize) {
         debug_assert!(self.rw_lock.is_locked(Relaxed));
 
-        let mut capacity =
-            BUCKET_LEN - self.metadata.occupied_bitmap.load(Relaxed).count_ones() as usize;
-        if capacity < additional {
-            let mut link_ptr = self.metadata.load_link();
-            while let Some(link) = link_ref(link_ptr) {
-                capacity += LINKED_BUCKET_LEN
-                    - link.metadata.occupied_bitmap.load(Relaxed).count_ones() as usize;
-                if capacity >= additional {
-                    return;
-                }
-                let mut next_link_ptr = link.metadata.load_link();
-                if next_link_ptr.is_null() {
-                    let new_link = unsafe { Shared::new_unchecked(LinkedBucket::new(None)) };
-                    new_link.prev_link.store(link_ptr.cast_mut(), Relaxed);
-                    next_link_ptr = new_link.as_ptr();
-                    link.metadata
-                        .link
-                        .swap((Some(new_link), Tag::None), Release);
-                }
-                link_ptr = next_link_ptr;
+        // This will panic if the addition overflows.
+        let required = additional.checked_add(self.len()).unwrap();
+        let mut capacity = BUCKET_LEN;
+        if capacity >= required {
+            return;
+        }
+
+        let mut link_ptr = self.metadata.load_link();
+        while let Some(link) = link_ref(link_ptr) {
+            capacity += LINKED_BUCKET_LEN;
+            if capacity >= required {
+                return;
             }
+            let new_link_ptr = link.metadata.load_link();
+            if new_link_ptr.is_null() {
+                break;
+            }
+            link_ptr = new_link_ptr;
+        }
+
+        // Allocate additional overflow buckets.
+        for _ in 0..(required - capacity).div_ceil(LINKED_BUCKET_LEN) {
+            let new_link = unsafe { Shared::new_unchecked(LinkedBucket::new(None)) };
+            let new_link_ptr = new_link.as_ptr();
+            if let Some(link) = link_ref(link_ptr) {
+                new_link.prev_link.store(link_ptr.cast_mut(), Relaxed);
+                link.metadata
+                    .link
+                    .swap((Some(new_link), Tag::None), Release);
+            } else {
+                self.metadata
+                    .link
+                    .swap((Some(new_link), Tag::None), Release);
+            }
+            link_ptr = new_link_ptr;
         }
     }
 
@@ -389,8 +397,33 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         }
     }
 
+    /// Returns the partial hash value of the given hash.
+    #[allow(clippy::cast_possible_truncation)]
+    #[inline]
+    const fn partial_hash(hash: u64) -> u8 {
+        hash as u8
+    }
+
+    /// Reads the data at the given index.
+    #[inline]
+    const fn read_data_block<const LEN: usize>(
+        data_block: &DataBlock<K, V, LEN>,
+        index: usize,
+    ) -> (K, V) {
+        unsafe { (*data_block.0[index].get()).as_ptr().read() }
+    }
+
+    /// Returns a mutable pointer to the slot in the [`DataBlock`].
+    #[inline]
+    const fn entry_ptr<const LEN: usize>(
+        data_block: &DataBlock<K, V, LEN>,
+        index: usize,
+    ) -> *mut (K, V) {
+        unsafe { (*data_block.0[index].get()).as_mut_ptr() }
+    }
+
     /// Inserts an entry into an overflow bucket.
-    fn insert_overflow(&self, hash: u64, entry: (K, V)) -> EntryPtr<K, V, TYPE> {
+    fn insert_overflow(&self, partial_hash: u8, entry: (K, V)) -> EntryPtr<K, V, TYPE> {
         let mut link_ptr = self.metadata.load_link();
         while let Some(link) = link_ref(link_ptr) {
             let occupied_bitmap = link.metadata.occupied_bitmap.load(Relaxed);
@@ -402,10 +435,9 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                     &link.data_block,
                     free_index,
                     occupied_bitmap,
-                    hash,
+                    partial_hash,
                     entry,
                 );
-                self.len.store(self.len.load(Relaxed) + 1, Relaxed);
                 return EntryPtr {
                     link_ptr,
                     index: free_index,
@@ -417,19 +449,12 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         // Insert a new `LinkedBucket` at the linked list head.
         let head = self.metadata.link.get_shared(Relaxed, fake_ref(self));
         let link = unsafe { Shared::new_unchecked(LinkedBucket::new(head)) };
-        self.write_cell(&link.data_block[0], |block| unsafe {
-            block.as_mut_ptr().write(entry);
-        });
-        self.write_cell(&link.metadata.partial_hash_array[0], |h| {
-            *h = Self::partial_hash(hash);
-        });
-        link.metadata.occupied_bitmap.store(1, Relaxed);
+        self.insert_entry(&link.metadata, &link.data_block, 0, 1, partial_hash, entry);
         if let Some(head) = link_ref(link.metadata.load_link()) {
             head.prev_link.store(link.as_ptr().cast_mut(), Relaxed);
         }
         let link_ptr = link.as_ptr();
         self.metadata.link.swap((Some(link), Tag::None), Release);
-        self.len.store(self.len.load(Relaxed) + 1, Relaxed);
         EntryPtr { link_ptr, index: 0 }
     }
 
@@ -441,22 +466,21 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         data_block: &DataBlock<K, V, LEN>,
         index: usize,
         occupied_bitmap: u32,
-        hash: u64,
+        partial_hash: u8,
         entry: (K, V),
     ) {
         debug_assert!(index < LEN);
         debug_assert_eq!(metadata.occupied_bitmap.load(Relaxed) & (1_u32 << index), 0);
 
-        self.write_cell(&data_block[index], |block| unsafe {
-            block.as_mut_ptr().write(entry);
-        });
-        self.write_cell(&metadata.partial_hash_array[index], |h| {
-            *h = Self::partial_hash(hash);
-        });
+        unsafe {
+            (*data_block[index].get()).as_mut_ptr().write(entry);
+        }
+        metadata.update_partial_hash(index, partial_hash);
         metadata.occupied_bitmap.store(
             occupied_bitmap | (1_u32 << index),
             if TYPE == INDEX { Release } else { Relaxed },
         );
+        self.len.store(self.len.load(Relaxed) + 1, Relaxed);
     }
 
     /// Clears unreachable entries.
@@ -506,7 +530,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         let current_epoch = guard.epoch();
         for i in 0..LEN {
-            if Epoch::try_from(*Self::read_cell(&metadata.partial_hash_array[i]))
+            if Epoch::try_from(metadata.read_partial_hash(i))
                 .is_ok_and(|e| e.in_same_generation(current_epoch))
             {
                 dropped_bitmap &= !(1_u32 << i);
@@ -537,7 +561,9 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     #[inline]
     fn drop_entry<const LEN: usize>(data_block: &DataBlock<K, V, LEN>, index: usize) {
         unsafe {
-            (*data_block[index].get()).as_mut_ptr().drop_in_place();
+            (*data_block.0.get_unchecked(index).get())
+                .as_mut_ptr()
+                .drop_in_place();
         }
     }
 
@@ -557,53 +583,6 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             }
         }
     }
-
-    /// Returns the partial hash value of the given hash.
-    #[allow(clippy::cast_possible_truncation)]
-    #[inline]
-    const fn partial_hash(hash: u64) -> u8 {
-        hash as u8
-    }
-
-    /// Reads the data at the given index.
-    #[inline]
-    const fn read_data_block<const LEN: usize>(
-        data_block: &DataBlock<K, V, LEN>,
-        index: usize,
-    ) -> (K, V) {
-        unsafe { (*data_block.0[index].get()).as_ptr().read() }
-    }
-
-    /// Returns a pointer to the slot in the [`DataBlock`].
-    #[inline]
-    const fn entry_ptr<const LEN: usize>(
-        data_block: &DataBlock<K, V, LEN>,
-        index: usize,
-    ) -> *const (K, V) {
-        Self::read_cell(&data_block.0[index]).as_ptr()
-    }
-
-    /// Returns a mutable pointer to the slot in the [`DataBlock`].
-    #[inline]
-    const fn entry_mut_ptr<const LEN: usize>(
-        data_block: &DataBlock<K, V, LEN>,
-        index: usize,
-    ) -> *mut (K, V) {
-        unsafe { (*data_block.0[index].get()).as_mut_ptr() }
-    }
-
-    /// Reads the cell.
-    #[inline]
-    const fn read_cell<T>(cell: &UnsafeCell<T>) -> &T {
-        unsafe { &*cell.get() }
-    }
-
-    /// Writes the cell.
-    #[inline]
-    fn write_cell<T, R, F: FnOnce(&mut T) -> R>(&self, cell: &UnsafeCell<T>, f: F) -> R {
-        debug_assert!(self.rw_lock.is_locked(Relaxed));
-        unsafe { f(&mut *cell.get()) }
-    }
 }
 
 impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
@@ -621,23 +600,26 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         Q: Equivalent<K> + ?Sized,
     {
         if self.len() != 0 {
-            if let Some((entry, _)) =
-                Self::search_data_block(&self.metadata, data_block_ref(data_block), key, hash)
-            {
+            let partial_hash = Self::partial_hash(hash);
+            if let Some((entry, _)) = Self::search_data_block(
+                &self.metadata,
+                data_block_ref(data_block),
+                key,
+                partial_hash,
+            ) {
                 return Some(entry);
             }
 
             let mut link_ptr = self.metadata.load_link();
             while let Some(link) = link_ref(link_ptr) {
                 if let Some((entry, _)) =
-                    Self::search_data_block(&link.metadata, &link.data_block, key, hash)
+                    Self::search_data_block(&link.metadata, &link.data_block, key, partial_hash)
                 {
                     return Some(entry);
                 }
                 link_ptr = link.metadata.load_link();
             }
         }
-
         None
     }
 
@@ -655,9 +637,13 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         Q: Equivalent<K> + ?Sized,
     {
         if self.len() != 0 {
-            if let Some((_, index)) =
-                Self::search_data_block(&self.metadata, data_block_ref(data_block), key, hash)
-            {
+            let partial_hash = Self::partial_hash(hash);
+            if let Some((_, index)) = Self::search_data_block(
+                &self.metadata,
+                data_block_ref(data_block),
+                key,
+                partial_hash,
+            ) {
                 return EntryPtr {
                     link_ptr: ptr::null(),
                     index,
@@ -667,7 +653,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             let mut current_link_ptr = self.metadata.load_link();
             while let Some(link) = link_ref(current_link_ptr) {
                 if let Some((_, index)) =
-                    Self::search_data_block(&link.metadata, &link.data_block, key, hash)
+                    Self::search_data_block(&link.metadata, &link.data_block, key, partial_hash)
                 {
                     return EntryPtr {
                         link_ptr: current_link_ptr,
@@ -686,7 +672,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         metadata: &Metadata<K, V, LEN>,
         data_block: &'g DataBlock<K, V, LEN>,
         key: &Q,
-        hash: u64,
+        partial_hash: u8,
     ) -> Option<(&'g (K, V), usize)>
     where
         Q: Equivalent<K> + ?Sized,
@@ -699,20 +685,21 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         };
 
         // Expect that the loop is vectorized by the compiler.
-        for i in 0..LEN {
-            if *Self::read_cell(&metadata.partial_hash_array[i]) != Self::partial_hash(hash) {
+        let partial_hash_array = unsafe { &*metadata.partial_hash_array.get() };
+        (0..LEN).for_each(|i| {
+            if unsafe { *partial_hash_array.get_unchecked(i) } != partial_hash {
                 bitmap &= !(1_u32 << i);
             }
-        }
+        });
 
-        let mut offset = bitmap.trailing_zeros();
-        while offset != u32::BITS {
-            let entry = unsafe { &*Self::entry_ptr(data_block, offset as usize) };
+        let mut index = bitmap.trailing_zeros();
+        while index != u32::BITS {
+            let entry = unsafe { &*Self::entry_ptr(data_block, index as usize) };
             if key.equivalent(&entry.0) {
-                return Some((entry, offset as usize));
+                return Some((entry, index as usize));
             }
-            bitmap &= !(1_u32 << offset);
-            offset = bitmap.trailing_zeros();
+            bitmap -= 1_u32 << index;
+            index = bitmap.trailing_zeros();
         }
 
         None
@@ -730,7 +717,7 @@ impl<K, V, const LEN: usize> Index<usize> for DataBlock<K, V, LEN> {
 
     #[inline]
     fn index(&self, index: usize) -> &Self::Output {
-        &self.0[index]
+        unsafe { self.0.get_unchecked(index) }
     }
 }
 
@@ -800,9 +787,9 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
         debug_assert!(poisoned);
 
         if (TYPE != INDEX || !needs_drop::<(K, V)>()) && !self.metadata.link.is_null(Relaxed) {
-            // In case `TYPE == INDEX`, overflow buckets may contain removed entries that may be
-            // still accessible to readers; those `(K, V)` that need `drop` should be dropped in
-            // `drop_entries`.
+            // In case `TYPE == INDEX`, `(K, V)` that need `drop` should be dropped in
+            // `drop_entries` to make sure that they are dropped before the container is dropped;
+            // they should never be passed to the garbage collector.
             let mut link = self.metadata.link.swap((None, Tag::None), Acquire).0;
             while let Some(current) = link {
                 link = current.metadata.link.swap((None, Tag::None), Acquire).0;
@@ -916,15 +903,21 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
         self.index != BUCKET_LEN
     }
 
+    /// Returns the current index.
+    #[inline]
+    pub(crate) const fn index(&self) -> usize {
+        self.index
+    }
+
     /// Gets the partial hash value of the entry.
     ///
     /// The [`EntryPtr`] must point to a valid entry.
     #[inline]
     pub(crate) const fn partial_hash<L: LruList>(&self, bucket: &Bucket<K, V, L, TYPE>) -> u8 {
         if let Some(link) = link_ref(self.link_ptr) {
-            *Bucket::<K, V, L, TYPE>::read_cell(&link.metadata.partial_hash_array[self.index])
+            link.metadata.read_partial_hash(self.index)
         } else {
-            *Bucket::<K, V, L, TYPE>::read_cell(&bucket.metadata.partial_hash_array[self.index])
+            bucket.metadata.read_partial_hash(self.index)
         }
     }
 
@@ -954,9 +947,9 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
         _writer: &Writer<K, V, L, TYPE>,
     ) -> &mut (K, V) {
         let entry_ptr = if let Some(link) = link_ref(self.link_ptr) {
-            Bucket::<K, V, L, TYPE>::entry_mut_ptr(&link.data_block, self.index)
+            Bucket::<K, V, L, TYPE>::entry_ptr(&link.data_block, self.index)
         } else {
-            Bucket::<K, V, L, TYPE>::entry_mut_ptr(data_block_ref(data_block), self.index)
+            Bucket::<K, V, L, TYPE>::entry_ptr(data_block_ref(data_block), self.index)
         };
         unsafe { &mut (*entry_ptr) }
     }
@@ -1054,16 +1047,6 @@ impl<K, V, const TYPE: char> Clone for EntryPtr<K, V, TYPE> {
     }
 }
 
-impl<K, V, const TYPE: char> Debug for EntryPtr<K, V, TYPE> {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EntryPtr")
-            .field("link_ptr", &self.link_ptr)
-            .field("index", &self.index)
-            .finish()
-    }
-}
-
 unsafe impl<K: Send, V: Send, const TYPE: char> Send for EntryPtr<K, V, TYPE> {}
 unsafe impl<K: Send + Sync, V: Send + Sync, const TYPE: char> Sync for EntryPtr<K, V, TYPE> {}
 
@@ -1072,14 +1055,14 @@ impl LruList for () {}
 impl DoublyLinkedList {
     /// Reads the slot.
     #[inline]
-    const fn read(&self, index: usize) -> (u8, u8) {
-        unsafe { *self.0[index].get() }
+    fn read(&self, index: usize) -> (u8, u8) {
+        unsafe { *self.0.get_unchecked(index).get() }
     }
 
     /// Writes the slot.
     #[inline]
     fn write<R, F: FnOnce(&mut (u8, u8)) -> R>(&self, index: usize, f: F) -> R {
-        unsafe { f(&mut *self.0[index].get()) }
+        unsafe { f(&mut *self.0.get_unchecked(index).get()) }
     }
 }
 
@@ -1217,6 +1200,24 @@ unsafe impl Send for DoublyLinkedList {}
 unsafe impl Sync for DoublyLinkedList {}
 
 impl<K, V, const LEN: usize> Metadata<K, V, LEN> {
+    /// Returns the partial hash at the given index.
+    #[inline]
+    const fn read_partial_hash(&self, index: usize) -> u8 {
+        unsafe { self.partial_hash_array.get().cast::<u8>().add(index).read() }
+    }
+
+    /// Updates the partial hash at the given index.
+    #[inline]
+    const fn update_partial_hash(&self, index: usize, partial_hash: u8) {
+        unsafe {
+            self.partial_hash_array
+                .get()
+                .cast::<u8>()
+                .add(index)
+                .write(partial_hash);
+        }
+    }
+
     /// Loads the linked bucket pointer.
     #[inline]
     fn load_link(&self) -> *const LinkedBucket<K, V> {
@@ -1233,28 +1234,21 @@ impl<K, V> LinkedBucket<K, V> {
     fn new(next: Option<Shared<LinkedBucket<K, V>>>) -> Self {
         let mut bucket = Self {
             metadata: Metadata {
-                link: AtomicShared::default(),
                 occupied_bitmap: AtomicU32::default(),
                 removed_bitmap: AtomicU32::default(),
-                partial_hash_array: Default::default(),
+                partial_hash_array: UnsafeCell::new(Default::default()),
+                link: AtomicShared::default(),
             },
+            prev_link: AtomicPtr::default(),
             data_block: unsafe {
                 #[allow(clippy::uninit_assumed_init)]
                 MaybeUninit::uninit().assume_init()
             },
-            prev_link: AtomicPtr::default(),
         };
         if let Some(next) = next {
             bucket.metadata.link = AtomicShared::from(next);
         }
         bucket
-    }
-}
-
-impl<K, V> Debug for LinkedBucket<K, V> {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LinkedBucket").finish()
     }
 }
 
