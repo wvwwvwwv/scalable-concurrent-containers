@@ -684,10 +684,10 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             metadata.occupied_bitmap.load(Relaxed)
         };
 
-        // Expect that the loop is vectorized by the compiler.
+        // Expect that the loop is vectorized by the compiler (https://godbolt.org/z/bcWYsaPbY).
         let partial_hash_array = unsafe { &*metadata.partial_hash_array.get() };
         (0..LEN).for_each(|i| {
-            if unsafe { *partial_hash_array.get_unchecked(i) } != partial_hash {
+            if partial_hash_array[i] != partial_hash {
                 bitmap &= !(1_u32 << i);
             }
         });
