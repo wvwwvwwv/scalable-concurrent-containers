@@ -1,6 +1,6 @@
 use std::cell::UnsafeCell;
 use std::mem::{MaybeUninit, forget, needs_drop};
-use std::ops::{Deref, Index};
+use std::ops::Deref;
 use std::ptr::{self, NonNull, from_ref};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize};
@@ -195,7 +195,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             link.metadata
                 .occupied_bitmap
                 .store(occupied_bitmap, Relaxed);
-            let removed = Self::read_data_block(&link.data_block, entry_ptr.index);
+            let removed = link.data_block.read_entry(entry_ptr.index);
             if occupied_bitmap == 0 && TYPE != INDEX {
                 entry_ptr.unlink(&self.metadata.link, link);
             }
@@ -211,7 +211,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             self.metadata
                 .occupied_bitmap
                 .store(occupied_bitmap & !(1_u32 << entry_ptr.index), Relaxed);
-            Self::read_data_block(data_block_ref(data_block), entry_ptr.index)
+            data_block_ref(data_block).read_entry(entry_ptr.index)
         }
     }
 
@@ -268,7 +268,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             self.metadata
                 .occupied_bitmap
                 .store(occupied_bitmap & !(1_u32 << evicted), Relaxed);
-            return Some(Self::read_data_block(data_block_ref(data_block), evicted));
+            return Some(data_block_ref(data_block).read_entry(evicted));
         }
 
         None
@@ -296,8 +296,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     pub(crate) fn reserve_slots(&self, additional: usize) {
         debug_assert!(self.rw_lock.is_locked(Relaxed));
 
-        // This will panic if the addition overflows.
-        let required = additional.checked_add(self.len()).unwrap();
+        let required = additional + self.len();
         let mut capacity = BUCKET_LEN;
         if capacity >= required {
             return;
@@ -347,9 +346,9 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         debug_assert!(self.rw_lock.is_locked(Relaxed));
 
         let entry = if let Some(link) = link_ref(from_entry_ptr.link_ptr) {
-            Self::read_data_block(&link.data_block, from_entry_ptr.index)
+            link.data_block.read_entry(from_entry_ptr.index)
         } else {
-            Self::read_data_block(data_block_ref(from_data_block), from_entry_ptr.index)
+            data_block_ref(from_data_block).read_entry(from_entry_ptr.index)
         };
         self.insert(data_block, hash, entry);
 
@@ -391,7 +390,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             let mut occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
             while occupied_bitmap != 0 {
                 let index = occupied_bitmap.trailing_zeros();
-                Self::drop_entry(data_block_ref(data_block), index as usize);
+                data_block_ref(data_block).drop_entry(index as usize);
                 occupied_bitmap -= 1_u32 << index;
             }
         }
@@ -402,24 +401,6 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     #[inline]
     const fn partial_hash(hash: u64) -> u8 {
         hash as u8
-    }
-
-    /// Reads the data at the given index.
-    #[inline]
-    const fn read_data_block<const LEN: usize>(
-        data_block: &DataBlock<K, V, LEN>,
-        index: usize,
-    ) -> (K, V) {
-        unsafe { (*data_block.0[index].get()).as_ptr().read() }
-    }
-
-    /// Returns a mutable pointer to the slot in the [`DataBlock`].
-    #[inline]
-    const fn entry_ptr<const LEN: usize>(
-        data_block: &DataBlock<K, V, LEN>,
-        index: usize,
-    ) -> *mut (K, V) {
-        unsafe { (*data_block.0[index].get()).as_mut_ptr() }
     }
 
     /// Inserts an entry into an overflow bucket.
@@ -473,7 +454,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         debug_assert_eq!(metadata.occupied_bitmap.load(Relaxed) & (1_u32 << index), 0);
 
         unsafe {
-            (*data_block[index].get()).as_mut_ptr().write(entry);
+            data_block.entry_ptr(index).cast_mut().write(entry);
         }
         metadata.update_partial_hash(index, partial_hash);
         metadata.occupied_bitmap.store(
@@ -549,22 +530,12 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         if needs_drop::<(K, V)>() {
             while dropped_bitmap != 0 {
                 let index = dropped_bitmap.trailing_zeros();
-                Self::drop_entry(data_block, index as usize);
+                data_block.drop_entry(index as usize);
                 dropped_bitmap -= 1_u32 << index;
             }
         }
 
         occupied_bitmap
-    }
-
-    /// Drops the data in place.
-    #[inline]
-    fn drop_entry<const LEN: usize>(data_block: &DataBlock<K, V, LEN>, index: usize) {
-        unsafe {
-            (*data_block.0.get_unchecked(index).get())
-                .as_mut_ptr()
-                .drop_in_place();
-        }
     }
 
     /// Removes the entry from the LRU linked list.
@@ -694,7 +665,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         let mut index = bitmap.trailing_zeros();
         while index != u32::BITS {
-            let entry = unsafe { &*Self::entry_ptr(data_block, index as usize) };
+            let entry = unsafe { &*data_block.entry_ptr(index as usize) };
             if key.equivalent(&entry.0) {
                 return Some((entry, index as usize));
             }
@@ -712,12 +683,25 @@ unsafe impl<K: Eq + Send + Sync, V: Send + Sync, L: LruList, const TYPE: char> S
 {
 }
 
-impl<K, V, const LEN: usize> Index<usize> for DataBlock<K, V, LEN> {
-    type Output = UnsafeCell<MaybeUninit<(K, V)>>;
-
+impl<K, V, const LEN: usize> DataBlock<K, V, LEN> {
+    /// Returns a pointer to the entry at the given index.
     #[inline]
-    fn index(&self, index: usize) -> &Self::Output {
-        unsafe { self.0.get_unchecked(index) }
+    const fn entry_ptr(&self, index: usize) -> *const (K, V) {
+        self.0[index].get().cast::<(K, V)>()
+    }
+
+    /// Reads the entry at the given index.
+    #[inline]
+    const fn read_entry(&self, index: usize) -> (K, V) {
+        unsafe { self.entry_ptr(index).read() }
+    }
+
+    /// Drops the entry at the given index.
+    #[inline]
+    fn drop_entry(&self, index: usize) {
+        unsafe {
+            self.entry_ptr(index).cast_mut().drop_in_place();
+        }
     }
 }
 
@@ -725,6 +709,14 @@ unsafe impl<K: Send, V: Send, const LEN: usize> Send for DataBlock<K, V, LEN> {}
 unsafe impl<K: Send + Sync, V: Send + Sync, const LEN: usize> Sync for DataBlock<K, V, LEN> {}
 
 impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
+    /// Creates a new [`Writer`] from a [`Bucket`].
+    #[inline]
+    pub(crate) const fn from_bucket(bucket: &Bucket<K, V, L, TYPE>) -> Writer<K, V, L, TYPE> {
+        Writer {
+            bucket_ptr: bucket_ptr(bucket),
+        }
+    }
+
     /// Locks the [`Bucket`] asynchronously.
     #[inline]
     pub(crate) async fn lock_async<'g>(
@@ -761,14 +753,6 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
             Ok(None)
         } else {
             Err(())
-        }
-    }
-
-    /// Creates a new [`Writer`] from a [`Bucket`].
-    #[inline]
-    pub(crate) const fn from_bucket(bucket: &Bucket<K, V, L, TYPE>) -> Writer<K, V, L, TYPE> {
-        Writer {
-            bucket_ptr: bucket_ptr(bucket),
         }
     }
 
@@ -897,6 +881,14 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
         }
     }
 
+    #[inline]
+    pub(crate) const fn clone(&self) -> Self {
+        Self {
+            link_ptr: self.link_ptr,
+            index: self.index,
+        }
+    }
+
     /// Returns `true` if the [`EntryPtr`] points to, or has pointed to, an occupied entry.
     #[inline]
     pub(crate) const fn is_valid(&self) -> bool {
@@ -930,9 +922,9 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
         data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
     ) -> &'e (K, V) {
         let entry_ptr = if let Some(link) = link_ref(self.link_ptr) {
-            Bucket::<K, V, (), TYPE>::entry_ptr(&link.data_block, self.index)
+            link.data_block.entry_ptr(self.index)
         } else {
-            Bucket::<K, V, (), TYPE>::entry_ptr(data_block_ref(data_block), self.index)
+            data_block_ref(data_block).entry_ptr(self.index)
         };
         unsafe { &(*entry_ptr) }
     }
@@ -947,11 +939,11 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
         _writer: &Writer<K, V, L, TYPE>,
     ) -> &mut (K, V) {
         let entry_ptr = if let Some(link) = link_ref(self.link_ptr) {
-            Bucket::<K, V, L, TYPE>::entry_ptr(&link.data_block, self.index)
+            link.data_block.entry_ptr(self.index)
         } else {
-            Bucket::<K, V, L, TYPE>::entry_ptr(data_block_ref(data_block), self.index)
+            data_block_ref(data_block).entry_ptr(self.index)
         };
-        unsafe { &mut (*entry_ptr) }
+        unsafe { &mut (*entry_ptr.cast_mut()) }
     }
 
     /// Moves the [`EntryPtr`] to point to the next occupied entry.
@@ -1034,16 +1026,6 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
         self.index = LINKED_BUCKET_LEN;
 
         false
-    }
-}
-
-impl<K, V, const TYPE: char> Clone for EntryPtr<K, V, TYPE> {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            link_ptr: self.link_ptr,
-            index: self.index,
-        }
     }
 }
 
@@ -1259,7 +1241,7 @@ impl<K, V> Drop for LinkedBucket<K, V> {
             let mut occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
             while occupied_bitmap != 0 {
                 let index = occupied_bitmap.trailing_zeros();
-                Bucket::<K, V, (), MAP>::drop_entry(&self.data_block, index as usize);
+                self.data_block.drop_entry(index as usize);
                 occupied_bitmap -= 1_u32 << index;
             }
         }
