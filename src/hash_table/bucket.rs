@@ -147,8 +147,10 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         let partial_hash = Self::partial_hash(hash);
         let occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
         let occupied_bitmap = if TYPE == INDEX
+            && partial_hash % 8 == 0
             && occupied_bitmap == u32::MAX
-            && self.metadata.removed_bitmap.load(Relaxed) != 0
+            && (self.metadata.removed_bitmap.load(Relaxed) != 0
+                || !self.metadata.link.is_null(Relaxed))
         {
             self.clear_unreachable_entries(data_block_ref(data_block))
         } else {
@@ -252,7 +254,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         debug_assert_eq!(TYPE, CACHE);
 
         let occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
-        if occupied_bitmap == 0b1111_1111_1111_1111_1111_1111_1111_1111 {
+        if occupied_bitmap == u32::MAX {
             self.len.store(self.len.load(Relaxed) - 1, Relaxed);
 
             let tail = self.metadata.removed_bitmap.load(Relaxed);
