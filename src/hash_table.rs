@@ -43,6 +43,7 @@ where
     fn bucket_array_var(&self) -> &AtomicShared<BucketArray<K, V, L, TYPE>>;
 
     /// Returns a reference to the current [`BucketArray`].
+    #[inline]
     fn bucket_array<'g>(&self, guard: &'g Guard) -> Option<&'g BucketArray<K, V, L, TYPE>> {
         unsafe {
             self.bucket_array_var()
@@ -59,15 +60,12 @@ where
 
     /// Calculates the bucket index from the supplied key.
     #[inline]
-    fn calculate_bucket_index<Q>(&self, key: &Q) -> usize
-    where
-        Q: Equivalent<K> + Hash + ?Sized,
-    {
+    fn calculate_bucket_index(&self, hash: u64) -> usize {
         unsafe {
             self.bucket_array_var()
                 .load(Acquire, &Guard::new())
                 .as_ref_unchecked()
-                .map_or(0, |a| a.bucket_index(self.hash(key)))
+                .map_or(0, |a| a.bucket_index(hash))
         }
     }
 
@@ -75,6 +73,7 @@ where
     fn minimum_capacity_var(&self) -> &AtomicUsize;
 
     /// Returns the current minimum allowed capacity.
+    #[inline]
     fn minimum_capacity(&self) -> usize {
         self.minimum_capacity_var().load(Relaxed) & (!RESIZING)
     }
@@ -82,6 +81,7 @@ where
     /// Returns the maximum capacity.
     ///
     /// The maximum capacity must be a power of `2`.
+    #[inline]
     fn maximum_capacity(&self) -> usize {
         MAXIMUM_CAPACITY_LIMIT
     }
@@ -1103,18 +1103,20 @@ where
         let rehashing_metadata = old_array.rehashing_metadata();
         let mut current = rehashing_metadata.load(Relaxed);
         loop {
-            if current >= old_array.len() || (current & (BUCKET_LEN - 1)) == BUCKET_LEN - 1 {
-                // Only `BUCKET_LEN` threads are allowed to rehash a `Bucket` at a moment.
+            if current >= old_array.len() || (current & (BUCKET_LEN * 2 - 1)) == BUCKET_LEN * 2 - 1
+            {
+                // Only `BUCKET_LEN * 2` concurrent threads are allowed to rehash `BUCKET_LEN * 2`
+                // buckets.
                 return None;
             }
             match rehashing_metadata.compare_exchange_weak(
                 current,
-                current + BUCKET_LEN + 1,
+                current + BUCKET_LEN * 2 + 1,
                 Acquire,
                 Relaxed,
             ) {
                 Ok(_) => {
-                    current &= !(BUCKET_LEN - 1);
+                    current &= !(BUCKET_LEN * 2 - 1);
                     return Some(current);
                 }
                 Err(result) => current = result,
@@ -1133,7 +1135,7 @@ where
         if success {
             // Keep the index as it is.
             let metadata = rehashing_metadata.fetch_sub(1, Release) - 1;
-            (metadata & (BUCKET_LEN - 1) == 0) && metadata >= old_array.len()
+            (metadata & (BUCKET_LEN * 2 - 1) == 0) && metadata >= old_array.len()
         } else {
             // On failure, `rehashing` reverts to its previous state.
             let mut current = rehashing_metadata.load(Relaxed);
@@ -1141,7 +1143,7 @@ where
                 let new = if current <= prev {
                     current - 1
                 } else {
-                    let refs = current & (BUCKET_LEN - 1);
+                    let refs = current & (BUCKET_LEN * 2 - 1);
                     prev | (refs - 1)
                 };
                 match rehashing_metadata.compare_exchange_weak(current, new, Release, Relaxed) {
@@ -1172,7 +1174,7 @@ where
                 });
 
                 for bucket_index in
-                    rehashing_guard.1..(rehashing_guard.1 + BUCKET_LEN).min(old_array.len())
+                    rehashing_guard.1..(rehashing_guard.1 + BUCKET_LEN * 2).min(old_array.len())
                 {
                     let old_bucket = rehashing_guard.0.bucket(bucket_index);
                     let writer = Writer::lock_async(old_bucket, async_guard).await;
@@ -1218,7 +1220,7 @@ where
                 });
 
                 for bucket_index in
-                    rehashing_guard.1..(rehashing_guard.1 + BUCKET_LEN).min(old_array.len())
+                    rehashing_guard.1..(rehashing_guard.1 + BUCKET_LEN * 2).min(old_array.len())
                 {
                     let old_bucket = rehashing_guard.0.bucket(bucket_index);
                     let writer = if TRY_LOCK {
@@ -1320,6 +1322,9 @@ where
             return;
         } else if current_array.has_linked_array() {
             // Cannot resize with a bucket array linked to the current bucket array.
+            return;
+        } else if self.minimum_capacity_var().load(Relaxed) >= RESIZING {
+            // The table is being resized.
             return;
         }
 
@@ -1678,6 +1683,7 @@ const fn from_index_to_range(from_len: usize, to_len: usize, from_index: usize) 
 }
 
 /// Turns a reference into a [`NonNull`] pointer.
+#[inline]
 const fn into_non_null<T: Sized>(t: &T) -> NonNull<T> {
     unsafe { NonNull::new_unchecked(from_ref(t).cast_mut()) }
 }

@@ -1480,7 +1480,8 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.calculate_bucket_index(key)
+        let hash = self.hash(key);
+        self.calculate_bucket_index(hash)
     }
 }
 
