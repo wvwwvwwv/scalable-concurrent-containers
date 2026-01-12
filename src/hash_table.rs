@@ -613,7 +613,7 @@ where
 
     /// Iterates over all the buckets in the [`HashTable`].
     ///
-    /// This method stops iterating when the closure returns `true`.
+    /// This method stops iterating when the closure returns `false`.
     #[inline]
     async fn for_each_writer_async<F>(
         &self,
@@ -665,8 +665,7 @@ where
                         bucket_index,
                         bucket_array: into_non_null(current_array),
                     };
-                    let stop = f(locked_bucket, &mut removed);
-                    if stop {
+                    if !f(locked_bucket, &mut removed) {
                         // Stop iterating over buckets.
                         start_index = current_array_len;
                         break;
@@ -695,7 +694,7 @@ where
 
     /// Iterates over all the buckets in the [`HashTable`].
     ///
-    /// This methods stops iterating when the closure returns `true`.
+    /// This methods stops iterating when the closure returns `false`.
     #[inline]
     fn for_each_writer_sync<F>(
         &self,
@@ -734,8 +733,7 @@ where
                         bucket_index,
                         bucket_array: into_non_null(current_array),
                     };
-                    let stop = f(locked_bucket, &mut removed);
-                    if stop {
+                    if !f(locked_bucket, &mut removed) {
                         // Stop iterating over buckets.
                         start_index = current_array_len;
                         break;
@@ -1600,9 +1598,9 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
                 *entry_ptr = EntryPtr::null();
                 if entry_ptr.move_to_next(&locked_bucket.writer) {
                     next_entry = Some(locked_bucket);
-                    return true;
+                    return false;
                 }
-                false
+                true
             })
             .await;
 
@@ -1641,9 +1639,9 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
             *entry_ptr = EntryPtr::null();
             if entry_ptr.move_to_next(&locked_bucket.writer) {
                 next_entry = Some(locked_bucket);
-                return true;
+                return false;
             }
-            false
+            true
         });
 
         next_entry

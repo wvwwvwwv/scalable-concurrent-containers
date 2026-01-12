@@ -459,10 +459,10 @@ where
                         locked_bucket,
                         entry_ptr,
                     });
-                    return true;
+                    return false;
                 }
             }
-            false
+            true
         })
         .await;
         entry
@@ -500,10 +500,10 @@ where
                         locked_bucket,
                         entry_ptr,
                     });
-                    return true;
+                    return false;
                 }
             }
-            false
+            true
         });
         entry
     }
@@ -1221,10 +1221,10 @@ where
                 };
                 if !f(consumable_entry) {
                     result = false;
-                    return true;
+                    return false;
                 }
             }
-            false
+            true
         })
         .await;
         result
@@ -1271,10 +1271,10 @@ where
                 };
                 if !f(consumable_entry) {
                     result = false;
-                    return true;
+                    return false;
                 }
             }
-            false
+            true
         });
         result
     }

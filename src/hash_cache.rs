@@ -924,10 +924,10 @@ where
                 };
                 if !f(consumable_entry) {
                     result = false;
-                    return true;
+                    return false;
                 }
             }
-            false
+            true
         })
         .await;
         result
@@ -974,10 +974,10 @@ where
                 };
                 if !f(consumable_entry) {
                     result = false;
-                    return true;
+                    return false;
                 }
             }
-            false
+            true
         });
         result
     }

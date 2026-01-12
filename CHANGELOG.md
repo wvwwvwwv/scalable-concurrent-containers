@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.4.11
+
+* Minor code cleanup.
+
 3.4.10
 
 * Minor `Hash*` performance improvements.

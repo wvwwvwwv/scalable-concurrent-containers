@@ -438,10 +438,10 @@ where
                         locked_bucket,
                         entry_ptr,
                     });
-                    return true;
+                    return false;
                 }
             }
-            false
+            true
         })
         .await;
         entry
@@ -480,10 +480,10 @@ where
                         locked_bucket,
                         entry_ptr,
                     });
-                    return true;
+                    return false;
                 }
             }
-            false
+            true
         });
         entry
     }
@@ -957,7 +957,7 @@ where
                     *removed = true;
                 }
             }
-            false
+            true
         })
         .await;
     }
@@ -998,7 +998,7 @@ where
                     *removed = true;
                 }
             }
-            false
+            true
         });
     }
 

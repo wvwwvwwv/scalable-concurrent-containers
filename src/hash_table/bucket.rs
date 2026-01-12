@@ -57,7 +57,7 @@ pub struct EntryPtr<K, V, const TYPE: char> {
     /// Pointer to a [`LinkedBucket`].
     link_ptr: *const LinkedBucket<K, V>,
     /// Index of the entry.
-    index: usize,
+    index: u32,
 }
 
 /// Doubly-linked list interfaces to efficiently manage least-recently-used entries.
@@ -157,8 +157,8 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             occupied_bitmap
         };
 
-        let free_index = occupied_bitmap.trailing_ones() as usize;
-        if free_index == BUCKET_LEN {
+        let free_index = occupied_bitmap.trailing_ones();
+        if free_index as usize == BUCKET_LEN {
             self.insert_overflow(partial_hash, entry)
         } else {
             self.insert_entry(
@@ -184,8 +184,8 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         entry_ptr: &mut EntryPtr<K, V, TYPE>,
     ) -> (K, V) {
         debug_assert_ne!(TYPE, INDEX);
-        debug_assert_ne!(entry_ptr.index, usize::MAX);
-        debug_assert_ne!(entry_ptr.index, BUCKET_LEN);
+        debug_assert_ne!(entry_ptr.index, u32::MAX);
+        debug_assert_ne!(entry_ptr.index as usize, BUCKET_LEN);
 
         self.len.store(self.len.load(Relaxed) - 1, Relaxed);
 
@@ -221,8 +221,8 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     #[inline]
     pub(crate) fn mark_removed(&self, entry_ptr: &mut EntryPtr<K, V, TYPE>, guard: &Guard) {
         debug_assert_eq!(TYPE, INDEX);
-        debug_assert_ne!(entry_ptr.index, usize::MAX);
-        debug_assert_ne!(entry_ptr.index, BUCKET_LEN);
+        debug_assert_ne!(entry_ptr.index, u32::MAX);
+        debug_assert_ne!(entry_ptr.index as usize, BUCKET_LEN);
 
         self.len.store(self.len.load(Relaxed) - 1, Relaxed);
 
@@ -260,7 +260,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             let tail = self.metadata.removed_bitmap.load(Relaxed);
             let evicted = if let Some((evicted, new_tail)) = self.lru_list.evict(tail) {
                 self.metadata.removed_bitmap.store(new_tail, Relaxed);
-                evicted as usize
+                u32::from(evicted)
             } else {
                 // Evict the first occupied entry.
                 0
@@ -280,8 +280,8 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     #[inline]
     pub(crate) fn update_lru_tail(&self, entry_ptr: &EntryPtr<K, V, TYPE>) {
         debug_assert_eq!(TYPE, CACHE);
-        debug_assert_ne!(entry_ptr.index, usize::MAX);
-        debug_assert_ne!(entry_ptr.index, BUCKET_LEN);
+        debug_assert_ne!(entry_ptr.index, u32::MAX);
+        debug_assert_ne!(entry_ptr.index as usize, BUCKET_LEN);
 
         if entry_ptr.link_ptr.is_null() {
             #[allow(clippy::cast_possible_truncation)]
@@ -319,7 +319,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         // Allocate additional overflow buckets.
         for _ in 0..(required - capacity).div_ceil(LINKED_BUCKET_LEN) {
-            let new_link = unsafe { Shared::new_unchecked(LinkedBucket::new(None)) };
+            let new_link = LinkedBucket::new(None);
             let new_link_ptr = new_link.as_ptr();
             if let Some(link) = link_ref(link_ptr) {
                 new_link.prev_link.store(link_ptr.cast_mut(), Relaxed);
@@ -392,7 +392,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             let mut occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
             while occupied_bitmap != 0 {
                 let index = occupied_bitmap.trailing_zeros();
-                data_block_ref(data_block).drop_entry(index as usize);
+                data_block_ref(data_block).drop_entry(index);
                 occupied_bitmap -= 1_u32 << index;
             }
         }
@@ -410,9 +410,9 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         let mut link_ptr = self.metadata.load_link();
         while let Some(link) = link_ref(link_ptr) {
             let occupied_bitmap = link.metadata.occupied_bitmap.load(Relaxed);
-            let free_index = occupied_bitmap.trailing_ones() as usize;
-            if free_index != LINKED_BUCKET_LEN {
-                debug_assert!(free_index < LINKED_BUCKET_LEN);
+            let free_index = occupied_bitmap.trailing_ones();
+            if free_index as usize != LINKED_BUCKET_LEN {
+                debug_assert!((free_index as usize) < LINKED_BUCKET_LEN);
                 self.insert_entry(
                     &link.metadata,
                     &link.data_block,
@@ -431,7 +431,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         // Insert a new `LinkedBucket` at the linked list head.
         let head = self.metadata.link.get_shared(Relaxed, fake_ref(self));
-        let link = unsafe { Shared::new_unchecked(LinkedBucket::new(head)) };
+        let link = LinkedBucket::new(head);
         self.insert_entry(&link.metadata, &link.data_block, 0, 1, partial_hash, entry);
         if let Some(head) = link_ref(link.metadata.load_link()) {
             head.prev_link.store(link.as_ptr().cast_mut(), Relaxed);
@@ -447,12 +447,12 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         &self,
         metadata: &Metadata<K, V, LEN>,
         data_block: &DataBlock<K, V, LEN>,
-        index: usize,
+        index: u32,
         occupied_bitmap: u32,
         partial_hash: u8,
         entry: (K, V),
     ) {
-        debug_assert!(index < LEN);
+        debug_assert!((index as usize) < LEN);
         debug_assert_eq!(metadata.occupied_bitmap.load(Relaxed) & (1_u32 << index), 0);
 
         unsafe {
@@ -482,7 +482,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                         && next_link_ptr.is_null()
                     {
                         debug_assert!(link.metadata.link.is_null(Relaxed));
-                        let unlinked = if let Some(prev) = unsafe { prev_link_ptr.as_ref() } {
+                        let unlinked = if let Some(prev) = link_ref(prev_link_ptr) {
                             prev.metadata.link.swap((None, Tag::None), Acquire).0
                         } else {
                             self.metadata.link.swap((None, Tag::None), Acquire).0
@@ -512,7 +512,8 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         let mut dropped_bitmap = metadata.removed_bitmap.load(Relaxed);
 
         let current_epoch = guard.epoch();
-        for i in 0..LEN {
+        #[allow(clippy::cast_possible_truncation)]
+        for i in 0..LEN as u32 {
             if Epoch::try_from(metadata.read_partial_hash(i))
                 .is_ok_and(|e| e.in_same_generation(current_epoch))
             {
@@ -520,7 +521,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             }
         }
 
-        // Store ordering: `occupied_bitmap` -> `release` -> `removed_bitmap`.
+        // Store order: `occupied_bitmap` -> `release` -> `removed_bitmap`.
         let occupied_bitmap = metadata.occupied_bitmap.load(Relaxed) & !dropped_bitmap;
         metadata.occupied_bitmap.store(occupied_bitmap, Release);
         let removed_bitmap = metadata.removed_bitmap.load(Relaxed) & !dropped_bitmap;
@@ -532,7 +533,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         if needs_drop::<(K, V)>() {
             while dropped_bitmap != 0 {
                 let index = dropped_bitmap.trailing_zeros();
-                data_block.drop_entry(index as usize);
+                data_block.drop_entry(index);
                 dropped_bitmap -= 1_u32 << index;
             }
         }
@@ -544,8 +545,8 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     #[inline]
     fn remove_from_lru_list(&self, entry_ptr: &EntryPtr<K, V, TYPE>) {
         debug_assert_eq!(TYPE, CACHE);
-        debug_assert_ne!(entry_ptr.index, usize::MAX);
-        debug_assert_ne!(entry_ptr.index, BUCKET_LEN);
+        debug_assert_ne!(entry_ptr.index, u32::MAX);
+        debug_assert_ne!(entry_ptr.index as usize, BUCKET_LEN);
 
         if entry_ptr.link_ptr.is_null() {
             #[allow(clippy::cast_possible_truncation)]
@@ -646,16 +647,11 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         data_block: &'g DataBlock<K, V, LEN>,
         key: &Q,
         partial_hash: u8,
-    ) -> Option<(&'g (K, V), usize)>
+    ) -> Option<(&'g (K, V), u32)>
     where
         Q: Equivalent<K> + ?Sized,
     {
-        let mut bitmap = if TYPE == INDEX {
-            // Load ordering: `removed_bitmap` -> `acquire` -> `occupied_bitmap`.
-            (!metadata.removed_bitmap.load(Acquire)) & metadata.occupied_bitmap.load(Acquire)
-        } else {
-            metadata.occupied_bitmap.load(Relaxed)
-        };
+        let mut bitmap = metadata.bitmap::<TYPE>();
 
         // Expect that the loop is vectorized by the compiler (https://godbolt.org/z/bcWYsaPbY).
         let partial_hash_array = unsafe { &*metadata.partial_hash_array.get() };
@@ -667,9 +663,9 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         let mut index = bitmap.trailing_zeros();
         while index != u32::BITS {
-            let entry = unsafe { &*data_block.entry_ptr(index as usize) };
+            let entry = unsafe { &*data_block.entry_ptr(index) };
             if key.equivalent(&entry.0) {
-                return Some((entry, index as usize));
+                return Some((entry, index));
             }
             bitmap -= 1_u32 << index;
             index = bitmap.trailing_zeros();
@@ -686,21 +682,28 @@ unsafe impl<K: Eq + Send + Sync, V: Send + Sync, L: LruList, const TYPE: char> S
 }
 
 impl<K, V, const LEN: usize> DataBlock<K, V, LEN> {
+    /// Creates a new [`DataBlock`].
+    #[allow(clippy::uninit_assumed_init)]
+    #[inline]
+    const fn new() -> DataBlock<K, V, LEN> {
+        DataBlock(unsafe { MaybeUninit::uninit().assume_init() })
+    }
+
     /// Returns a pointer to the entry at the given index.
     #[inline]
-    const fn entry_ptr(&self, index: usize) -> *const (K, V) {
-        self.0[index].get().cast::<(K, V)>()
+    const fn entry_ptr(&self, index: u32) -> *const (K, V) {
+        self.0[index as usize].get().cast::<(K, V)>()
     }
 
     /// Reads the entry at the given index.
     #[inline]
-    const fn read_entry(&self, index: usize) -> (K, V) {
+    const fn read_entry(&self, index: u32) -> (K, V) {
         unsafe { self.entry_ptr(index).read() }
     }
 
     /// Drops the entry at the given index.
     #[inline]
-    fn drop_entry(&self, index: usize) {
+    fn drop_entry(&self, index: u32) {
         unsafe {
             self.entry_ptr(index).cast_mut().drop_in_place();
         }
@@ -879,7 +882,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     pub(crate) const fn null() -> Self {
         Self {
             link_ptr: ptr::null(),
-            index: BUCKET_LEN,
+            index: u32::MAX - 1,
         }
     }
 
@@ -894,12 +897,12 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     /// Returns `true` if the [`EntryPtr`] points to, or has pointed to, an occupied entry.
     #[inline]
     pub(crate) const fn is_valid(&self) -> bool {
-        self.index != BUCKET_LEN
+        self.index != u32::MAX - 1
     }
 
     /// Returns the current index.
     #[inline]
-    pub(crate) const fn index(&self) -> usize {
+    pub(crate) const fn index(&self) -> u32 {
         self.index
     }
 
@@ -953,7 +956,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     /// Returns `true` if it successfully found the next occupied entry.
     #[inline]
     pub(crate) fn move_to_next<L: LruList>(&mut self, bucket: &Bucket<K, V, L, TYPE>) -> bool {
-        if self.index != usize::MAX {
+        if self.index != u32::MAX {
             if self.link_ptr.is_null() && self.next_entry::<L, BUCKET_LEN>(&bucket.metadata) {
                 return true;
             }
@@ -964,7 +967,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
             }
 
             // Fuse itself.
-            self.index = usize::MAX;
+            self.index = u32::MAX;
         }
 
         false
@@ -979,17 +982,17 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
         let prev_link_ptr = link.prev_link.load(Relaxed);
         let next = link.metadata.link.swap((None, Tag::None), Relaxed).0;
         if let Some(next) = next.as_ref() {
-            // Go to the next `Link`.
+            // Move the pointer to the next `Link`.
             next.prev_link.store(prev_link_ptr, Relaxed);
             self.link_ptr = next.as_ptr();
-            self.index = LINKED_BUCKET_LEN;
+            self.index = u32::MAX - 1;
         } else {
-            // Fuse the `EntryPtr`.
+            // Fuse the pointer.
             self.link_ptr = ptr::null();
-            self.index = usize::MAX;
+            self.index = u32::MAX;
         }
 
-        let unlinked = if let Some(prev) = unsafe { prev_link_ptr.as_ref() } {
+        let unlinked = if let Some(prev) = link_ref(prev_link_ptr) {
             prev.metadata.link.swap((next, Tag::None), Acquire).0
         } else {
             link_head.swap((next, Tag::None), Acquire).0
@@ -1006,26 +1009,23 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     #[inline]
     fn next_entry<L: LruList, const LEN: usize>(&mut self, metadata: &Metadata<K, V, LEN>) -> bool {
         // Search for the next occupied entry.
-        let current_index = if self.index == LEN { 0 } else { self.index + 1 };
+        let current_index = if self.index == u32::MAX - 1 {
+            0
+        } else {
+            self.index + 1
+        };
 
-        if current_index < LEN {
-            let bitmap = if TYPE == INDEX {
-                // Load order: `removed_bitmap` -> `acquire` -> `occupied_bitmap`.
-                (!metadata.removed_bitmap.load(Acquire) & metadata.occupied_bitmap.load(Acquire))
-                    & (!((1_u32 << current_index) - 1))
-            } else {
-                metadata.occupied_bitmap.load(Relaxed) & (!((1_u32 << current_index) - 1))
-            };
-
-            let next_index = bitmap.trailing_zeros() as usize;
-            if next_index < LEN {
+        if (current_index as usize) < LEN {
+            let bitmap = metadata.bitmap::<TYPE>() & (!((1_u32 << current_index) - 1));
+            let next_index = bitmap.trailing_zeros();
+            if (next_index as usize) < LEN {
                 self.index = next_index;
                 return true;
             }
         }
 
         self.link_ptr = metadata.load_link();
-        self.index = LINKED_BUCKET_LEN;
+        self.index = u32::MAX - 1;
 
         false
     }
@@ -1039,14 +1039,14 @@ impl LruList for () {}
 impl DoublyLinkedList {
     /// Reads the slot.
     #[inline]
-    fn read(&self, index: usize) -> (u8, u8) {
-        unsafe { *self.0.get_unchecked(index).get() }
+    fn read(&self, index: u32) -> (u8, u8) {
+        unsafe { *self.0.get_unchecked(index as usize).get() }
     }
 
     /// Writes the slot.
     #[inline]
-    fn write<R, F: FnOnce(&mut (u8, u8)) -> R>(&self, index: usize, f: F) -> R {
-        unsafe { f(&mut *self.0.get_unchecked(index).get()) }
+    fn write<R, F: FnOnce(&mut (u8, u8)) -> R>(&self, index: u32, f: F) -> R {
+        unsafe { f(&mut *self.0.get_unchecked(index as usize).get()) }
     }
 }
 
@@ -1056,24 +1056,24 @@ impl LruList for DoublyLinkedList {
         if tail == 0 {
             None
         } else {
-            let lru = self.read(tail as usize - 1).0;
+            let lru = self.read(tail - 1).0;
             let new_tail = if tail - 1 == u32::from(lru) {
                 // Reset the linked list.
                 0
             } else {
-                let new_lru = self.read(lru as usize).0;
+                let new_lru = self.read(u32::from(lru)).0;
                 {
                     #![allow(clippy::cast_possible_truncation)]
-                    self.write(new_lru as usize, |v| {
+                    self.write(u32::from(new_lru), |v| {
                         v.1 = tail as u8 - 1;
                     });
                 }
-                self.write(tail as usize - 1, |v| {
+                self.write(tail - 1, |v| {
                     v.0 = new_lru;
                 });
                 tail
             };
-            self.write(lru as usize, |v| {
+            self.write(u32::from(lru), |v| {
                 *v = (0, 0);
             });
             Some((lru, new_tail))
@@ -1083,32 +1083,32 @@ impl LruList for DoublyLinkedList {
     #[inline]
     fn remove(&self, tail: u32, entry: u8) -> Option<u32> {
         if tail == 0
-            || (self.read(entry as usize) == (0, 0)
+            || (self.read(u32::from(entry)) == (0, 0)
                 && (self.read(0) != (entry, entry) || (tail != 1 && tail != u32::from(entry) + 1)))
         {
             // The linked list is empty, or the entry is not a part of the linked list.
             return None;
         }
 
-        if self.read(entry as usize).0 == entry {
+        if self.read(u32::from(entry)).0 == entry {
             // It is the head and the only entry of the linked list.
             debug_assert_eq!(tail, u32::from(entry) + 1);
-            self.write(entry as usize, |v| {
+            self.write(u32::from(entry), |v| {
                 *v = (0, 0);
             });
             return Some(0);
         }
 
         // Adjust `prev -> current`.
-        let (prev, next) = self.read(entry as usize);
-        debug_assert_eq!(self.read(prev as usize).1, entry);
-        self.write(prev as usize, |v| {
+        let (prev, next) = self.read(u32::from(entry));
+        debug_assert_eq!(self.read(u32::from(prev)).1, entry);
+        self.write(u32::from(prev), |v| {
             v.1 = next;
         });
 
         // Adjust `next -> current`.
-        debug_assert_eq!(self.read(next as usize).0, entry);
-        self.write(next as usize, |v| {
+        debug_assert_eq!(self.read(u32::from(next)).0, entry);
+        self.write(u32::from(next), |v| {
             v.0 = prev;
         });
 
@@ -1118,7 +1118,7 @@ impl LruList for DoublyLinkedList {
         } else {
             None
         };
-        self.write(entry as usize, |v| {
+        self.write(u32::from(entry), |v| {
             *v = (0, 0);
         });
 
@@ -1132,45 +1132,45 @@ impl LruList for DoublyLinkedList {
             return None;
         } else if tail == 0 {
             // The linked list is empty.
-            self.write(entry as usize, |v| {
+            self.write(u32::from(entry), |v| {
                 *v = (entry, entry);
             });
             return Some(u32::from(entry) + 1);
         }
 
         // Remove the entry from the linked list only if it is a part of it.
-        if self.read(entry as usize) != (0, 0) || (self.read(0) == (entry, entry) && tail == 1) {
+        if self.read(u32::from(entry)) != (0, 0) || (self.read(0) == (entry, entry) && tail == 1) {
             // Adjust `prev -> current`.
-            let (prev, next) = self.read(entry as usize);
-            debug_assert_eq!(self.read(prev as usize).1, entry);
-            self.write(prev as usize, |v| {
+            let (prev, next) = self.read(u32::from(entry));
+            debug_assert_eq!(self.read(u32::from(prev)).1, entry);
+            self.write(u32::from(prev), |v| {
                 v.1 = next;
             });
 
             // Adjust `next -> current`.
-            debug_assert_eq!(self.read(next as usize).0, entry);
-            self.write(next as usize, |v| {
+            debug_assert_eq!(self.read(u32::from(next)).0, entry);
+            self.write(u32::from(next), |v| {
                 v.0 = prev;
             });
         }
 
         // Adjust `oldest -> head`.
-        let oldest = self.read(tail as usize - 1).0;
-        debug_assert_eq!(u32::from(self.read(oldest as usize).1) + 1, tail);
-        self.write(oldest as usize, |v| {
+        let oldest = self.read(tail - 1).0;
+        debug_assert_eq!(u32::from(self.read(u32::from(oldest)).1) + 1, tail);
+        self.write(u32::from(oldest), |v| {
             v.1 = entry;
         });
-        self.write(entry as usize, |v| {
+        self.write(u32::from(entry), |v| {
             v.0 = oldest;
         });
 
         // Adjust `head -> new head`
-        self.write(tail as usize - 1, |v| {
+        self.write(tail - 1, |v| {
             v.0 = entry;
         });
         {
             #![allow(clippy::cast_possible_truncation)]
-            self.write(entry as usize, |v| {
+            self.write(u32::from(entry), |v| {
                 v.1 = tail as u8 - 1;
             });
         }
@@ -1186,19 +1186,36 @@ unsafe impl Sync for DoublyLinkedList {}
 impl<K, V, const LEN: usize> Metadata<K, V, LEN> {
     /// Returns the partial hash at the given index.
     #[inline]
-    const fn read_partial_hash(&self, index: usize) -> u8 {
-        unsafe { self.partial_hash_array.get().cast::<u8>().add(index).read() }
-    }
-
-    /// Updates the partial hash at the given index.
-    #[inline]
-    const fn update_partial_hash(&self, index: usize, partial_hash: u8) {
+    const fn read_partial_hash(&self, index: u32) -> u8 {
         unsafe {
             self.partial_hash_array
                 .get()
                 .cast::<u8>()
-                .add(index)
+                .add(index as usize)
+                .read()
+        }
+    }
+
+    /// Updates the partial hash at the given index.
+    #[inline]
+    const fn update_partial_hash(&self, index: u32, partial_hash: u8) {
+        unsafe {
+            self.partial_hash_array
+                .get()
+                .cast::<u8>()
+                .add(index as usize)
                 .write(partial_hash);
+        }
+    }
+
+    /// Returns a bitmap representing valid entries.
+    #[inline]
+    fn bitmap<const TYPE: char>(&self) -> u32 {
+        if TYPE == INDEX {
+            // Load order: `removed_bitmap` -> `acquire` -> `occupied_bitmap`.
+            !self.removed_bitmap.load(Acquire) & self.occupied_bitmap.load(Acquire)
+        } else {
+            self.occupied_bitmap.load(Relaxed)
         }
     }
 
@@ -1215,7 +1232,7 @@ unsafe impl<K: Send + Sync, V: Send + Sync, const LEN: usize> Sync for Metadata<
 impl<K, V> LinkedBucket<K, V> {
     /// Creates an empty [`LinkedBucket`].
     #[inline]
-    fn new(next: Option<Shared<LinkedBucket<K, V>>>) -> Self {
+    fn new(next: Option<Shared<LinkedBucket<K, V>>>) -> Shared<Self> {
         let mut bucket = Self {
             metadata: Metadata {
                 occupied_bitmap: AtomicU32::default(),
@@ -1224,15 +1241,12 @@ impl<K, V> LinkedBucket<K, V> {
                 link: AtomicShared::default(),
             },
             prev_link: AtomicPtr::default(),
-            data_block: unsafe {
-                #[allow(clippy::uninit_assumed_init)]
-                MaybeUninit::uninit().assume_init()
-            },
+            data_block: DataBlock::new(),
         };
         if let Some(next) = next {
             bucket.metadata.link = AtomicShared::from(next);
         }
-        bucket
+        unsafe { Shared::new_unchecked(bucket) }
     }
 }
 
@@ -1243,7 +1257,7 @@ impl<K, V> Drop for LinkedBucket<K, V> {
             let mut occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
             while occupied_bitmap != 0 {
                 let index = occupied_bitmap.trailing_zeros();
-                self.data_block.drop_entry(index as usize);
+                self.data_block.drop_entry(index);
                 occupied_bitmap -= 1_u32 << index;
             }
         }
@@ -1284,7 +1298,6 @@ const fn fake_ref<'l, T, U>(v: &T) -> &'l U {
 mod test {
     use super::*;
 
-    use std::mem::MaybeUninit;
     use std::sync::atomic::AtomicPtr;
     use std::sync::atomic::Ordering::Relaxed;
 
@@ -1301,8 +1314,7 @@ mod test {
         #[cfg_attr(miri, ignore)]
         #[test]
         fn evict_untracked(xs in 0..BUCKET_LEN * 2) {
-            let data_block: DataBlock<usize, usize, BUCKET_LEN> =
-                unsafe { MaybeUninit::uninit().assume_init() };
+            let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
             let data_block_ptr =
                 unsafe { NonNull::new_unchecked(from_ref(&data_block).cast_mut()) };
             let bucket: Bucket<usize, usize, DoublyLinkedList, CACHE> = Bucket::new();
@@ -1318,8 +1330,7 @@ mod test {
         #[cfg_attr(miri, ignore)]
         #[test]
         fn evict_overflowed(xs in 1..BUCKET_LEN * 2) {
-            let data_block: DataBlock<usize, usize, BUCKET_LEN> =
-                unsafe { MaybeUninit::uninit().assume_init() };
+            let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
             let data_block_ptr =
                 unsafe { NonNull::new_unchecked(from_ref(&data_block).cast_mut()) };
             let bucket: Bucket<usize, usize, DoublyLinkedList, CACHE> = Bucket::new();
@@ -1336,7 +1347,7 @@ mod test {
                     }
                     assert_eq!(
                         writer.lru_list.read
-                            (writer.metadata.removed_bitmap.load(Relaxed) as usize - 1)
+                            (writer.metadata.removed_bitmap.load(Relaxed) - 1)
                             .0,
                         0
                     );
@@ -1365,8 +1376,7 @@ mod test {
         #[cfg_attr(miri, ignore)]
         #[test]
         fn evict_tracked(xs in 0..BUCKET_LEN * 2) {
-            let data_block: DataBlock<usize, usize, BUCKET_LEN> =
-                unsafe { MaybeUninit::uninit().assume_init() };
+            let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
             let data_block_ptr =
                 unsafe { NonNull::new_unchecked(from_ref(&data_block).cast_mut()) };
             let bucket: Bucket<usize, usize, DoublyLinkedList, CACHE> = Bucket::new();
@@ -1377,28 +1387,28 @@ mod test {
                 let mut entry_ptr = writer.insert(data_block_ptr, 0, (v, v));
                 writer.update_lru_tail(&entry_ptr);
                 assert_eq!(
-                    writer.metadata.removed_bitmap.load(Relaxed) as usize,
+                    writer.metadata.removed_bitmap.load(Relaxed),
                     entry_ptr.index + 1
                 );
                 if v >= BUCKET_LEN {
-                    entry_ptr.index = xs % BUCKET_LEN;
+                    entry_ptr.index = u32::try_from(xs % BUCKET_LEN).unwrap_or(0);
                     writer.update_lru_tail(&entry_ptr);
                     assert_eq!(
-                        writer.metadata.removed_bitmap.load(Relaxed) as usize,
+                        writer.metadata.removed_bitmap.load(Relaxed),
                         entry_ptr.index + 1
                     );
                     let mut iterated = 1;
-                    let mut i = writer.lru_list.read(entry_ptr.index).1 as usize;
+                    let mut i = u32::from(writer.lru_list.read(entry_ptr.index).1);
                     while i != entry_ptr.index {
                         iterated += 1;
-                        i = writer.lru_list.read(i).1 as usize;
+                        i = u32::from(writer.lru_list.read(i).1);
                     }
                     assert_eq!(iterated, BUCKET_LEN);
                     iterated = 1;
-                    i = writer.lru_list.read(entry_ptr.index).0 as usize;
+                    i = u32::from(writer.lru_list.read(entry_ptr.index).0);
                     while i != entry_ptr.index {
                         iterated += 1;
-                        i = writer.lru_list.read(i).0 as usize;
+                        i = u32::from(writer.lru_list.read(i).0);
                     }
                     assert_eq!(iterated, BUCKET_LEN);
                 }
@@ -1408,8 +1418,7 @@ mod test {
         #[cfg_attr(miri, ignore)]
         #[test]
         fn removed(xs in 0..BUCKET_LEN) {
-            let data_block: DataBlock<usize, usize, BUCKET_LEN> =
-                unsafe { MaybeUninit::uninit().assume_init() };
+            let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
             let data_block_ptr =
                 unsafe { NonNull::new_unchecked(from_ref(&data_block).cast_mut()) };
             let bucket: Bucket<usize, usize, DoublyLinkedList, CACHE> = Bucket::new();
@@ -1418,10 +1427,10 @@ mod test {
                 let entry_ptr = writer.insert(data_block_ptr, 0, (v, v));
                 writer.update_lru_tail(&entry_ptr);
                 let mut iterated = 1;
-                let mut i = writer.lru_list.read(entry_ptr.index).1 as usize;
+                let mut i = u32::from(writer.lru_list.read(entry_ptr.index).1);
                 while i != entry_ptr.index {
                     iterated += 1;
-                    i = writer.lru_list.read(i).1 as usize;
+                    i = u32::from(writer.lru_list.read(i).1);
                 }
                 assert_eq!(iterated, v + 1);
             }
@@ -1431,10 +1440,10 @@ mod test {
                     unsafe { NonNull::new_unchecked(from_ref(&data_block).cast_mut()) };
                 let entry_ptr = writer.get_entry_ptr(data_block_ptr, &v, 0);
                 let mut iterated = 1;
-                let mut i = writer.lru_list.read(entry_ptr.index).1 as usize;
+                let mut i = u32::from(writer.lru_list.read(entry_ptr.index).1);
                 while i != entry_ptr.index {
                     iterated += 1;
-                    i = writer.lru_list.read(i).1 as usize;
+                    i = u32::from(writer.lru_list.read(i).1);
                 }
                 assert_eq!(iterated, xs - v);
                 writer.remove_from_lru_list(&entry_ptr);
@@ -1448,8 +1457,7 @@ mod test {
     async fn bucket_lock_sync() {
         let num_tasks = BUCKET_LEN + 2;
         let barrier = Shared::new(Barrier::new(num_tasks));
-        let data_block: Shared<DataBlock<usize, usize, BUCKET_LEN>> =
-            Shared::new(unsafe { MaybeUninit::uninit().assume_init() });
+        let data_block: Shared<DataBlock<usize, usize, BUCKET_LEN>> = Shared::new(DataBlock::new());
         let mut bucket: Shared<Bucket<usize, usize, (), MAP>> = Shared::new(Bucket::new());
         let mut data: [u64; 128] = [0; 128];
         let mut task_handles = Vec::with_capacity(num_tasks);

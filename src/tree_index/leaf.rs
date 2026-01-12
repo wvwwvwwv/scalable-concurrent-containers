@@ -770,51 +770,61 @@ unsafe impl<K: Send + Sync, V: Send + Sync> Sync for Leaf<K, V> {}
 
 impl Dimension {
     /// Checks if the [`Leaf`] is frozen.
+    #[inline]
     const fn frozen(metadata: usize) -> bool {
         metadata & (1_usize << (usize::BITS - 2)) != 0
     }
 
     /// Makes the metadata represent a frozen state.
+    #[inline]
     const fn freeze(metadata: usize) -> usize {
         metadata | (1_usize << (usize::BITS - 2))
     }
 
     /// Updates the metadata to represent a non-frozen state.
+    #[inline]
     const fn thaw(metadata: usize) -> usize {
         metadata & (!(1_usize << (usize::BITS - 2)))
     }
 
     /// Checks if the [`Leaf`] is retired.
+    #[inline]
     const fn retired(metadata: usize) -> bool {
         metadata & (1_usize << (usize::BITS - 1)) != 0
     }
 
     /// Makes the metadata represent a retired state.
+    #[inline]
     const fn retire(metadata: usize) -> usize {
         metadata | (1_usize << (usize::BITS - 1))
     }
 
     /// Returns a bit mask for an entry.
+    #[inline]
     const fn rank_mask(&self, index: usize) -> usize {
         ((1_usize << self.num_bits_per_entry) - 1) << (index * self.num_bits_per_entry)
     }
 
     /// Returns the rank of an entry.
+    #[inline]
     const fn rank(&self, metadata: usize, index: usize) -> usize {
         (metadata >> (index * self.num_bits_per_entry)) % (1_usize << self.num_bits_per_entry)
     }
 
     /// Returns the uninitialized rank value which is smaller than all the valid rank values.
+    #[inline]
     const fn uninit_rank() -> usize {
         0
     }
 
     /// Returns the removed rank value which is greater than all the valid rank values.
+    #[inline]
     const fn removed_rank(&self) -> usize {
         (1_usize << self.num_bits_per_entry) - 1
     }
 
     /// Augments the rank to the given metadata.
+    #[inline]
     const fn augment(&self, metadata: usize, index: usize, rank: usize) -> usize {
         (metadata & (!self.rank_mask(index))) | (rank << (index * self.num_bits_per_entry))
     }
