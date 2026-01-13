@@ -451,7 +451,7 @@ where
         let mut entry = None;
         self.for_each_writer_async(0, 0, |locked_bucket, _| {
             let mut entry_ptr = EntryPtr::null();
-            while entry_ptr.move_to_next(&locked_bucket.writer) {
+            while entry_ptr.find_next(&locked_bucket.writer) {
                 let (k, v) = locked_bucket.entry(&entry_ptr);
                 if pred(k, v) {
                     entry = Some(OccupiedEntry {
@@ -492,7 +492,7 @@ where
         let guard = Guard::new();
         self.for_each_writer_sync(0, 0, &guard, |locked_bucket, _| {
             let mut entry_ptr = EntryPtr::null();
-            while entry_ptr.move_to_next(&locked_bucket.writer) {
+            while entry_ptr.find_next(&locked_bucket.writer) {
                 let (k, v) = locked_bucket.entry(&entry_ptr);
                 if pred(k, v) {
                     entry = Some(OccupiedEntry {
@@ -1123,7 +1123,7 @@ where
         let mut result = true;
         self.for_each_reader_async(|reader, data_block| {
             let mut entry_ptr = EntryPtr::null();
-            while entry_ptr.move_to_next(&reader) {
+            while entry_ptr.find_next(&reader) {
                 let (k, v) = entry_ptr.get(data_block);
                 if !f(k, v) {
                     result = false;
@@ -1166,7 +1166,7 @@ where
         let guard = Guard::new();
         self.for_each_reader_sync(&guard, |reader, data_block| {
             let mut entry_ptr = EntryPtr::null();
-            while entry_ptr.move_to_next(&reader) {
+            while entry_ptr.find_next(&reader) {
                 let (k, v) = entry_ptr.get(data_block);
                 if !f(k, v) {
                     result = false;
@@ -1213,7 +1213,7 @@ where
         let mut result = true;
         self.for_each_writer_async(0, 0, |mut locked_bucket, removed| {
             let mut entry_ptr = EntryPtr::null();
-            while entry_ptr.move_to_next(&locked_bucket.writer) {
+            while entry_ptr.find_next(&locked_bucket.writer) {
                 let consumable_entry = ConsumableEntry {
                     locked_bucket: &mut locked_bucket,
                     entry_ptr: &mut entry_ptr,
@@ -1263,7 +1263,7 @@ where
         let guard = Guard::new();
         self.for_each_writer_sync(0, 0, &guard, |mut locked_bucket, removed| {
             let mut entry_ptr = EntryPtr::null();
-            while entry_ptr.move_to_next(&locked_bucket.writer) {
+            while entry_ptr.find_next(&locked_bucket.writer) {
                 let consumable_entry = ConsumableEntry {
                     locked_bucket: &mut locked_bucket,
                     entry_ptr: &mut entry_ptr,

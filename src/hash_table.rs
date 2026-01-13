@@ -1018,7 +1018,7 @@ where
         let mut hash_data = [0_u64; BUCKET_LEN];
 
         // Collect data for relocation.
-        while entry_ptr.move_to_next(old_writer) {
+        while entry_ptr.find_next(old_writer) {
             let (offset, hash) = if old_array.len() >= current_array.len() {
                 (0, u64::from(entry_ptr.partial_hash(&**old_writer)))
             } else {
@@ -1067,7 +1067,7 @@ where
         // Relocate entries; it is infallible.
         entry_ptr = EntryPtr::null();
         position = 0;
-        while entry_ptr.move_to_next(old_writer) {
+        while entry_ptr.find_next(old_writer) {
             let hash = if old_array.len() >= current_array.len() {
                 u64::from(entry_ptr.partial_hash(&**old_writer))
             } else if position == BUCKET_LEN {
@@ -1575,7 +1575,7 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
     where
         H: BuildHasher,
     {
-        if entry_ptr.move_to_next(&self.writer) {
+        if entry_ptr.find_next(&self.writer) {
             return Some(self);
         }
 
@@ -1596,7 +1596,7 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
         hash_table
             .for_each_writer_async(next_index, len, |locked_bucket, _| {
                 *entry_ptr = EntryPtr::null();
-                if entry_ptr.move_to_next(&locked_bucket.writer) {
+                if entry_ptr.find_next(&locked_bucket.writer) {
                     next_entry = Some(locked_bucket);
                     return false;
                 }
@@ -1617,7 +1617,7 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
     where
         H: BuildHasher,
     {
-        if entry_ptr.move_to_next(&self.writer) {
+        if entry_ptr.find_next(&self.writer) {
             return Some(self);
         }
 
@@ -1637,7 +1637,7 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
         let mut next_entry = None;
         hash_table.for_each_writer_sync(next_index, len, &Guard::new(), |locked_bucket, _| {
             *entry_ptr = EntryPtr::null();
-            if entry_ptr.move_to_next(&locked_bucket.writer) {
+            if entry_ptr.find_next(&locked_bucket.writer) {
                 next_entry = Some(locked_bucket);
                 return false;
             }

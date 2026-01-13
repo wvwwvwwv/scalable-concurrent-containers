@@ -882,7 +882,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     pub(crate) const fn null() -> Self {
         Self {
             link_ptr: ptr::null(),
-            index: u32::MAX - 1,
+            index: u32::MAX,
         }
     }
 
@@ -897,7 +897,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     /// Returns `true` if the [`EntryPtr`] points to, or has pointed to, an occupied entry.
     #[inline]
     pub(crate) const fn is_valid(&self) -> bool {
-        self.index != u32::MAX - 1
+        self.index != u32::MAX
     }
 
     /// Returns the current index.
@@ -955,21 +955,15 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     ///
     /// Returns `true` if it successfully found the next occupied entry.
     #[inline]
-    pub(crate) fn move_to_next<L: LruList>(&mut self, bucket: &Bucket<K, V, L, TYPE>) -> bool {
-        if self.index != u32::MAX {
-            if self.link_ptr.is_null() && self.next_entry::<L, BUCKET_LEN>(&bucket.metadata) {
+    pub(crate) fn find_next<L: LruList>(&mut self, bucket: &Bucket<K, V, L, TYPE>) -> bool {
+        if self.link_ptr.is_null() && self.next_entry::<L, BUCKET_LEN>(&bucket.metadata) {
+            return true;
+        }
+        while let Some(link) = link_ref(self.link_ptr) {
+            if self.next_entry::<L, LINKED_BUCKET_LEN>(&link.metadata) {
                 return true;
             }
-            while let Some(link) = link_ref(self.link_ptr) {
-                if self.next_entry::<L, LINKED_BUCKET_LEN>(&link.metadata) {
-                    return true;
-                }
-            }
-
-            // Fuse itself.
-            self.index = u32::MAX;
         }
-
         false
     }
 
@@ -985,11 +979,11 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
             // Move the pointer to the next `Link`.
             next.prev_link.store(prev_link_ptr, Relaxed);
             self.link_ptr = next.as_ptr();
-            self.index = u32::MAX - 1;
-        } else {
-            // Fuse the pointer.
-            self.link_ptr = ptr::null();
             self.index = u32::MAX;
+        } else {
+            // Move the pointer to the previous `Link`.
+            self.link_ptr = prev_link_ptr;
+            self.index = u32::MAX - 1;
         }
 
         let unlinked = if let Some(prev) = link_ref(prev_link_ptr) {
@@ -1009,7 +1003,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     #[inline]
     fn next_entry<L: LruList, const LEN: usize>(&mut self, metadata: &Metadata<K, V, LEN>) -> bool {
         // Search for the next occupied entry.
-        let current_index = if self.index == u32::MAX - 1 {
+        let current_index = if self.index == u32::MAX {
             0
         } else {
             self.index + 1
@@ -1025,7 +1019,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
         }
 
         self.link_ptr = metadata.load_link();
-        self.index = u32::MAX - 1;
+        self.index = u32::MAX;
 
         false
     }
@@ -1529,14 +1523,14 @@ mod test {
 
         let mut count = 0;
         let mut entry_ptr = EntryPtr::null();
-        while entry_ptr.move_to_next(&bucket) {
+        while entry_ptr.find_next(&bucket) {
             count += 1;
         }
         assert_eq!(bucket.len(), count);
 
         entry_ptr = EntryPtr::null();
         let writer = Writer::lock_sync(&bucket).unwrap();
-        while entry_ptr.move_to_next(&writer) {
+        while entry_ptr.find_next(&writer) {
             writer.remove(
                 unsafe { NonNull::new_unchecked(data_block.as_ptr().cast_mut()) },
                 &mut entry_ptr,
