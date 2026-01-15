@@ -1,4 +1,4 @@
-//! [`HashIndex`] is a read-optimized concurrent hash map.
+//! [`HashIndex`] is a read-optimized asynchronous/concurrent hash map.
 
 use std::collections::hash_map::RandomState;
 use std::fmt::{self, Debug};
@@ -21,11 +21,11 @@ use super::hash_table::bucket::{Bucket, EntryPtr, INDEX};
 use super::hash_table::bucket_array::BucketArray;
 use super::hash_table::{HashTable, LockedBucket};
 
-/// Scalable concurrent hash index.
+/// Scalable asynchronous/concurrent hash index.
 ///
-/// [`HashIndex`] is a concurrent hash map data structure optimized for parallel read operations.
-/// The key characteristics of [`HashIndex`] are similar to that of [`HashMap`](super::HashMap)
-/// except its read operations are lock-free.
+/// [`HashIndex`] is an asynchronous/concurrent hash map data structure optimized for parallel read
+/// operations. The key characteristics of [`HashIndex`] are similar to that of
+/// [`HashMap`](super::HashMap) except its read operations are lock-free.
 ///
 /// ## The key differences between [`HashIndex`] and [`HashMap`](crate::HashMap).
 ///

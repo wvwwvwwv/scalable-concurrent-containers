@@ -1,4 +1,5 @@
-//! [`HashCache`] is a concurrent 32-way associative cache backed by [`HashMap`](super::HashMap).
+//! [`HashCache`] is an asynchronous/concurrent 32-way associative cache backed by
+//! [`HashMap`](super::HashMap).
 
 use std::collections::hash_map::RandomState;
 use std::fmt::{self, Debug};
@@ -19,9 +20,9 @@ use super::hash_table::bucket::{CACHE, DoublyLinkedList, EntryPtr};
 use super::hash_table::bucket_array::BucketArray;
 use super::hash_table::{HashTable, LockedBucket};
 
-/// Scalable concurrent 32-way associative cache backed by [`HashMap`](super::HashMap).
+/// Scalable asynchronous/concurrent 32-way associative cache backed by [`HashMap`](super::HashMap).
 ///
-/// [`HashCache`] is a concurrent 32-way associative cache based on the
+/// [`HashCache`] is an asynchronous/concurrent 32-way associative cache based on the
 /// [`HashMap`](super::HashMap) implementation. [`HashCache`] does not keep track of the least
 /// recently used entry in the entire cache. Instead, each bucket maintains a doubly linked list of
 /// occupied entries, updated on access to entries to keep track of the least recently used entries
