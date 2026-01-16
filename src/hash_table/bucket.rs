@@ -199,7 +199,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                 .store(occupied_bitmap, Relaxed);
             let removed = link.data_block.read_entry(entry_ptr.index);
             if occupied_bitmap == 0 && TYPE != INDEX {
-                entry_ptr.unlink(&self.metadata.link, link);
+                entry_ptr.unlink(&self.metadata.link);
             }
             removed
         } else {
@@ -970,11 +970,13 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     /// Unlinks the [`LinkedBucket`] currently pointed to by this [`EntryPtr`] from the linked list.
     ///
     /// The associated [`Bucket`] must be locked.
-    fn unlink(&mut self, link_head: &AtomicShared<LinkedBucket<K, V>>, link: &LinkedBucket<K, V>) {
+    fn unlink(&mut self, link_head: &AtomicShared<LinkedBucket<K, V>>) {
         debug_assert_ne!(TYPE, INDEX);
 
-        let prev_link_ptr = link.prev_link.load(Relaxed);
-        let next = link.metadata.link.swap((None, Tag::None), Relaxed).0;
+        let prev_link_ptr =
+            link_ref(self.link_ptr).map_or(ptr::null_mut(), |link| link.prev_link.load(Relaxed));
+        let next = link_ref(self.link_ptr)
+            .and_then(|link| link.metadata.link.swap((None, Tag::None), Relaxed).0);
         if let Some(next) = next.as_ref() {
             // Move the pointer to the next `Link`.
             next.prev_link.store(prev_link_ptr, Relaxed);
