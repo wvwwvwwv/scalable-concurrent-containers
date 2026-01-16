@@ -16,7 +16,7 @@ A collection of high-performance asynchronous/concurrent containers providing bo
 - [`HashMap`](#hashmap) is an asynchronous/concurrent hash map.
 - [`HashSet`](#hashset) is an asynchronous/concurrent hash set.
 - [`HashIndex`](#hashindex) is a read-optimized asynchronous/concurrent hash map.
-- [`HashCache`](#hashcache) is a 32-way associative concurrent cache backed by [`HashMap`](#hashmap).
+- [`HashCache`](#hashcache) is a 32-way associative asynchronous/concurrent cache backed by [`HashMap`](#hashmap).
 - [`TreeIndex`](#treeindex) is a read-optimized asynchronous/concurrent B-plus tree.
 
 ## `HashMap`

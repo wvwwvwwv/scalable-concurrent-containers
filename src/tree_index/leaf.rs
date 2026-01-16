@@ -79,6 +79,7 @@ pub enum RemoveResult {
 }
 
 /// Emulates `RangeBounds::contains`.
+#[inline]
 pub(crate) fn range_contains<K, Q, R: RangeBounds<Q>>(range: &R, key: &K) -> bool
 where
     Q: Comparable<K> + ?Sized,
@@ -256,16 +257,19 @@ impl<K, V> Leaf<K, V> {
     }
 
     /// Returns a reference to the key at the given index.
+    #[inline]
     const fn key_at(&self, index: usize) -> &K {
         unsafe { &*(*self.entry_array.get()).0[index].as_ptr() }
     }
 
     /// Returns a reference to the key at the given index.
+    #[inline]
     const fn value_at(&self, index: usize) -> &V {
         unsafe { &*(*self.entry_array.get()).1[index].as_ptr() }
     }
 
     /// Writes the key and value at the given index.
+    #[inline]
     const fn write(&self, index: usize, key: K, val: V) {
         unsafe {
             (*self.entry_array.get()).0[index].as_mut_ptr().write(key);
@@ -274,6 +278,7 @@ impl<K, V> Leaf<K, V> {
     }
 
     /// Takes the key and value at the given index.
+    #[inline]
     const fn take(&self, index: usize) -> (K, V) {
         unsafe {
             (
@@ -696,6 +701,7 @@ where
     }
 
     /// Searches for a slot in which the key is stored.
+    #[inline]
     fn search_slot<Q>(&self, key: &Q, mut mutable_metadata: usize) -> Option<usize>
     where
         Q: Comparable<K> + ?Sized,
@@ -729,6 +735,7 @@ where
         None
     }
 
+    #[inline]
     fn compare<Q>(&self, index: usize, key: &Q) -> Ordering
     where
         Q: Comparable<K> + ?Sized,
@@ -950,6 +957,7 @@ impl<'l, K, V> Scanner<'l, K, V> {
     }
 
     /// Proceeds to the next entry.
+    #[inline]
     fn proceed(&mut self) {
         if self.entry_index == usize::MAX {
             return;
