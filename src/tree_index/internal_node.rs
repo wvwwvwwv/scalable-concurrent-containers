@@ -733,7 +733,7 @@ where
         false
     }
 
-    /// Tries to delete empty or obsolete nodes after a successful removal of an entry.
+    /// Tries to delete retired nodes after a successful removal of an entry.
     fn post_remove(&self, locker: Option<Locker<'_, K, V>>, guard: &Guard) -> RemoveResult {
         let Some(lock) = locker.or_else(|| Locker::try_lock(self)) else {
             if self.is_retired() {
@@ -828,7 +828,7 @@ impl<'n, K, V> Locker<'n, K, V> {
         }
     }
 
-    /// Retires the node with the lock released.
+    /// Retires the leaf node by poisoning the lock.
     #[inline]
     pub(super) fn unlock_retire(self) {
         self.internal_node.lock.poison_lock();

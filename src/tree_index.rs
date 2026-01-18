@@ -203,24 +203,22 @@ where
                         }
                     }
                 } else {
+                    if let Err((Some(new_node), _)) = self.root.compare_exchange(
+                        Ptr::null(),
+                        (Some(Shared::new(Node::new_leaf_node())), Tag::None),
+                        AcqRel,
+                        Acquire,
+                        &Guard::new(),
+                    ) {
+                        unsafe {
+                            let _: bool = new_node.drop_in_place();
+                        }
+                    }
                     false
                 }
             };
-
             if need_await {
                 pinned_async_wait.wait().await;
-            }
-
-            if let Err((Some(new_node), _)) = self.root.compare_exchange(
-                Ptr::null(),
-                (Some(Shared::new(Node::new_leaf_node())), Tag::None),
-                AcqRel,
-                Acquire,
-                &Guard::new(),
-            ) {
-                unsafe {
-                    let _: bool = new_node.drop_in_place();
-                }
             }
         }
     }
@@ -258,7 +256,6 @@ where
                             key = k;
                             val = v;
                             Node::split_root(root_ptr, &self.root, &guard);
-                            continue;
                         }
                     },
                     Err((k, v)) => {
@@ -266,14 +263,12 @@ where
                         val = v;
                     }
                 }
-            }
-
-            if let Err((Some(new_node), _)) = self.root.compare_exchange(
+            } else if let Err((Some(new_node), _)) = self.root.compare_exchange(
                 Ptr::null(),
                 (Some(Shared::new(Node::new_leaf_node())), Tag::None),
                 AcqRel,
                 Acquire,
-                &guard,
+                &Guard::new(),
             ) {
                 unsafe {
                     let _: bool = new_node.drop_in_place();

@@ -347,19 +347,11 @@ impl<K, V> Leaf<K, V> {
     }
 
     /// Rolls back the insertion at the given index.
-    fn rollback(&self, index: usize) -> InsertResult<K, V> {
+    fn rollback(&self, index: usize) -> (K, V) {
         let (key, val) = self.take(index);
-        let result = self
-            .metadata
-            .fetch_and(!DIMENSION.rank_mask(index), Release)
-            & (!DIMENSION.rank_mask(index));
-        if Dimension::retired(result) {
-            InsertResult::Full(key, val)
-        } else if Dimension::frozen(result) {
-            InsertResult::Frozen(key, val)
-        } else {
-            InsertResult::Duplicate(key, val)
-        }
+        self.metadata
+            .fetch_and(!DIMENSION.rank_mask(index), Release);
+        (key, val)
     }
 
     /// Returns the index of the corresponding entry of the next higher ranked entry.
@@ -677,7 +669,8 @@ where
                         }
                         Ordering::Equal => {
                             // Duplicate key.
-                            return self.rollback(free_slot_index);
+                            let (k, v) = self.rollback(free_slot_index);
+                            return InsertResult::Duplicate(k, v);
                         }
                     }
                 } else if rank != DIMENSION.removed_rank() && rank > min_max_rank {
@@ -692,8 +685,14 @@ where
                 self.metadata
                     .compare_exchange(prev_metadata, final_metadata, AcqRel, Acquire)
             {
-                if Dimension::frozen(actual) || Dimension::retired(actual) {
-                    return self.rollback(free_slot_index);
+                let frozen = Dimension::frozen(actual);
+                let retired = Dimension::retired(actual);
+                if frozen || retired {
+                    let (k, v) = self.rollback(free_slot_index);
+                    if frozen {
+                        return InsertResult::Frozen(k, v);
+                    }
+                    return InsertResult::Full(k, v);
                 }
                 prev_metadata = actual;
                 continue;

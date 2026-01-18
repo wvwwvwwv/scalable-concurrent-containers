@@ -543,13 +543,12 @@ where
             return Ok(false);
         }
 
-        if !self.lock.try_lock() {
+        let Some(_locker) = Locker::try_lock(self) else {
             async_wait.try_wait(&self.lock);
             return Err(());
-        }
+        };
 
         if full_leaf_ptr != full_leaf.load(Relaxed, guard) {
-            self.lock.release_lock();
             return Err(());
         }
 
@@ -559,7 +558,6 @@ where
 
         let exit_guard = ExitGuard::new((), |()| {
             target.unfreeze();
-            self.lock.release_lock();
         });
 
         let low_key_leaf = Shared::new(Leaf::new());
@@ -634,12 +632,11 @@ where
 
         // The removed leaf remains frozen.
         exit_guard.forget();
-        self.lock.release_lock();
 
         Ok(true)
     }
 
-    /// Tries to delete empty or obsolete leaves after a successful removal of an entry.
+    /// Tries to delete retired leaves after a successful removal of an entry.
     fn post_remove(&self, guard: &Guard) -> RemoveResult {
         let Some(lock) = Locker::try_lock(self) else {
             if self.is_retired() {
@@ -723,7 +720,7 @@ impl<'n, K, V> Locker<'n, K, V> {
         }
     }
 
-    /// Retires the leaf node with the lock released.
+    /// Retires the leaf node by poisoning the lock.
     #[inline]
     pub(super) fn unlock_retire(self) {
         self.leaf_node.lock.poison_lock();
