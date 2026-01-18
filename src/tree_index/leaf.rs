@@ -8,7 +8,7 @@ use std::ops::RangeBounds;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
-use sdd::{AtomicShared, Guard, Shared};
+use sdd::{AtomicShared, Guard};
 
 use crate::Comparable;
 use crate::LinkedList;
@@ -43,7 +43,7 @@ pub struct Dimension {
     pub num_bits_per_entry: usize,
 }
 
-/// The result of insertion.
+/// Insertion result.
 pub enum InsertResult<K, V> {
     /// Insertion succeeded.
     Success,
@@ -55,15 +55,9 @@ pub enum InsertResult<K, V> {
     ///
     /// This is not a terminal state as a frozen [`Leaf`] can be unfrozen.
     Frozen(K, V),
-    /// Insertion failed as the [`Leaf`] has retired.
-    ///
-    /// It is a terminal state.
-    Retired(K, V),
-    /// The operation can be retried.
-    Retry(K, V),
 }
 
-/// The result of removal.
+/// Remove result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RemoveResult {
     /// Remove succeeded.
@@ -119,18 +113,18 @@ impl<K, V> Leaf<K, V> {
         }
     }
 
-    /// Thaws the [`Leaf`].
+    /// Returns `true` if the [`Leaf`] has no reachable entry.
     #[inline]
-    pub(super) fn thaw(&self) -> bool {
-        self.metadata
-            .fetch_update(Release, Relaxed, |p| {
-                if Dimension::frozen(p) {
-                    Some(Dimension::thaw(p))
-                } else {
-                    None
-                }
-            })
-            .is_ok()
+    pub(super) fn is_empty(&self) -> bool {
+        Self::len(self.metadata.load(Relaxed)) == 0
+    }
+
+    /// Checks if the leaf is full or retired.
+    #[inline]
+    pub(super) fn is_full(&self) -> bool {
+        let metadata = self.metadata.load(Relaxed);
+        let rank = DIMENSION.rank(metadata, DIMENSION.num_entries - 1);
+        rank != Dimension::uninit_rank() || Dimension::retired(metadata)
     }
 
     /// Returns `true` if the [`Leaf`] has retired.
@@ -139,21 +133,24 @@ impl<K, V> Leaf<K, V> {
         Dimension::retired(self.metadata.load(Acquire))
     }
 
-    /// Returns `true` if the [`Leaf`] has no reachable entry.
+    /// Returns the number of reachable entries.
     #[inline]
-    pub(super) fn is_empty(&self) -> bool {
-        let mut mutable_metadata = self.metadata.load(Acquire);
-        for _ in 0..DIMENSION.num_entries {
+    pub(super) const fn len(metadata: usize) -> usize {
+        let mut mutable_metadata = metadata;
+        let mut count = 0;
+        let mut i = 0;
+        while i != DIMENSION.num_entries {
             if mutable_metadata == 0 {
                 break;
             }
             let rank = mutable_metadata % (1_usize << DIMENSION.num_bits_per_entry);
             if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
-                return false;
+                count += 1;
             }
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
+            i += 1;
         }
-        true
+        count
     }
 
     /// Returns a reference to the max key.
@@ -162,7 +159,7 @@ impl<K, V> Leaf<K, V> {
         self.max_entry().map(|(k, _)| k)
     }
 
-    /// Returns a reference to the max entry.
+    /// Returns a reference to the max key entry.
     #[inline]
     pub(super) fn max_entry(&self) -> Option<(&K, &V)> {
         let mut mutable_metadata = self.metadata.load(Acquire);
@@ -197,6 +194,53 @@ impl<K, V> Leaf<K, V> {
         self.metadata.store(new_metadata, Release);
     }
 
+    /// Removes the entry at the specified position without checking the metadata.
+    #[inline]
+    pub(super) fn remove_unchecked(&self, mut metadata: usize, index: usize) -> RemoveResult {
+        loop {
+            let mut empty = true;
+            let mut mutable_metadata = metadata;
+            for j in 0..DIMENSION.num_entries {
+                if mutable_metadata == 0 {
+                    break;
+                }
+                if index != j {
+                    let rank = mutable_metadata % (1_usize << DIMENSION.num_bits_per_entry);
+                    if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
+                        empty = false;
+                        break;
+                    }
+                }
+                mutable_metadata >>= DIMENSION.num_bits_per_entry;
+            }
+
+            let mut new_metadata = metadata | DIMENSION.rank_mask(index);
+            if empty {
+                new_metadata = Dimension::retire(new_metadata);
+            }
+            match self
+                .metadata
+                .compare_exchange(metadata, new_metadata, AcqRel, Acquire)
+            {
+                Ok(_) => {
+                    if empty {
+                        return RemoveResult::Retired;
+                    }
+                    return RemoveResult::Success;
+                }
+                Err(actual) => {
+                    if DIMENSION.rank(actual, index) == DIMENSION.removed_rank() {
+                        return RemoveResult::Fail;
+                    }
+                    if Dimension::frozen(actual) {
+                        return RemoveResult::Frozen;
+                    }
+                    metadata = actual;
+                }
+            }
+        }
+    }
+
     /// Compares the given metadata value with the current one.
     #[inline]
     pub(super) fn validate(&self, metadata: usize) -> bool {
@@ -215,6 +259,20 @@ impl<K, V> Leaf<K, V> {
                     None
                 } else {
                     Some(Dimension::freeze(p))
+                }
+            })
+            .is_ok()
+    }
+
+    /// Unfreezes the [`Leaf`].
+    #[inline]
+    pub(super) fn unfreeze(&self) -> bool {
+        self.metadata
+            .fetch_update(Release, Relaxed, |p| {
+                if Dimension::frozen(p) {
+                    Some(Dimension::thaw(p))
+                } else {
+                    None
                 }
             })
             .is_ok()
@@ -296,7 +354,7 @@ impl<K, V> Leaf<K, V> {
             .fetch_and(!DIMENSION.rank_mask(index), Release)
             & (!DIMENSION.rank_mask(index));
         if Dimension::retired(result) {
-            InsertResult::Retired(key, val)
+            InsertResult::Full(key, val)
         } else if Dimension::frozen(result) {
             InsertResult::Frozen(key, val)
         } else {
@@ -348,7 +406,7 @@ where
         let mut metadata = self.metadata.load(Acquire);
         'after_read_metadata: loop {
             if Dimension::retired(metadata) {
-                return InsertResult::Retired(key, val);
+                return InsertResult::Full(key, val);
             } else if Dimension::frozen(metadata) {
                 return InsertResult::Frozen(key, val);
             }
@@ -393,7 +451,7 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        let mut metadata = self.metadata.load(Acquire);
+        let metadata = self.metadata.load(Acquire);
         if Dimension::frozen(metadata) {
             return RemoveResult::Frozen;
         }
@@ -419,57 +477,11 @@ where
                     }
                     Ordering::Equal => {
                         // Found the key.
-                        loop {
-                            if !condition(self.value_at(i)) {
-                                // The given condition is not met.
-                                return RemoveResult::Fail;
-                            }
-                            let mut empty = true;
-                            mutable_metadata = metadata;
-                            for j in 0..DIMENSION.num_entries {
-                                if mutable_metadata == 0 {
-                                    break;
-                                }
-                                if i != j {
-                                    let rank = mutable_metadata
-                                        % (1_usize << DIMENSION.num_bits_per_entry);
-                                    if rank != Dimension::uninit_rank()
-                                        && rank != DIMENSION.removed_rank()
-                                    {
-                                        empty = false;
-                                        break;
-                                    }
-                                }
-                                mutable_metadata >>= DIMENSION.num_bits_per_entry;
-                            }
-
-                            let mut new_metadata = metadata | DIMENSION.rank_mask(i);
-                            if empty {
-                                new_metadata = Dimension::retire(new_metadata);
-                            }
-                            match self.metadata.compare_exchange(
-                                metadata,
-                                new_metadata,
-                                AcqRel,
-                                Acquire,
-                            ) {
-                                Ok(_) => {
-                                    if empty {
-                                        return RemoveResult::Retired;
-                                    }
-                                    return RemoveResult::Success;
-                                }
-                                Err(actual) => {
-                                    if DIMENSION.rank(actual, i) == DIMENSION.removed_rank() {
-                                        return RemoveResult::Fail;
-                                    }
-                                    if Dimension::frozen(actual) {
-                                        return RemoveResult::Frozen;
-                                    }
-                                    metadata = actual;
-                                }
-                            }
+                        if !condition(self.value_at(i)) {
+                            // The given condition is not met.
+                            return RemoveResult::Fail;
                         }
+                        return self.remove_unchecked(metadata, i);
                     }
                 }
             }
@@ -610,40 +622,31 @@ where
         (None, metadata)
     }
 
-    /// Freezes the [`Leaf`] and distributes entries to two new leaves.
+    /// Distributes entries to given leaves.
+    ///
+    /// `dist` is a function to distribute entries to other containers where the first argument is
+    /// the key, the second argument is the value, the third argument is the index, the fourth
+    /// argument is the boundary, and the fifth argument is the length. Stops distribution if the
+    /// function returns `false`, and this method returns `false`.
     #[inline]
-    pub(super) fn freeze_and_distribute(
+    pub(super) fn distribute<F: FnMut(&K, &V, usize, usize, usize) -> bool>(
         &self,
-        low_key_leaf: &mut Shared<Leaf<K, V>>,
-        high_key_leaf: &mut Option<Shared<Leaf<K, V>>>,
-    ) {
-        let metadata = unsafe {
-            self.metadata
-                .fetch_update(AcqRel, Acquire, |p| {
-                    if Dimension::frozen(p) {
-                        None
-                    } else {
-                        Some(Dimension::freeze(p))
-                    }
-                })
-                .unwrap_unchecked()
-        };
-
-        let boundary = Self::optimal_boundary(metadata);
+        mut dist: F,
+    ) -> bool {
+        let metadata = self.metadata.load(Acquire);
         let scanner = Scanner {
             leaf: self,
             metadata,
             entry_index: DIMENSION.num_entries,
         };
+        let len = Self::len(metadata);
+        let boundary = Self::optimal_boundary(metadata);
         for (i, (k, v)) in scanner.enumerate() {
-            if i < boundary {
-                low_key_leaf.insert_unchecked(k.clone(), v.clone(), i);
-            } else {
-                high_key_leaf
-                    .get_or_insert_with(|| Shared::new(Leaf::new()))
-                    .insert_unchecked(k.clone(), v.clone(), i - boundary);
+            if !dist(k, v, i, boundary, len) {
+                return false;
             }
         }
+        true
     }
 
     /// Post-processing after reserving a free slot.
@@ -914,6 +917,14 @@ impl<'l, K, V> Scanner<'l, K, V> {
         ))
     }
 
+    /// Removes the entry that the scanner is currently pointing to.
+    #[inline]
+    pub(super) fn remove_unchecked(&self) -> RemoveResult {
+        // `self.metadata` cannot be passed to the method as it may be outdated.
+        self.leaf
+            .remove_unchecked(self.leaf.metadata.load(Acquire), self.entry_index)
+    }
+
     /// Returns a reference to the max key.
     #[inline]
     pub(super) fn max_key(&self) -> Option<&'l K> {
@@ -1022,6 +1033,7 @@ impl<'l, K, V> Iterator for Scanner<'l, K, V> {
 mod test {
     use super::*;
     use proptest::prelude::*;
+    use sdd::Shared;
     use std::sync::atomic::AtomicBool;
     use tokio::sync::Barrier;
 
@@ -1101,7 +1113,7 @@ mod test {
 
         assert!(matches!(
             leaf.insert("200".to_owned(), "200".to_owned()),
-            InsertResult::Retired(..)
+            InsertResult::Full(..)
         ));
     }
 
@@ -1155,24 +1167,32 @@ mod test {
         assert!(matches!(leaf.insert(11, 17), InsertResult::Success));
         assert!(matches!(leaf.insert(17, 11), InsertResult::Success));
 
-        let mut leaf1 = Shared::new(Leaf::new());
-        let mut leaf2 = None;
-        leaf.freeze_and_distribute(&mut leaf1, &mut leaf2);
+        let leaf1 = Leaf::new();
+        let leaf2 = Leaf::new();
+        assert!(leaf.freeze());
+        leaf.distribute(|k, v, i, b, _| {
+            if i < b {
+                leaf1.insert_unchecked(*k, *v, i);
+            } else {
+                leaf2.insert_unchecked(*k, *v, i - b);
+            }
+            true
+        });
         assert_eq!(leaf1.search_entry(&11), Some((&11, &17)));
         assert_eq!(leaf1.search_entry(&17), Some((&17, &11)));
-        assert!(leaf2.is_none());
+        assert!(leaf2.is_empty());
         assert!(matches!(leaf.insert(1, 7), InsertResult::Frozen(..)));
         assert_eq!(leaf.remove_if(&17, &mut |_| true), RemoveResult::Frozen);
         assert!(matches!(leaf.insert(3, 5), InsertResult::Frozen(..)));
 
-        assert!(leaf.thaw());
+        assert!(leaf.unfreeze());
         assert!(matches!(leaf.insert(1, 7), InsertResult::Success));
 
         assert_eq!(leaf.remove_if(&1, &mut |_| true), RemoveResult::Success);
         assert_eq!(leaf.remove_if(&17, &mut |_| true), RemoveResult::Success);
         assert_eq!(leaf.remove_if(&11, &mut |_| true), RemoveResult::Retired);
 
-        assert!(matches!(leaf.insert(5, 3), InsertResult::Retired(..)));
+        assert!(matches!(leaf.insert(5, 3), InsertResult::Full(..)));
     }
 
     proptest! {
@@ -1213,7 +1233,7 @@ mod test {
                     if i == insert - 1 {
                         assert!(matches!(leaf.remove_if(&i, &mut |_| true), RemoveResult::Retired));
                         for i in 0..insert {
-                            assert!(matches!(leaf.insert(i, i), InsertResult::Retired(..)));
+                            assert!(matches!(leaf.insert(i, i), InsertResult::Full(..)));
                         }
                     } else {
                         assert!(matches!(leaf.remove_if(&i, &mut |_| true), RemoveResult::Success));
@@ -1264,10 +1284,7 @@ mod test {
                             assert_eq!(leaf_clone.search_entry(&t).unwrap(), (&t, &t));
                             true
                         }
-                        InsertResult::Duplicate(_, _)
-                        | InsertResult::Frozen(_, _)
-                        | InsertResult::Retired(_, _)
-                        | InsertResult::Retry(_, _) => {
+                        InsertResult::Duplicate(_, _) | InsertResult::Frozen(_, _) => {
                             unreachable!();
                         }
                         InsertResult::Full(k, v) => {

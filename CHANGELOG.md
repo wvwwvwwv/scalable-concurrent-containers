@@ -3,9 +3,9 @@
 
 ## Version 3
 
-3.4.11
+3.4.11 - 3.4.12
 
-* Minor code cleanup.
+* Code cleanup.
 
 3.4.10
 

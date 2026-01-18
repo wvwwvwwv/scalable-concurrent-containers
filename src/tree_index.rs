@@ -178,7 +178,6 @@ where
     #[inline]
     pub async fn insert_async(&self, mut key: K, mut val: V) -> Result<(), (K, V)> {
         let mut pinned_async_wait = pin!(AsyncWait::default());
-        let mut new_root = None;
         loop {
             let need_await = {
                 let guard = Guard::new();
@@ -187,23 +186,14 @@ where
                     match root_ref.insert(key, val, &mut pinned_async_wait, &guard) {
                         Ok(r) => match r {
                             InsertResult::Success => return Ok(()),
-                            InsertResult::Frozen(k, v) | InsertResult::Retry(k, v) => {
-                                key = k;
-                                val = v;
-                                root_ref.cleanup_link(&key, false, &guard);
-                                true
+                            InsertResult::Duplicate(k, v) | InsertResult::Frozen(k, v) => {
+                                return Err((k, v));
                             }
-                            InsertResult::Duplicate(k, v) => return Err((k, v)),
                             InsertResult::Full(k, v) => {
-                                let (k, v) = Node::split_root(root_ptr, &self.root, k, v, &guard);
                                 key = k;
                                 val = v;
+                                Node::split_root(root_ptr, &self.root, &guard);
                                 continue;
-                            }
-                            InsertResult::Retired(k, v) => {
-                                key = k;
-                                val = v;
-                                !Node::cleanup_root(&self.root, &mut pinned_async_wait, &guard)
                             }
                         },
                         Err((k, v)) => {
@@ -221,19 +211,16 @@ where
                 pinned_async_wait.wait().await;
             }
 
-            let node = if let Some(new_root) = new_root.take() {
-                new_root
-            } else {
-                Shared::new(Node::new_leaf_node())
-            };
-            if let Err((node, _)) = self.root.compare_exchange(
+            if let Err((Some(new_node), _)) = self.root.compare_exchange(
                 Ptr::null(),
-                (Some(node), Tag::None),
+                (Some(Shared::new(Node::new_leaf_node())), Tag::None),
                 AcqRel,
                 Acquire,
                 &Guard::new(),
             ) {
-                new_root = node;
+                unsafe {
+                    let _: bool = new_node.drop_in_place();
+                }
             }
         }
     }
@@ -257,7 +244,6 @@ where
     /// ```
     #[inline]
     pub fn insert_sync(&self, mut key: K, mut val: V) -> Result<(), (K, V)> {
-        let mut new_root = None;
         loop {
             let guard = Guard::new();
             let root_ptr = self.root.load(Acquire, &guard);
@@ -265,22 +251,14 @@ where
                 match root_ref.insert(key, val, &mut (), &guard) {
                     Ok(r) => match r {
                         InsertResult::Success => return Ok(()),
-                        InsertResult::Frozen(k, v) | InsertResult::Retry(k, v) => {
-                            key = k;
-                            val = v;
-                            root_ref.cleanup_link(&key, false, &guard);
+                        InsertResult::Duplicate(k, v) | InsertResult::Frozen(k, v) => {
+                            return Err((k, v));
                         }
-                        InsertResult::Duplicate(k, v) => return Err((k, v)),
                         InsertResult::Full(k, v) => {
-                            let (k, v) = Node::split_root(root_ptr, &self.root, k, v, &guard);
                             key = k;
                             val = v;
+                            Node::split_root(root_ptr, &self.root, &guard);
                             continue;
-                        }
-                        InsertResult::Retired(k, v) => {
-                            key = k;
-                            val = v;
-                            let _result = Node::cleanup_root(&self.root, &mut (), &guard);
                         }
                     },
                     Err((k, v)) => {
@@ -290,19 +268,16 @@ where
                 }
             }
 
-            let node = if let Some(new_root) = new_root.take() {
-                new_root
-            } else {
-                Shared::new(Node::new_leaf_node())
-            };
-            if let Err((node, _)) = self.root.compare_exchange(
+            if let Err((Some(new_node), _)) = self.root.compare_exchange(
                 Ptr::null(),
-                (Some(node), Tag::None),
+                (Some(Shared::new(Node::new_leaf_node())), Tag::None),
                 AcqRel,
                 Acquire,
                 &guard,
             ) {
-                new_root = node;
+                unsafe {
+                    let _: bool = new_node.drop_in_place();
+                }
             }
         }
     }

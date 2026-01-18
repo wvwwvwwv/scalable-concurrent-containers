@@ -9,7 +9,6 @@ use super::leaf::{InsertResult, Leaf, RemoveResult, Scanner};
 use super::leaf_node::{self, LeafNode};
 use crate::Comparable;
 use crate::async_helper::TryWait;
-use crate::exit_guard::ExitGuard;
 
 /// [`Node`] is either [`Self::Internal`] or [`Self::Leaf`].
 pub enum Node<K, V> {
@@ -52,10 +51,10 @@ impl<K, V> Node<K, V> {
 
     /// Checks if the node has retired.
     #[inline]
-    pub(super) fn retired(&self) -> bool {
+    pub(super) fn is_retired(&self) -> bool {
         match &self {
-            Self::Internal(internal_node) => internal_node.retired(),
-            Self::Leaf(leaf_node) => leaf_node.retired(),
+            Self::Internal(internal_node) => internal_node.is_retired(),
+            Self::Leaf(leaf_node) => leaf_node.is_retired(),
         }
     }
 }
@@ -197,76 +196,28 @@ where
     pub(super) fn split_root(
         root_ptr: Ptr<Node<K, V>>,
         root: &AtomicShared<Node<K, V>>,
-        mut key: K,
-        mut val: V,
         guard: &Guard,
-    ) -> (K, V) {
-        let mut exit_guard = ExitGuard::new(true, |rollback| {
-            if rollback {
-                if let Some(old_root) = root_ptr.as_ref() {
-                    old_root.rollback(guard);
-                }
-            }
-        });
-
-        // The fact that the `TreeIndex` calls this function means the root is full and locked.
-        let mut new_root = Shared::new(Node::new_internal_node());
-        if let (Some(Self::Internal(internal_node)), Some(old_root)) =
-            (unsafe { new_root.get_mut() }, root_ptr.get_shared())
-        {
-            if root.load(Relaxed, guard) != root_ptr {
-                // The root has changed.
-                return (key, val);
-            }
-
-            internal_node.unbounded_child = AtomicShared::from(old_root);
-
-            // Now, the old root is connected to the new root, so the split operation will be rolled
-            // back in the `split_node` method if memory allocation fails.
-            *exit_guard = false;
-
-            let result = internal_node.split_node(
-                (key, val),
-                None,
-                root_ptr,
-                &internal_node.unbounded_child,
-                true,
-                &mut (),
-                guard,
-            );
-            let Ok(InsertResult::Retry(k, v)) = result else {
-                unreachable!()
+    ) {
+        if let Some(old_root) = root_ptr.get_shared() {
+            let new_root = if old_root.is_retired() {
+                Some(Shared::new(Node::new_leaf_node()))
+            } else {
+                let mut internal_node = Node::new_internal_node();
+                let Node::Internal(node) = &mut internal_node else {
+                    return;
+                };
+                node.unbounded_child
+                    .swap((Some(old_root), Tag::None), Relaxed);
+                Some(Shared::new(internal_node))
             };
-            key = k;
-            val = v;
-
             // Updates the pointer before unlocking the root.
-            match root.compare_exchange(
-                root_ptr,
-                (Some(new_root), Tag::None),
-                AcqRel,
-                Acquire,
-                guard,
-            ) {
-                Ok((old_root, new_root_ptr)) => {
-                    if let Some(Self::Internal(internal_node)) = new_root_ptr.as_ref() {
-                        internal_node.finish_split();
-                    }
-                    if let Some(old_root) = old_root {
-                        old_root.commit(guard);
-                    }
-                }
-                Err((new_root, _)) => {
-                    // The root has been changed.
-                    if let Some(Self::Internal(internal_node)) = new_root.as_deref() {
-                        internal_node.finish_split();
-                    }
-                    // The old root needs to rollback the split operation.
-                    *exit_guard = true;
-                }
+            if let Err((Some(new_root), _)) =
+                root.compare_exchange(root_ptr, (new_root, Tag::None), AcqRel, Acquire, guard)
+            {
+                let dropped = unsafe { new_root.drop_in_place() };
+                debug_assert!(dropped);
             }
         }
-        (key, val)
     }
 
     /// Cleans up or removes the current root node.
@@ -283,11 +234,23 @@ where
     ) -> bool {
         let mut root_ptr = root.load(Acquire, guard);
         while let Some(root_ref) = root_ptr.as_ref() {
+            if root_ref.is_retired() {
+                if let Err((_, new_root_ptr)) =
+                    root.compare_exchange(root_ptr, (None, Tag::None), AcqRel, Acquire, guard)
+                {
+                    root_ptr = new_root_ptr;
+                    continue;
+                }
+                // The entire tree was truncated.
+                return true;
+            }
+
+            // Try to lower the tree.
             let mut internal_node_locker = None;
             let mut leaf_node_locker = None;
             match root_ref {
                 Self::Internal(internal_node) => {
-                    if !internal_node.retired() && !internal_node.children.is_empty() {
+                    if !internal_node.is_retired() && !internal_node.children.is_empty() {
                         // The internal node is still usable.
                         break;
                     } else if let Some(locker) = internal_node::Locker::try_lock(internal_node) {
@@ -297,7 +260,7 @@ where
                     }
                 }
                 Self::Leaf(leaf_node) => {
-                    if !leaf_node.retired() {
+                    if !leaf_node.is_retired() {
                         // The leaf node is still usable.
                         break;
                     } else if let Some(locker) = leaf_node::Locker::try_lock(leaf_node) {
@@ -315,7 +278,7 @@ where
 
             let new_root = match root_ref {
                 Node::Internal(internal_node) => {
-                    if internal_node.retired() {
+                    if internal_node.is_retired() {
                         // The internal node is empty, therefore the entire tree can be emptied.
                         None
                     } else if internal_node.children.is_empty() {
@@ -327,7 +290,7 @@ where
                     }
                 }
                 Node::Leaf(leaf_node) => {
-                    if leaf_node.retired() {
+                    if leaf_node.is_retired() {
                         // The leaf node is empty, therefore the entire tree can be emptied.
                         None
                     } else {
@@ -342,6 +305,8 @@ where
                     root_ptr = new_root_ptr;
                     if let Some(internal_node_locker) = internal_node_locker {
                         internal_node_locker.unlock_retire();
+                    } else if let Some(leaf_node_locker) = leaf_node_locker {
+                        leaf_node_locker.unlock_retire();
                     }
                 }
                 Err((_, new_root_ptr)) => {
@@ -352,24 +317,6 @@ where
         }
 
         true
-    }
-
-    /// Commits an ongoing structural change.
-    #[inline]
-    pub(super) fn commit(&self, guard: &Guard) {
-        match &self {
-            Self::Internal(internal_node) => internal_node.commit(guard),
-            Self::Leaf(leaf_node) => leaf_node.commit(guard),
-        }
-    }
-
-    /// Rolls back an ongoing structural change.
-    #[inline]
-    pub(super) fn rollback(&self, guard: &Guard) {
-        match &self {
-            Self::Internal(internal_node) => internal_node.rollback(guard),
-            Self::Leaf(leaf_node) => leaf_node.rollback(guard),
-        }
     }
 
     /// Cleans up logically deleted [`LeafNode`] instances in the linked list.
