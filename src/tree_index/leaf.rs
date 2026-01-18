@@ -353,36 +353,20 @@ impl<K, V> Leaf<K, V> {
         (key, val)
     }
 
-    /// Returns the index of the corresponding entry of the next higher ranked entry.
-    fn next(index: usize, mut mutable_metadata: usize) -> usize {
-        debug_assert_ne!(index, usize::MAX);
-        let current_entry_rank = if index == DIMENSION.num_entries {
-            0
-        } else {
-            DIMENSION.rank(mutable_metadata, index)
-        };
-        let mut next_index = DIMENSION.num_entries;
-        if current_entry_rank < DIMENSION.num_entries {
-            let mut next_rank = DIMENSION.removed_rank();
-            for i in 0..DIMENSION.num_entries {
-                if mutable_metadata == 0 {
-                    break;
-                }
-                if i != index {
-                    let rank = mutable_metadata % (1_usize << DIMENSION.num_bits_per_entry);
-                    if rank != Dimension::uninit_rank() && rank < next_rank {
-                        if rank == current_entry_rank + 1 {
-                            return i;
-                        } else if rank > current_entry_rank {
-                            next_rank = rank;
-                            next_index = i;
-                        }
-                    }
-                }
-                mutable_metadata >>= DIMENSION.num_bits_per_entry;
+    /// Builds a rank to index map from metadata.
+    #[allow(clippy::cast_possible_truncation)]
+    #[inline]
+    const fn build_index(metadata: usize) -> [u8; DIMENSION.num_entries] {
+        let mut index = [0; DIMENSION.num_entries];
+        let mut i = 0;
+        while i != DIMENSION.num_entries {
+            let rank = DIMENSION.rank(metadata, i);
+            i += 1;
+            if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
+                index[rank - 1] = i as u8;
             }
         }
-        next_index
+        index
     }
 }
 
@@ -529,10 +513,12 @@ where
 
     /// Returns the index of the key-value pair that has a key smaller than the given key.
     #[inline]
-    pub(super) fn max_less<Q>(&self, mut mutable_metadata: usize, key: &Q) -> usize
+    pub(super) fn max_less<Q>(&self, key: &Q) -> Option<(&V, usize)>
     where
         Q: Comparable<K> + ?Sized,
     {
+        let metadata = self.metadata.load(Acquire);
+        let mut mutable_metadata = metadata;
         let mut min_max_rank = DIMENSION.removed_rank();
         let mut max_min_rank = 0;
         let mut max_min_index = DIMENSION.num_entries;
@@ -561,7 +547,11 @@ where
             }
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
-        max_min_index
+        if max_min_index == DIMENSION.num_entries {
+            None
+        } else {
+            Some((self.value_at(max_min_index), metadata))
+        }
     }
 
     /// Returns the minimum entry among those that are not `Ordering::Less` than the given key.
@@ -624,14 +614,9 @@ where
         &self,
         mut dist: F,
     ) -> bool {
-        let metadata = self.metadata.load(Acquire);
-        let scanner = Scanner {
-            leaf: self,
-            metadata,
-            entry_index: DIMENSION.num_entries,
-        };
-        let len = Self::len(metadata);
-        let boundary = Self::optimal_boundary(metadata);
+        let scanner = Scanner::new(self);
+        let len = Self::len(scanner.metadata);
+        let boundary = Self::optimal_boundary(scanner.metadata);
         for (i, (k, v)) in scanner.enumerate() {
             if !dist(k, v, i, boundary, len) {
                 return false;
@@ -883,17 +868,21 @@ pub type EntryArray<K, V> = (
 pub struct Scanner<'l, K, V> {
     leaf: &'l Leaf<K, V>,
     metadata: usize,
-    entry_index: usize,
+    index: [u8; DIMENSION.num_entries],
+    rank: u8,
 }
 
 impl<'l, K, V> Scanner<'l, K, V> {
     /// Creates a new [`Scanner`].
     #[inline]
     pub(super) fn new(leaf: &'l Leaf<K, V>) -> Scanner<'l, K, V> {
+        let metadata = leaf.metadata.load(Acquire);
+        let index = Leaf::<K, V>::build_index(metadata);
         Scanner {
             leaf,
-            metadata: leaf.metadata.load(Acquire),
-            entry_index: DIMENSION.num_entries,
+            metadata,
+            index,
+            rank: 0,
         }
     }
 
@@ -906,21 +895,20 @@ impl<'l, K, V> Scanner<'l, K, V> {
     /// Returns a reference to the entry that the scanner is currently pointing to.
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
-        if self.entry_index >= DIMENSION.num_entries {
+        if self.rank == 0 {
             return None;
         }
-        Some((
-            self.leaf.key_at(self.entry_index),
-            self.leaf.value_at(self.entry_index),
-        ))
+        let index = self.index[(self.rank as usize) - 1] as usize - 1;
+        Some((self.leaf.key_at(index), self.leaf.value_at(index)))
     }
 
     /// Removes the entry that the scanner is currently pointing to.
     #[inline]
     pub(super) fn remove_unchecked(&self) -> RemoveResult {
         // `self.metadata` cannot be passed to the method as it may be outdated.
+        let index = self.index[(self.rank as usize) - 1] as usize - 1;
         self.leaf
-            .remove_unchecked(self.leaf.metadata.load(Acquire), self.entry_index)
+            .remove_unchecked(self.leaf.metadata.load(Acquire), index)
     }
 
     /// Returns a reference to the max key.
@@ -964,46 +952,6 @@ impl<'l, K, V> Scanner<'l, K, V> {
         }
         None
     }
-
-    /// Proceeds to the next entry.
-    #[inline]
-    fn proceed(&mut self) {
-        if self.entry_index == usize::MAX {
-            return;
-        }
-        let index = Leaf::<K, V>::next(self.entry_index, self.metadata);
-        if index == DIMENSION.num_entries {
-            // Fuse the iterator.
-            self.entry_index = usize::MAX;
-        } else {
-            self.entry_index = index;
-        }
-    }
-}
-
-impl<'l, K, V> Scanner<'l, K, V>
-where
-    K: 'static + Clone + Ord,
-    V: 'static + Clone,
-{
-    /// Returns a [`Scanner`] pointing to the max-less entry if there is one.
-    #[inline]
-    pub(super) fn max_less<Q>(leaf: &'l Leaf<K, V>, key: &Q) -> Option<Scanner<'l, K, V>>
-    where
-        Q: Comparable<K> + ?Sized,
-    {
-        let metadata = leaf.metadata.load(Acquire);
-        let index = leaf.max_less(metadata, key);
-        if index == DIMENSION.num_entries {
-            None
-        } else {
-            Some(Scanner {
-                leaf,
-                metadata,
-                entry_index: index,
-            })
-        }
-    }
 }
 
 impl<K, V> Debug for Scanner<'_, K, V> {
@@ -1011,7 +959,7 @@ impl<K, V> Debug for Scanner<'_, K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Scanner")
             .field("metadata", &self.metadata)
-            .field("entry_index", &self.entry_index)
+            .field("current", &self.rank)
             .finish()
     }
 }
@@ -1021,8 +969,17 @@ impl<'l, K, V> Iterator for Scanner<'l, K, V> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.proceed();
-        self.get()
+        loop {
+            self.rank += 1;
+            if (self.rank as usize) > DIMENSION.num_entries {
+                self.rank = 0;
+                return None;
+            }
+            let index = self.index[(self.rank as usize) - 1] as usize;
+            if index != 0 {
+                return Some((self.leaf.key_at(index - 1), self.leaf.value_at(index - 1)));
+            }
+        }
     }
 }
 
@@ -1202,9 +1159,10 @@ mod test {
             for i in 0..insert {
                 assert!(matches!(leaf.insert(i, i), InsertResult::Success));
                 if i != 0 {
-                    let result = leaf.max_less(leaf.metadata.load(Relaxed), &i);
-                    assert_eq!(*leaf.key_at(result), i - 1);
-                    assert_eq!(*leaf.value_at(result), i - 1);
+                    let Some((result, _)) = leaf.max_less(&i) else {
+                        unreachable!();
+                    };
+                    assert_eq!(*result, i - 1);
                 }
             }
             if insert == 0 {

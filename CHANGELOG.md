@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.4.12
+
+* Optimize `TreeIndex` entry iteration.
+
 3.4.11 - 3.4.12
 
 * Code cleanup.

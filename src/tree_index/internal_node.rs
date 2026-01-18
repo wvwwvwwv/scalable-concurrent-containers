@@ -188,21 +188,19 @@ where
         Q: Comparable<K> + ?Sized,
     {
         loop {
-            if let Some(scanner) = Scanner::max_less(&self.children, key) {
-                if let Some((_, child)) = scanner.get() {
-                    if let Some(child) = child.load(Acquire, guard).as_ref() {
-                        if self.children.validate(scanner.metadata()) {
-                            // Data race resolution - see `LeafNode::search_entry`.
-                            if let Some(scanner) = child.max_le_appr(key, guard) {
-                                return Some(scanner);
-                            }
-                            // Fallback.
-                            break;
+            if let Some((child, metadata)) = self.children.max_less(key) {
+                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                    if self.children.validate(metadata) {
+                        // Data race resolution - see `LeafNode::search_entry`.
+                        if let Some(scanner) = child.max_le_appr(key, guard) {
+                            return Some(scanner);
                         }
+                        // Fallback.
+                        break;
                     }
-                    // It is not a hot loop - see `LeafNode::search_entry`.
-                    continue;
                 }
+                // It is not a hot loop - see `LeafNode::search_entry`.
+                continue;
             }
             break;
         }
@@ -723,11 +721,9 @@ where
             if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
                 return unbounded.cleanup_link(key, true, guard);
             }
-        } else if let Some(child_scanner) = Scanner::max_less(&self.children, key) {
-            if let Some((_, child)) = child_scanner.get() {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
-                    return child.cleanup_link(key, true, guard);
-                }
+        } else if let Some((child, _)) = self.children.max_less(key) {
+            if let Some(child) = child.load(Acquire, guard).as_ref() {
+                return child.cleanup_link(key, true, guard);
             }
         }
         false

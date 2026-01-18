@@ -199,21 +199,20 @@ where
         Q: Comparable<K> + ?Sized,
     {
         loop {
-            if let Some(scanner) = Scanner::max_less(&self.children, key) {
-                if let Some((_, child)) = scanner.get() {
-                    if let Some(child) = child.load(Acquire, guard).as_ref() {
-                        if self.children.validate(scanner.metadata()) {
-                            // Data race resolution - see `LeafNode::search_entry`.
-                            if let Some(scanner) = Scanner::max_less(child, key) {
-                                return Some(scanner);
-                            }
-                            // Fallback.
-                            break;
+            if let Some((child, metadata)) = self.children.max_less(key) {
+                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                    if self.children.validate(metadata) {
+                        // Data race resolution - see `LeafNode::search_entry`.
+                        let mut scanner = Scanner::new(child);
+                        if scanner.next().is_some() {
+                            return Some(scanner);
                         }
+                        // Fallback.
+                        break;
                     }
-                    // It is not a hot loop - see `LeafNode::search_entry`.
-                    continue;
                 }
+                // It is not a hot loop - see `LeafNode::search_entry`.
+                continue;
             }
             // Fallback.
             break;
@@ -503,13 +502,9 @@ where
             } else {
                 return false;
             }
-        } else if let Some(leaf_scanner) = Scanner::max_less(&self.children, key) {
-            if let Some((_, child)) = leaf_scanner.get() {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
-                    Scanner::new(child)
-                } else {
-                    return false;
-                }
+        } else if let Some((child, _)) = self.children.max_less(key) {
+            if let Some(child) = child.load(Acquire, guard).as_ref() {
+                Scanner::new(child)
             } else {
                 return false;
             }
