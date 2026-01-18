@@ -8,10 +8,9 @@ use std::ops::RangeBounds;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
-use sdd::{AtomicShared, Guard};
+use sdd::{AtomicShared, Guard, LinkedList};
 
 use crate::Comparable;
-use crate::LinkedList;
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicUsize;
 

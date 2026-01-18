@@ -4,9 +4,11 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 
 use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
 
-use super::internal_node::{self, InternalNode};
+use super::internal_node::InternalNode;
+use super::internal_node::Locker as InternalNodeLocker;
 use super::leaf::{InsertResult, Leaf, RemoveResult, Scanner};
-use super::leaf_node::{self, LeafNode};
+use super::leaf_node::LeafNode;
+use super::leaf_node::Locker as LeafNodeLocker;
 use crate::Comparable;
 use crate::async_helper::TryWait;
 
@@ -253,7 +255,7 @@ where
                     if !internal_node.is_retired() && !internal_node.children.is_empty() {
                         // The internal node is still usable.
                         break;
-                    } else if let Some(locker) = internal_node::Locker::try_lock(internal_node) {
+                    } else if let Some(locker) = InternalNodeLocker::try_lock(internal_node) {
                         internal_node_locker.replace(locker);
                     } else {
                         async_wait.try_wait(&internal_node.lock);
@@ -263,7 +265,7 @@ where
                     if !leaf_node.is_retired() {
                         // The leaf node is still usable.
                         break;
-                    } else if let Some(locker) = leaf_node::Locker::try_lock(leaf_node) {
+                    } else if let Some(locker) = LeafNodeLocker::try_lock(leaf_node) {
                         leaf_node_locker.replace(locker);
                     } else {
                         async_wait.try_wait(&leaf_node.lock);

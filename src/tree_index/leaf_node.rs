@@ -4,13 +4,12 @@ use std::ops::{Bound, RangeBounds};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
 use saa::Lock;
-use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
+use sdd::{AtomicShared, Guard, LinkedList, Ptr, Shared, Tag};
 
 use super::Leaf;
 use super::leaf::{InsertResult, RemoveResult, Scanner, range_contains};
 use super::node::Node;
 use crate::Comparable;
-use crate::LinkedList;
 use crate::async_helper::TryWait;
 use crate::exit_guard::ExitGuard;
 
