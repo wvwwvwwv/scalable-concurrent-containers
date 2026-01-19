@@ -179,7 +179,7 @@ where
     pub async fn insert_async(&self, mut key: K, mut val: V) -> Result<(), (K, V)> {
         let mut pinned_async_wait = pin!(AsyncWait::default());
         loop {
-            let need_await = {
+            {
                 let guard = Guard::new();
                 let root_ptr = self.root.load(Acquire, &guard);
                 if let Some(root_ref) = root_ptr.as_ref() {
@@ -199,27 +199,22 @@ where
                         Err((k, v)) => {
                             key = k;
                             val = v;
-                            true
                         }
                     }
-                } else {
-                    if let Err((Some(new_node), _)) = self.root.compare_exchange(
-                        Ptr::null(),
-                        (Some(Shared::new(Node::new_leaf_node())), Tag::None),
-                        AcqRel,
-                        Acquire,
-                        &Guard::new(),
-                    ) {
-                        unsafe {
-                            let _: bool = new_node.drop_in_place();
-                        }
+                } else if let Err((Some(new_node), _)) = self.root.compare_exchange(
+                    Ptr::null(),
+                    (Some(Shared::new(Node::new_leaf_node())), Tag::None),
+                    AcqRel,
+                    Acquire,
+                    &Guard::new(),
+                ) {
+                    unsafe {
+                        let _: bool = new_node.drop_in_place();
                     }
-                    false
+                    continue;
                 }
             };
-            if need_await {
-                pinned_async_wait.wait().await;
-            }
+            pinned_async_wait.wait().await;
         }
     }
 
