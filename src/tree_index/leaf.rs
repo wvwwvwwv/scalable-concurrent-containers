@@ -334,23 +334,17 @@ impl<K, V> Leaf<K, V> {
         }
     }
 
-    /// Takes the key and value at the given index.
-    #[inline]
-    const fn take(&self, index: usize) -> (K, V) {
-        unsafe {
+    /// Rolls back the insertion at the given index.
+    fn rollback(&self, index: usize) -> (K, V) {
+        let (k, v) = unsafe {
             (
                 (*self.entry_array.get()).0[index].as_ptr().read(),
                 (*self.entry_array.get()).1[index].as_ptr().read(),
             )
-        }
-    }
-
-    /// Rolls back the insertion at the given index.
-    fn rollback(&self, index: usize) -> (K, V) {
-        let (key, val) = self.take(index);
+        };
         self.metadata
             .fetch_and(!DIMENSION.rank_mask(index), Release);
-        (key, val)
+        (k, v)
     }
 
     /// Builds a rank to index map from metadata.
@@ -372,8 +366,8 @@ impl<K, V> Leaf<K, V> {
 
 impl<K, V> Leaf<K, V>
 where
-    K: 'static + Clone + Ord,
-    V: 'static + Clone,
+    K: 'static + Ord,
+    V: 'static,
 {
     /// Inserts a key value pair.
     #[inline]
@@ -733,16 +727,27 @@ where
 impl<K, V> Drop for Leaf<K, V> {
     #[inline]
     fn drop(&mut self) {
-        if needs_drop::<(K, V)>() {
+        if needs_drop::<K>() || needs_drop::<V>() {
             let mut mutable_metadata = self.metadata.load(Acquire);
+            let is_frozen = Dimension::frozen(mutable_metadata);
             for i in 0..DIMENSION.num_entries {
                 if mutable_metadata == 0 {
                     break;
                 }
-                if mutable_metadata % (1_usize << DIMENSION.num_bits_per_entry)
-                    != Dimension::uninit_rank()
-                {
-                    self.take(i);
+                let rank = mutable_metadata % (1_usize << DIMENSION.num_bits_per_entry);
+                if rank != Dimension::uninit_rank() {
+                    if needs_drop::<K>() {
+                        unsafe {
+                            (*self.entry_array.get()).0[i].as_mut_ptr().drop_in_place();
+                        }
+                    }
+                    if needs_drop::<V>() && (!is_frozen || rank == DIMENSION.removed_rank()) {
+                        // `self` being frozen means that reachable values have copied to another
+                        // leaf, and they should not be dropped here.
+                        unsafe {
+                            (*self.entry_array.get()).1[i].as_mut_ptr().drop_in_place();
+                        }
+                    }
                 }
                 mutable_metadata >>= DIMENSION.num_bits_per_entry;
             }

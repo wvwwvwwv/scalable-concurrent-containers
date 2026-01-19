@@ -80,7 +80,7 @@ impl<K, V> InternalNode<K, V> {
 impl<K, V> InternalNode<K, V>
 where
     K: 'static + Clone + Ord,
-    V: 'static + Clone,
+    V: 'static,
 {
     /// Searches for an entry containing the specified key.
     #[inline]

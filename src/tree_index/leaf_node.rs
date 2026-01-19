@@ -1,6 +1,7 @@
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::mem::forget;
 use std::ops::{Bound, RangeBounds};
+use std::ptr;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
 use saa::Lock;
@@ -85,7 +86,7 @@ impl<K, V> LeafNode<K, V> {
 impl<K, V> LeafNode<K, V>
 where
     K: 'static + Clone + Ord,
-    V: 'static + Clone,
+    V: 'static,
 {
     /// Searches for an entry containing the specified key.
     #[inline]
@@ -557,6 +558,12 @@ where
         let low_key_leaf = Shared::new(Leaf::new());
         let high_key_leaf = Leaf::new();
         let is_full = self.children.is_full();
+
+        // Need to freeze new leaves before making them reachable.
+        let frozen_low = low_key_leaf.freeze();
+        let frozen_high = high_key_leaf.freeze();
+        debug_assert!(frozen_low && frozen_high);
+
         let mut is_high_key_leaf_empty = true;
         if !target.distribute(|k, v, i, b, l| {
             if b < l && is_full {
@@ -564,10 +571,12 @@ where
                 // needed.
                 return false;
             }
+            // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
+            let v = unsafe { ptr::from_ref(v).read() };
             if i < b {
-                low_key_leaf.insert_unchecked(k.clone(), v.clone(), i);
+                low_key_leaf.insert_unchecked(k.clone(), v, i);
             } else {
-                high_key_leaf.insert_unchecked(k.clone(), v.clone(), i - b);
+                high_key_leaf.insert_unchecked(k.clone(), v, i - b);
                 is_high_key_leaf_empty = false;
             }
             true
@@ -589,6 +598,9 @@ where
             let deleted = target.delete_self(Release);
             debug_assert!(deleted);
 
+            // Unfreeze the leaves; the leaf now takes ownership of the copied values.
+            let unfrozen_low = low_key_leaf.unfreeze();
+            debug_assert!(unfrozen_low);
             full_leaf.swap((Some(low_key_leaf), Tag::None), Release);
         } else {
             let high_key_leaf = Shared::new(high_key_leaf);
@@ -598,10 +610,6 @@ where
             debug_assert!(result.is_ok());
             let result = target.push_back(low_key_leaf.clone(), true, Release, guard);
             debug_assert!(result.is_ok());
-
-            // Need to freeze the leaf before trying to make it reachable.
-            let frozen = low_key_leaf.freeze();
-            debug_assert!(frozen);
 
             // Take the max key value stored in the low key leaf as the leaf key.
             let result = self.children.insert(
@@ -618,13 +626,14 @@ where
             let deleted = target.delete_self(Release);
             debug_assert!(deleted);
 
-            // Unfreeze the leaf.
-            let unfrozen = low_key_leaf.unfreeze();
-            debug_assert!(unfrozen);
+            // Unfreeze the leaves; those leaves now take ownership of the copied values.
+            let unfrozen_low = low_key_leaf.unfreeze();
+            let unfrozen_high = high_key_leaf.unfreeze();
+            debug_assert!(unfrozen_low && unfrozen_high);
             full_leaf.swap((Some(high_key_leaf), Tag::None), Release);
         }
 
-        // The removed leaf remains frozen.
+        // The removed leaf stays frozen: ownership of the copied values is transferred.
         exit_guard.forget();
 
         Ok(true)

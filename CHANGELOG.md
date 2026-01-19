@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.4.13
+
+* Remove the `V: Clone` bound from `TreeIndex`.
+
 3.4.12
 
 * Optimize `TreeIndex` entry iteration.

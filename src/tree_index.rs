@@ -159,7 +159,7 @@ impl<K, V> TreeIndex<K, V> {
 impl<K, V> TreeIndex<K, V>
 where
     K: 'static + Clone + Ord,
-    V: 'static + Clone,
+    V: 'static,
 {
     /// Inserts a key-value pair.
     ///
@@ -736,7 +736,7 @@ where
     /// assert!(iter.next().is_none());
     /// ```
     #[inline]
-    pub fn iter<'t, 'g>(&'t self, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
+    pub const fn iter<'t, 'g>(&'t self, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
         Iter::new(&self.root, guard)
     }
 
@@ -759,7 +759,7 @@ where
     /// assert_eq!(treeindex.range(4..=8, &guard).count(), 0);
     /// ```
     #[inline]
-    pub fn range<'t, 'g, Q, R: RangeBounds<Q>>(
+    pub const fn range<'t, 'g, Q, R: RangeBounds<Q>>(
         &'t self,
         range: R,
         guard: &'g Guard,
@@ -789,7 +789,7 @@ where
 impl<K, V> Debug for TreeIndex<K, V>
 where
     K: 'static + Clone + Debug + Ord,
-    V: 'static + Clone + Debug,
+    V: 'static + Debug,
 {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -824,7 +824,7 @@ impl<K, V> Drop for TreeIndex<K, V> {
 impl<K, V> PartialEq for TreeIndex<K, V>
 where
     K: 'static + Clone + Ord,
-    V: 'static + Clone + PartialEq,
+    V: 'static + PartialEq,
 {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
@@ -838,7 +838,7 @@ impl<K, V> UnwindSafe for TreeIndex<K, V> {}
 
 impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     #[inline]
-    fn new(root: &'t AtomicShared<Node<K, V>>, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
+    const fn new(root: &'t AtomicShared<Node<K, V>>, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
         Iter::<'t, 'g, K, V> {
             root,
             leaf_scanner: None,
@@ -859,13 +859,13 @@ impl<K, V> Debug for Iter<'_, '_, K, V> {
 impl<'g, K, V> Iterator for Iter<'_, 'g, K, V>
 where
     K: 'static + Clone + Ord,
-    V: 'static + Clone,
+    V: 'static,
 {
     type Item = (&'g K, &'g V);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        // Starts scanning.
+        // Start scanning.
         if self.leaf_scanner.is_none() {
             let root_ptr = self.root.load(Acquire, self.guard);
             if let Some(root_ref) = root_ptr.as_ref() {
@@ -878,10 +878,9 @@ where
         }
 
         // Go to the next entry.
-        if let Some(mut scanner) = self.leaf_scanner.take() {
+        if let Some(scanner) = self.leaf_scanner.as_mut() {
             let min_allowed_key = scanner.get().map(|(key, _)| key);
             if let Some(result) = scanner.next() {
-                self.leaf_scanner.replace(scanner);
                 return Some(result);
             }
             // Go to the next leaf node.
@@ -892,6 +891,7 @@ where
                 }
             }
         }
+
         None
     }
 }
@@ -899,7 +899,7 @@ where
 impl<K, V> FusedIterator for Iter<'_, '_, K, V>
 where
     K: 'static + Clone + Ord,
-    V: 'static + Clone,
+    V: 'static,
 {
 }
 
@@ -907,7 +907,7 @@ impl<K, V> UnwindSafe for Iter<'_, '_, K, V> {}
 
 impl<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, 'g, K, V, Q, R> {
     #[inline]
-    fn new(
+    const fn new(
         root: &'t AtomicShared<Node<K, V>>,
         range: R,
         guard: &'g Guard,
@@ -927,52 +927,56 @@ impl<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, 'g, K, V, Q, R> {
 impl<'g, K, V, Q, R> Range<'_, 'g, K, V, Q, R>
 where
     K: 'static + Clone + Ord,
-    V: 'static + Clone,
+    V: 'static,
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
-    #[inline]
-    fn next_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
-        if self.leaf_scanner.is_none() {
-            // Start scanning.
-            let root_ptr = self.root.load(Acquire, self.guard);
-            if let Some(root_ref) = root_ptr.as_ref() {
-                let min_allowed_key = match self.bounds.start_bound() {
-                    Excluded(key) | Included(key) => Some(key),
-                    Unbounded => {
-                        self.check_lower_bound = false;
-                        None
-                    }
-                };
-                let mut leaf_scanner = min_allowed_key
-                    .and_then(|min_allowed_key| root_ref.max_le_appr(min_allowed_key, self.guard));
-                if leaf_scanner.is_none() {
-                    // No `min_allowed_key` is supplied, or no keys smaller than or equal to
-                    // `min_allowed_key` found.
-                    if let Some(mut scanner) = root_ref.min(self.guard) {
-                        // It's possible that the leaf has just been emptied, so go to the next.
-                        scanner.next();
-                        while scanner.get().is_none() {
-                            scanner = scanner.jump(None, self.guard)?;
-                        }
-                        leaf_scanner.replace(scanner);
-                    }
+    fn start(&mut self) -> Option<(&'g K, &'g V)> {
+        // Start scanning.
+        let root_ptr = self.root.load(Acquire, self.guard);
+        if let Some(root_ref) = root_ptr.as_ref() {
+            let min_allowed_key = match self.bounds.start_bound() {
+                Excluded(key) | Included(key) => Some(key),
+                Unbounded => {
+                    self.check_lower_bound = false;
+                    None
                 }
-                if let Some(leaf_scanner) = leaf_scanner {
-                    if let Some(result) = leaf_scanner.get() {
-                        self.set_check_upper_bound(&leaf_scanner);
-                        self.leaf_scanner.replace(leaf_scanner);
-                        return Some(result);
+            };
+            let mut leaf_scanner = min_allowed_key
+                .and_then(|min_allowed_key| root_ref.max_le_appr(min_allowed_key, self.guard));
+            if leaf_scanner.is_none() {
+                // No `min_allowed_key` is supplied, or no keys smaller than or equal to
+                // `min_allowed_key` found.
+                if let Some(mut scanner) = root_ref.min(self.guard) {
+                    // It's possible that the leaf has just been emptied, so go to the next.
+                    scanner.next();
+                    while scanner.get().is_none() {
+                        scanner = scanner.jump(None, self.guard)?;
                     }
+                    leaf_scanner.replace(scanner);
+                }
+            }
+            if let Some(leaf_scanner) = leaf_scanner {
+                if let Some(result) = leaf_scanner.get() {
+                    self.set_check_upper_bound(&leaf_scanner);
+                    self.leaf_scanner.replace(leaf_scanner);
+                    return Some(result);
                 }
             }
         }
+        None
+    }
+
+    #[inline]
+    fn next_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
+        if self.leaf_scanner.is_none() {
+            return self.start();
+        }
 
         // Go to the next entry.
-        if let Some(mut leaf_scanner) = self.leaf_scanner.take() {
+        if let Some(leaf_scanner) = self.leaf_scanner.as_mut() {
             let min_allowed_key = leaf_scanner.get().map(|(key, _)| key);
             if let Some(result) = leaf_scanner.next() {
-                self.leaf_scanner.replace(leaf_scanner);
                 return Some(result);
             }
             // Go to the next leaf node.
@@ -1017,7 +1021,7 @@ impl<K, V, Q: ?Sized, R: RangeBounds<Q>> Debug for Range<'_, '_, K, V, Q, R> {
 impl<'g, K, V, Q, R> Iterator for Range<'_, 'g, K, V, Q, R>
 where
     K: 'static + Clone + Ord,
-    V: 'static + Clone,
+    V: 'static,
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
@@ -1069,7 +1073,7 @@ where
 impl<K, V, Q, R> FusedIterator for Range<'_, '_, K, V, Q, R>
 where
     K: 'static + Clone + Ord,
-    V: 'static + Clone,
+    V: 'static,
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
