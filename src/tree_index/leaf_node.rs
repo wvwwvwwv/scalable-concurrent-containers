@@ -163,30 +163,29 @@ where
     /// Returns the minimum key entry.
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
-        loop {
+        let leaf = loop {
             let mut iter = Iter::new(&self.children);
-            let metadata = iter.metadata();
             if let Some((_, child)) = iter.next() {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
-                    if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
-                        return Some(Iter::new(child));
-                    }
+                    break child;
                 }
                 // It is not a hot loop - see `LeafNode::search_entry`.
                 continue;
             }
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = unbounded_ptr.as_ref() {
-                if self.children.validate(metadata) {
-                    return Some(Iter::new(unbounded));
-                }
-                continue;
+                break unbounded;
             }
             // Retired or empty.
             return None;
+        };
+        let mut rev_iter = RevIter::new(leaf);
+        while let Some(next_rev_iter) = rev_iter.jump(guard) {
+            rev_iter = next_rev_iter;
         }
+        rev_iter.rewind();
+        Some(rev_iter.rev())
     }
 
     /// Returns the maximum key entry.
@@ -204,49 +203,65 @@ where
         None
     }
 
-    /// Returns a [`Iter`] pointing to an entry that is close enough to the entry with the
-    /// maximum key among those keys that are smaller than or equal to the given key.
-    ///
-    /// Returns `None` if all keys in the [`LeafNode`] are greater than the given key.
+    /// Returns a [`Iter`] pointing to an entry that is close enough to the specified key.
     #[inline]
-    pub(super) fn max_le_appr<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<Iter<'g, K, V>>
+    pub(super) fn approximate<'g, Q, const LE: bool>(
+        &self,
+        key: &Q,
+        guard: &'g Guard,
+    ) -> Option<Iter<'g, K, V>>
     where
         K: 'g,
         Q: Comparable<K> + ?Sized,
     {
-        loop {
-            if let Some((child, metadata)) = self.children.max_less(key) {
+        let leaf = loop {
+            if let Some((child, _)) = self.children.max_less(key) {
                 if let Some(child) = child.load(Acquire, guard).as_ref() {
-                    if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
-                        let mut iter = Iter::new(child);
-                        if iter.next().is_some() {
-                            return Some(iter);
-                        }
-                        // Fallback.
-                        break;
-                    }
+                    break child;
                 }
                 // It is not a hot loop - see `LeafNode::search_entry`.
                 continue;
             }
-            // Fallback.
-            break;
-        }
-
-        // Starts scanning from the minimum key.
-        let mut min_iter = self.min(guard)?;
-        min_iter.next();
-        loop {
-            if let Some((k, _)) = min_iter.get() {
-                if key.compare(k).is_ge() {
-                    // `key` >= `k`.
-                    return Some(min_iter);
-                }
-                // `key` < `k`.
-                break;
+            if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
+                break unbounded;
             }
-            min_iter = min_iter.jump(guard)?;
+            // Retired or empty.
+            return None;
+        };
+
+        // Tries to find "any" leaf that contains a reachable entry.
+        let origin = Iter::new(leaf);
+        let mut iter = origin.clone();
+        if iter.next().is_none() {
+            if let Some(next) = iter.jump(guard) {
+                iter = next;
+            } else if let Some(prev) = origin.rev().jump(guard) {
+                iter = prev.rev();
+            } else {
+                return None;
+            }
+        }
+        iter.rewind();
+
+        if LE {
+            while let Some((k, _)) = iter.next() {
+                if let Equal | Greater = key.compare(k) {
+                    return Some(iter);
+                }
+                // Go to the prev leaf node that shall contain smaller keys.
+                iter = iter.rev().jump(guard)?.rev();
+                iter.rewind();
+            }
+        } else {
+            let mut rev_iter = iter.rev();
+            while let Some((k, _)) = rev_iter.next() {
+                if let Less | Equal = key.compare(k) {
+                    return Some(rev_iter.rev());
+                }
+                // Go to the next leaf node that shall contain smaller keys.
+                rev_iter = rev_iter.rev().jump(guard)?.rev();
+                rev_iter.rewind();
+            }
         }
 
         None
@@ -452,12 +467,12 @@ where
                     }
                 }
                 RemoveRangeState::FullyContained => {
-                    // There can be another thread inserting keys into the leaf, and this may
-                    // render those operations completely ineffective.
-                    iter.remove_unchecked();
                     if let Some(leaf) = leaf.swap((None, Tag::None), AcqRel).0 {
                         leaf.unlink(guard);
                     }
+                    // There can be another thread inserting keys into the leaf, and this may render
+                    // those operations completely ineffective.
+                    iter.remove_unchecked();
                 }
                 RemoveRangeState::MaybeAbove => {
                     if let Some(leaf) = leaf.load(Acquire, guard).as_ref() {
@@ -1011,7 +1026,8 @@ mod test {
                                 );
                             }
                             for i in 0..workload_size {
-                                let max_iter = leaf_node_clone.max_le_appr(&k, &guard).unwrap();
+                                let max_iter =
+                                    leaf_node_clone.approximate::<_, true>(&k, &guard).unwrap();
                                 assert!(*max_iter.get().unwrap().0 <= k);
                                 let mut min_iter = leaf_node_clone.min(&guard).unwrap();
                                 if let Some((k_ref, v_ref)) = min_iter.next() {

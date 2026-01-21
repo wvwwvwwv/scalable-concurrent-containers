@@ -143,37 +143,34 @@ where
     /// Returns the minimum key entry.
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
-        'outer_loop: loop {
+        'outer: loop {
             let iter = Iter::new(&self.children);
             let metadata = iter.metadata();
             for (_, child) in iter {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
-                    if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
-                        if let Some(iter) = child.min(guard) {
-                            return Some(iter);
-                        }
-                    } else {
-                        continue 'outer_loop;
-                    }
-                } else {
-                    // It is not a hot loop - see `LeafNode::search_entry`.
-                    continue 'outer_loop;
-                }
-            }
-            let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = unbounded_ptr.as_ref() {
-                if self.children.validate(metadata) {
-                    if let Some(iter) = unbounded.min(guard) {
+                    if let Some(iter) = child.min(guard) {
                         return Some(iter);
                     }
+                    // The child is empty or retired.
                 } else {
-                    continue;
+                    // It is not a hot loop - see `LeafNode::search_entry`.
+                    continue 'outer;
                 }
             }
-            // Retired or empty.
-            return None;
+
+            let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
+            if let Some(unbounded) = unbounded_ptr.as_ref() {
+                if let Some(iter) = unbounded.min(guard) {
+                    return Some(iter);
+                }
+                // The unbounded child is empty or retired.
+            }
+
+            if self.children.validate(metadata) {
+                // Retired or empty.
+                return None;
+            }
         }
     }
 
@@ -199,50 +196,66 @@ where
         None
     }
 
-    /// Returns a [`Iter`] pointing to an entry that is close enough to the entry with the maximum
-    /// key among those keys that are smaller than or equal to the given key.
-    ///
-    /// Returns `None` if all keys in the [`InternalNode`] are greater than the given key.
+    /// Returns a [`Iter`] pointing to an entry that is close enough to the specified key.
     #[inline]
-    pub(super) fn max_le_appr<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<Iter<'g, K, V>>
+    pub(super) fn approximate<'g, Q, const LE: bool>(
+        &self,
+        key: &Q,
+        guard: &'g Guard,
+    ) -> Option<Iter<'g, K, V>>
     where
         K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         loop {
-            if let Some((child, metadata)) = self.children.max_less(key) {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
-                    if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
-                        if let Some(iter) = child.max_le_appr(key, guard) {
+            let metadata = if let Some((child, metadata)) = self.children.max_less(key) {
+                let child_ptr = child.load(Acquire, guard);
+                if let Some(child) = child_ptr.as_ref() {
+                    if let Some(iter) = child.approximate::<_, LE>(key, guard) {
+                        return Some(iter);
+                    }
+                    // The child is empty or retired.
+                    if !self.children.validate(metadata) {
+                        continue;
+                    }
+                    metadata
+                } else {
+                    // It is not a hot loop - see `LeafNode::search_entry`.
+                    continue;
+                }
+            } else {
+                let (child, metadata) = self.children.min_greater_equal(key);
+                if let Some((_, child)) = child {
+                    let child_ptr = child.load(Acquire, guard);
+                    if let Some(child) = child_ptr.as_ref() {
+                        if let Some(iter) = child.approximate::<_, LE>(key, guard) {
                             return Some(iter);
                         }
-                        // Fallback.
-                        break;
+                        // The child is empty or retired.
+                        if !self.children.validate(metadata) {
+                            continue;
+                        }
+                    } else {
+                        // It is not a hot loop - see `LeafNode::search_entry`.
+                        continue;
                     }
                 }
-                // It is not a hot loop - see `LeafNode::search_entry`.
-                continue;
-            }
-            break;
-        }
+                metadata
+            };
 
-        // Fallback: start scanning from the minimum key.
-        let mut min_iter = self.min(guard)?;
-        min_iter.next();
-        loop {
-            if let Some((k, _)) = min_iter.get() {
-                if key.compare(k).is_ge() {
-                    // `key` >= `k`.
-                    return Some(min_iter);
+            let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
+            if let Some(unbounded) = unbounded_ptr.as_ref() {
+                if let Some(iter) = unbounded.approximate::<_, LE>(key, guard) {
+                    return Some(iter);
                 }
-                // `key` < `k`.
-                break;
+                // The unbounded child is empty or retired.
             }
-            min_iter = min_iter.jump(guard)?;
-        }
 
-        None
+            if self.children.validate(metadata) {
+                // Retired or empty.
+                return None;
+            }
+        }
     }
 
     /// Inserts a key-value pair.
@@ -414,13 +427,17 @@ where
                     // There can be another thread inserting keys into the node, and this may
                     // render those concurrent operations completely ineffective.
                     self.children.remove_if(key, &mut |_| true);
-                    node.swap((None, Tag::None), AcqRel);
+                    if let Some(node) = node.swap((None, Tag::None), AcqRel).0 {
+                        node.clear(guard);
+                    }
                 }
                 RemoveRangeState::MaybeAbove => {
                     if valid_upper_min_node.is_some() {
                         // `valid_upper_min_node` is not in this sub-tree.
                         self.children.remove_if(key, &mut |_| true);
-                        node.swap((None, Tag::None), AcqRel);
+                        if let Some(node) = node.swap((None, Tag::None), AcqRel).0 {
+                            node.clear(guard);
+                        }
                     } else {
                         num_children += 1;
                         upper_border.replace(node);
@@ -1031,7 +1048,7 @@ mod test {
                             }
                             for i in 0..workload_size {
                                 let max_iter = internal_node_clone
-                                    .max_le_appr(&fixed_point, &guard)
+                                    .approximate::<_, true>(&fixed_point, &guard)
                                     .unwrap();
                                 assert!(*max_iter.get().unwrap().0 <= fixed_point);
                                 let mut min_iter = internal_node_clone.min(&guard).unwrap();

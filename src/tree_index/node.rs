@@ -109,19 +109,23 @@ where
         }
     }
 
-    /// Returns a [`Iter`] pointing to an entry that is close enough to the entry with the maximum
-    /// key among those keys that are smaller than or equal to the given key.
+    /// Returns a [`Iter`] pointing to an entry that is close enough to the specified key.
     ///
-    /// This method is not linearizable.
+    /// If `LE == true`, the returned [`Iter`] does not contain any keys larger than the specified
+    /// key. If not, the returned [`Iter`] does not contain any keys smaller than the specified key.
     #[inline]
-    pub(super) fn max_le_appr<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<Iter<'g, K, V>>
+    pub(super) fn approximate<'g, Q, const LE: bool>(
+        &self,
+        key: &Q,
+        guard: &'g Guard,
+    ) -> Option<Iter<'g, K, V>>
     where
         K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         match &self {
-            Self::Internal(internal_node) => internal_node.max_le_appr(key, guard),
-            Self::Leaf(leaf_node) => leaf_node.max_le_appr(key, guard),
+            Self::Internal(internal_node) => internal_node.approximate::<_, LE>(key, guard),
+            Self::Leaf(leaf_node) => leaf_node.approximate::<_, LE>(key, guard),
         }
     }
 

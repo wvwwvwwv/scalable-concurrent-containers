@@ -94,9 +94,9 @@ pub struct Iter<'l, K, V> {
 }
 
 /// Leaf entry iterator, reversed.
-#[allow(dead_code)] // TODO!
 pub struct RevIter<'l, K, V> {
     leaf: &'l Leaf<K, V>,
+    metadata: usize,
     index: [u8; DIMENSION.num_entries],
     rev_rank: u8,
 }
@@ -964,13 +964,33 @@ impl<'l, K, V> Iter<'l, K, V> {
         Self::with_metadata(leaf, metadata)
     }
 
+    /// Clones the iterator.
+    #[inline]
+    pub(super) const fn clone(&self) -> Iter<'l, K, V> {
+        Iter { ..*self }
+    }
+
+    /// Rewinds the iterator to the beginning.
+    #[inline]
+    pub(super) const fn rewind(&mut self) {
+        self.rank = 0;
+    }
+
     /// Converts itself into a [`RevIter`].
     #[inline]
     pub(super) const fn rev(self) -> RevIter<'l, K, V> {
+        // `DIMENSION.num_entries - (self.rev_rank as usize) == (self.rank as usize) - 1`.
+        #[allow(clippy::cast_possible_truncation)]
+        let rev_rank = if self.rank == 0 {
+            0
+        } else {
+            DIMENSION.num_entries as u8 + 1 - self.rank
+        };
         RevIter {
             leaf: self.leaf,
             index: self.index,
-            rev_rank: 0,
+            metadata: self.metadata,
+            rev_rank,
         }
     }
 
@@ -1005,7 +1025,7 @@ impl<'l, K, V> Iter<'l, K, V> {
         self.leaf.max_key()
     }
 
-    /// Traverses the linked list.
+    /// Jumps to the next/prev leaf that has a reachable entry.
     #[inline]
     pub(super) fn jump(&self, _guard: &'l Guard) -> Option<Iter<'l, K, V>>
     where
@@ -1023,9 +1043,9 @@ impl<'l, K, V> Iter<'l, K, V> {
                     // snapshot of metadata, newly inserted keys are ignored.
                     metadata = metadata_snapshot;
                 }
-                let mut leaf_iter = Iter::with_metadata(leaf, metadata);
-                if leaf_iter.next().is_some() {
-                    return Some(leaf_iter);
+                let mut iter = Iter::with_metadata(leaf, metadata);
+                if iter.next().is_some() {
+                    return Some(iter);
                 }
             }
         }
@@ -1076,15 +1096,45 @@ impl<'l, K, V> Iterator for Iter<'l, K, V> {
 
 impl<'l, K, V> RevIter<'l, K, V> {
     /// Creates a new [`RevIter`].
-    #[allow(dead_code)] // TODO!
     #[inline]
     pub(super) fn new(leaf: &'l Leaf<K, V>) -> RevIter<'l, K, V> {
         let metadata = leaf.metadata.load(Acquire);
         Self::with_metadata(leaf, metadata)
     }
 
+    /// Rewinds the iterator to the beginning.
+    #[inline]
+    pub(super) const fn rewind(&mut self) {
+        self.rev_rank = 0;
+    }
+
+    /// Converts itself into an [`Iter`].
+    #[inline]
+    pub(super) const fn rev(self) -> Iter<'l, K, V> {
+        // `DIMENSION.num_entries - (self.rev_rank as usize) == (self.rank as usize) - 1`.
+        #[allow(clippy::cast_possible_truncation)]
+        let rank = if self.rev_rank == 0 {
+            0
+        } else {
+            DIMENSION.num_entries as u8 + 1 - self.rev_rank
+        };
+
+        Iter {
+            leaf: self.leaf,
+            metadata: self.metadata,
+            index: self.index,
+            rank,
+        }
+    }
+
+    /// Clones the iterator.
+    #[allow(dead_code)]
+    #[inline]
+    pub(super) const fn clone(&self) -> RevIter<'l, K, V> {
+        RevIter { ..*self }
+    }
+
     /// Returns a reference to the entry that the iterator is currently pointing to.
-    #[allow(dead_code)] // TODO!
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
         if self.rev_rank == 0 {
@@ -1111,9 +1161,9 @@ impl<'l, K, V> RevIter<'l, K, V> {
                     // See `Iter::jump`.
                     metadata = metadata_snapshot;
                 }
-                let mut leaf_iter = RevIter::with_metadata(leaf, metadata);
-                if leaf_iter.next().is_some() {
-                    return Some(leaf_iter);
+                let mut rev_iter = RevIter::with_metadata(leaf, metadata);
+                if rev_iter.next().is_some() {
+                    return Some(rev_iter);
                 }
             }
         }
@@ -1125,6 +1175,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
         let index = Leaf::<K, V>::build_index(metadata);
         RevIter {
             leaf,
+            metadata,
             index,
             rev_rank: 0,
         }
@@ -1265,6 +1316,13 @@ mod test {
             leaf.remove_if(&6, &mut |_| true),
             RemoveResult::Success
         ));
+
+        let mut iter = Iter::new(&leaf);
+        assert_eq!(iter.next(), Some((&1, &0)));
+        let rev_iter = iter.rev();
+        assert_eq!(rev_iter.get(), Some((&1, &0)));
+        iter = rev_iter.rev();
+        assert_eq!(iter.get(), Some((&1, &0)));
 
         let mut prev_key = 0;
         let mut sum = 0;

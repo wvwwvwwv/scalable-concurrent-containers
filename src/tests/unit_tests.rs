@@ -3071,7 +3071,7 @@ mod treeindex {
                     }
                     prev_marker = current;
                 }
-                assert!(prev == 0 || prev < current, "{prev} {current}"); // TODO!
+                assert!(prev == 0 || prev < current);
                 prev = current;
             }
             assert!(found_0);

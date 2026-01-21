@@ -1006,8 +1006,9 @@ where
                     None
                 }
             };
-            let mut leaf_iter = min_allowed_key
-                .and_then(|min_allowed_key| root_ref.max_le_appr(min_allowed_key, self.guard));
+            let mut leaf_iter = min_allowed_key.and_then(|min_allowed_key| {
+                root_ref.approximate::<_, true>(min_allowed_key, self.guard)
+            });
             if leaf_iter.is_none() {
                 // No `min_allowed_key` is supplied, or no keys smaller than or equal to
                 // `min_allowed_key` found.
