@@ -6,9 +6,8 @@ use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
 
 use super::internal_node::InternalNode;
 use super::internal_node::Locker as InternalNodeLocker;
-use super::leaf::{InsertResult, Leaf, RemoveResult, Scanner};
+use super::leaf::{InsertResult, Iter, Leaf, RemoveResult, RevIter};
 use super::leaf_node::LeafNode;
-use super::leaf_node::Locker as LeafNodeLocker;
 use crate::Comparable;
 use crate::async_helper::TryWait;
 
@@ -93,22 +92,29 @@ where
     }
 
     /// Returns the minimum key-value pair.
-    ///
-    /// This method is not linearizable.
     #[inline]
-    pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Scanner<'g, K, V>> {
+    pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
         match &self {
             Self::Internal(internal_node) => internal_node.min(guard),
             Self::Leaf(leaf_node) => leaf_node.min(guard),
         }
     }
 
-    /// Returns a [`Scanner`] pointing to an entry that is close enough to the entry with the
-    /// maximum key among those keys that are smaller than or equal to the given key.
+    /// Returns the maximum key-value pair.
+    #[inline]
+    pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
+        match &self {
+            Self::Internal(internal_node) => internal_node.max(guard),
+            Self::Leaf(leaf_node) => leaf_node.max(guard),
+        }
+    }
+
+    /// Returns a [`Iter`] pointing to an entry that is close enough to the entry with the maximum
+    /// key among those keys that are smaller than or equal to the given key.
     ///
     /// This method is not linearizable.
     #[inline]
-    pub(super) fn max_le_appr<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<Scanner<'g, K, V>>
+    pub(super) fn max_le_appr<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<Iter<'g, K, V>>
     where
         K: 'g,
         Q: Comparable<K> + ?Sized,
@@ -244,96 +250,39 @@ where
                     continue;
                 }
                 // The entire tree was truncated.
-                return true;
+                break;
             }
 
             // Try to lower the tree.
-            let mut internal_node_locker = None;
-            let mut leaf_node_locker = None;
-            match root_ref {
-                Self::Internal(internal_node) => {
-                    if !internal_node.is_retired() && !internal_node.children.is_empty() {
-                        // The internal node is still usable.
-                        break;
-                    } else if let Some(locker) = InternalNodeLocker::try_lock(internal_node) {
-                        internal_node_locker.replace(locker);
-                    } else {
-                        async_wait.try_wait(&internal_node.lock);
-                    }
-                }
-                Self::Leaf(leaf_node) => {
-                    if !leaf_node.is_retired() {
-                        // The leaf node is still usable.
-                        break;
-                    } else if let Some(locker) = LeafNodeLocker::try_lock(leaf_node) {
-                        leaf_node_locker.replace(locker);
-                    } else {
-                        async_wait.try_wait(&leaf_node.lock);
-                    }
-                }
-            }
-
-            if internal_node_locker.is_none() && leaf_node_locker.is_none() {
-                // The root node is locked by another thread.
-                return false;
-            }
-
-            let new_root = match root_ref {
-                Node::Internal(internal_node) => {
-                    if internal_node.is_retired() {
-                        // The internal node is empty, therefore the entire tree can be emptied.
-                        None
-                    } else if internal_node.children.is_empty() {
-                        // Replace the root with the unbounded child.
-                        internal_node.unbounded_child.get_shared(Acquire, guard)
-                    } else {
-                        // The internal node is not empty.
-                        break;
-                    }
-                }
-                Node::Leaf(leaf_node) => {
-                    if leaf_node.is_retired() {
-                        // The leaf node is empty, therefore the entire tree can be emptied.
-                        None
-                    } else {
-                        // The leaf node is not empty.
-                        break;
-                    }
-                }
+            let Self::Internal(internal_node) = root_ref else {
+                break;
             };
-
-            match root.compare_exchange(root_ptr, (new_root, Tag::None), AcqRel, Acquire, guard) {
-                Ok((_, new_root_ptr)) => {
-                    root_ptr = new_root_ptr;
-                    if let Some(internal_node_locker) = internal_node_locker {
-                        internal_node_locker.unlock_retire();
-                    } else if let Some(leaf_node_locker) = leaf_node_locker {
-                        leaf_node_locker.unlock_retire();
+            if let Some(locker) = InternalNodeLocker::try_lock(internal_node) {
+                let new_root = if internal_node.children.is_empty() {
+                    // Replace the root with the unbounded child.
+                    internal_node.unbounded_child.get_shared(Acquire, guard)
+                } else {
+                    // The internal node is not empty.
+                    break;
+                };
+                match root.compare_exchange(root_ptr, (new_root, Tag::None), AcqRel, Acquire, guard)
+                {
+                    Ok((_, new_root_ptr)) => {
+                        locker.unlock_retire();
+                        root_ptr = new_root_ptr;
+                    }
+                    Err((_, new_root_ptr)) => {
+                        // The root node has been changed.
+                        root_ptr = new_root_ptr;
                     }
                 }
-                Err((_, new_root_ptr)) => {
-                    // The root node has been changed.
-                    root_ptr = new_root_ptr;
-                }
+            } else {
+                async_wait.try_wait(&internal_node.lock);
+                return false;
             }
         }
 
         true
-    }
-
-    /// Cleans up logically deleted [`LeafNode`] instances in the linked list.
-    ///
-    /// Returns `false` if the target leaf node does not exist in the subtree.
-    #[inline]
-    pub(super) fn cleanup_link<'g, Q>(&self, key: &Q, traverse_max: bool, guard: &'g Guard) -> bool
-    where
-        K: 'g,
-        Q: Comparable<K> + ?Sized,
-    {
-        match &self {
-            Self::Internal(internal_node) => internal_node.cleanup_link(key, traverse_max, guard),
-            Self::Leaf(leaf_node) => leaf_node.cleanup_link(key, traverse_max, guard),
-        }
     }
 }
 

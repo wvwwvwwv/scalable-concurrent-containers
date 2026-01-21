@@ -5,10 +5,10 @@ use std::ptr;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
 use saa::Lock;
-use sdd::{AtomicShared, Guard, LinkedList, Ptr, Shared, Tag};
+use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
 
 use super::Leaf;
-use super::leaf::{InsertResult, RemoveResult, Scanner, range_contains};
+use super::leaf::{InsertResult, Iter, RemoveResult, RevIter, range_contains};
 use super::node::Node;
 use crate::Comparable;
 use crate::async_helper::TryWait;
@@ -63,16 +63,16 @@ impl<K, V> LeafNode<K, V> {
     /// Clears the leaf node by unlinking all the leaves.
     #[inline]
     pub(super) fn clear(&self, guard: &Guard) {
-        let scanner = Scanner::new(&self.children);
-        for (_, child) in scanner {
+        let iter = Iter::new(&self.children);
+        for (_, child) in iter {
             let child_ptr = child.load(Acquire, guard);
             if let Some(child) = child_ptr.as_ref() {
-                child.link_ref().swap((None, Tag::None), Acquire);
+                child.unlink(guard);
             }
         }
         let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
         if let Some(unbounded) = unbounded_ptr.as_ref() {
-            unbounded.link_ref().swap((None, Tag::None), Acquire);
+            unbounded.unlink(guard);
         }
     }
 
@@ -162,16 +162,16 @@ where
 
     /// Returns the minimum key entry.
     #[inline]
-    pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Scanner<'g, K, V>> {
+    pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
         loop {
-            let mut scanner = Scanner::new(&self.children);
-            let metadata = scanner.metadata();
-            if let Some((_, child)) = scanner.next() {
+            let mut iter = Iter::new(&self.children);
+            let metadata = iter.metadata();
+            if let Some((_, child)) = iter.next() {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
-                        return Some(Scanner::new(child));
+                        return Some(Iter::new(child));
                     }
                 }
                 // It is not a hot loop - see `LeafNode::search_entry`.
@@ -180,7 +180,7 @@ where
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = unbounded_ptr.as_ref() {
                 if self.children.validate(metadata) {
-                    return Some(Scanner::new(unbounded));
+                    return Some(Iter::new(unbounded));
                 }
                 continue;
             }
@@ -189,12 +189,27 @@ where
         }
     }
 
-    /// Returns a [`Scanner`] pointing to an entry that is close enough to the entry with the
+    /// Returns the maximum key entry.
+    #[inline]
+    pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
+        let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
+        if let Some(unbounded) = unbounded_ptr.as_ref() {
+            let mut iter = Iter::new(unbounded);
+            while let Some(next_iter) = iter.jump(guard) {
+                iter = next_iter;
+            }
+            return Some(iter.rev());
+        }
+        // Retired or empty.
+        None
+    }
+
+    /// Returns a [`Iter`] pointing to an entry that is close enough to the entry with the
     /// maximum key among those keys that are smaller than or equal to the given key.
     ///
     /// Returns `None` if all keys in the [`LeafNode`] are greater than the given key.
     #[inline]
-    pub(super) fn max_le_appr<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<Scanner<'g, K, V>>
+    pub(super) fn max_le_appr<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<Iter<'g, K, V>>
     where
         K: 'g,
         Q: Comparable<K> + ?Sized,
@@ -204,9 +219,9 @@ where
                 if let Some(child) = child.load(Acquire, guard).as_ref() {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
-                        let mut scanner = Scanner::new(child);
-                        if scanner.next().is_some() {
-                            return Some(scanner);
+                        let mut iter = Iter::new(child);
+                        if iter.next().is_some() {
+                            return Some(iter);
                         }
                         // Fallback.
                         break;
@@ -220,18 +235,18 @@ where
         }
 
         // Starts scanning from the minimum key.
-        let mut min_scanner = self.min(guard)?;
-        min_scanner.next();
+        let mut min_iter = self.min(guard)?;
+        min_iter.next();
         loop {
-            if let Some((k, _)) = min_scanner.get() {
+            if let Some((k, _)) = min_iter.get() {
                 if key.compare(k).is_ge() {
                     // `key` >= `k`.
-                    return Some(min_scanner);
+                    return Some(min_iter);
                 }
                 // `key` < `k`.
                 break;
             }
-            min_scanner = min_scanner.jump(None, guard)?;
+            min_iter = min_iter.jump(guard)?;
         }
 
         None
@@ -423,8 +438,8 @@ where
         let mut num_leaves = 1;
         let mut first_valid_leaf = None;
 
-        let mut scanner = Scanner::new(&self.children);
-        while let Some((key, leaf)) = scanner.next() {
+        let mut iter = Iter::new(&self.children);
+        while let Some((key, leaf)) = iter.next() {
             current_state = current_state.next(key, range, start_unbounded);
             match current_state {
                 RemoveRangeState::Below | RemoveRangeState::MaybeBelow => {
@@ -439,9 +454,9 @@ where
                 RemoveRangeState::FullyContained => {
                     // There can be another thread inserting keys into the leaf, and this may
                     // render those operations completely ineffective.
-                    scanner.remove_unchecked();
+                    iter.remove_unchecked();
                     if let Some(leaf) = leaf.swap((None, Tag::None), AcqRel).0 {
-                        leaf.delete_self(Release);
+                        leaf.unlink(guard);
                     }
                 }
                 RemoveRangeState::MaybeAbove => {
@@ -466,13 +481,16 @@ where
             if first_valid_leaf.is_none() {
                 first_valid_leaf.replace(&self.unbounded_child);
             }
-            valid_lower_max_leaf.link_ref().swap(
-                (
-                    first_valid_leaf.and_then(|l| l.get_shared(Acquire, guard)),
-                    Tag::None,
-                ),
-                AcqRel,
-            );
+            let first_valid_leaf_ptr =
+                first_valid_leaf.map_or(Ptr::null(), |l| l.load(Acquire, guard));
+            valid_lower_max_leaf
+                .next
+                .store(first_valid_leaf_ptr.as_ptr().cast_mut(), Release);
+            if let Some(first_valid_leaf) = first_valid_leaf_ptr.as_ref() {
+                first_valid_leaf
+                    .prev
+                    .store(ptr::from_ref(valid_lower_max_leaf).cast_mut(), Release);
+            }
         } else if let Some(valid_upper_min_node) = valid_upper_min_node {
             // Connect the unbounded child with the minimum valid leaf in the node.
             valid_upper_min_node.remove_range(
@@ -486,37 +504,6 @@ where
         }
 
         Ok(num_leaves)
-    }
-
-    /// Cleans up logically deleted leaf instances in the linked list.
-    ///
-    /// Returns `false` if the target leaf does not exist in the [`LeafNode`].
-    #[inline]
-    pub(super) fn cleanup_link<'g, Q>(&self, key: &Q, traverse_max: bool, guard: &'g Guard) -> bool
-    where
-        K: 'g,
-        Q: Comparable<K> + ?Sized,
-    {
-        let scanner = if traverse_max {
-            if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
-                Scanner::new(unbounded)
-            } else {
-                return false;
-            }
-        } else if let Some((child, _)) = self.children.max_less(key) {
-            if let Some(child) = child.load(Acquire, guard).as_ref() {
-                Scanner::new(child)
-            } else {
-                return false;
-            }
-        } else {
-            return false;
-        };
-
-        // It *would* be the maximum leaf node among those containing keys smaller than the
-        // target key. Hopefully, two jumps will be sufficient.
-        scanner.jump(None, guard).map(|s| s.jump(None, guard));
-        true
     }
 
     /// Splits a full leaf.
@@ -584,47 +571,56 @@ where
             return Ok(false);
         }
 
-        // When a new leaf is added to the linked list, the leaf is marked to let `Scanners` know
-        // that the newly added leaf may contain keys that are smaller than previous keys.
         if is_high_key_leaf_empty {
-            // From here, `Scanner` can reach the new leaf.
-            //
-            // The full leaf is marked so that readers know that the next leaves may contain
-            // smaller keys.
-            let result = target.push_back(low_key_leaf.clone(), true, Release, guard);
-            debug_assert!(result.is_ok());
-
-            // Mark the full leaf deleted before making the new one reachable and updatable.
-            let deleted = target.delete_self(Release);
-            debug_assert!(deleted);
+            target.update_link(
+                |prev, next, _| {
+                    low_key_leaf.prev.store(target.prev.load(Acquire), Relaxed);
+                    low_key_leaf.next.store(target.next.load(Acquire), Relaxed);
+                    if let Some(prev) = prev {
+                        prev.next.store(low_key_leaf.as_ptr().cast_mut(), Release);
+                    }
+                    if let Some(next) = next {
+                        next.prev.store(low_key_leaf.as_ptr().cast_mut(), Release);
+                    }
+                    // From here, `Iter` can reach the new leaf.
+                },
+                guard,
+            );
 
             // Unfreeze the leaves; the leaf now takes ownership of the copied values.
             let unfrozen_low = low_key_leaf.unfreeze();
             debug_assert!(unfrozen_low);
             full_leaf.swap((Some(low_key_leaf), Tag::None), Release);
         } else {
+            let low_key_max = low_key_leaf.max_key().unwrap().clone();
             let high_key_leaf = Shared::new(high_key_leaf);
+            low_key_leaf
+                .next
+                .store(high_key_leaf.as_ptr().cast_mut(), Relaxed);
+            high_key_leaf
+                .prev
+                .store(low_key_leaf.as_ptr().cast_mut(), Relaxed);
 
-            // From here, the new leaves are reachable.
-            let result = target.push_back(high_key_leaf.clone(), true, Release, guard);
-            debug_assert!(result.is_ok());
-            let result = target.push_back(low_key_leaf.clone(), true, Release, guard);
-            debug_assert!(result.is_ok());
+            target.update_link(
+                |prev, next, _| {
+                    low_key_leaf.prev.store(target.prev.load(Acquire), Relaxed);
+                    high_key_leaf.next.store(target.next.load(Acquire), Relaxed);
+                    if let Some(prev) = prev {
+                        prev.next.store(low_key_leaf.as_ptr().cast_mut(), Release);
+                    }
+                    if let Some(next) = next {
+                        next.prev.store(high_key_leaf.as_ptr().cast_mut(), Release);
+                    }
+                    // From here, `Iter` can reach the new leaf.
+                },
+                guard,
+            );
 
             // Take the max key value stored in the low key leaf as the leaf key.
-            let result = self.children.insert(
-                low_key_leaf.max_key().unwrap().clone(),
-                AtomicShared::from(low_key_leaf.clone()),
-            );
+            let result = self
+                .children
+                .insert(low_key_max, AtomicShared::from(low_key_leaf.clone()));
             debug_assert!(matches!(result, InsertResult::Success));
-
-            // Mark the full leaf deleted before making the new one reachable and updatable.
-            //
-            // If the order is reversed, there is a possibility that entries were removed from the
-            // replaced leaf node whereas those entries still remain in `target`; if that happens,
-            // iterators may see the removed entries momentarily.
-            let deleted = target.delete_self(Release);
-            debug_assert!(deleted);
 
             // Unfreeze the leaves; those leaves now take ownership of the copied values.
             let unfrozen_low = low_key_leaf.unfreeze();
@@ -648,29 +644,25 @@ where
             return RemoveResult::Success;
         };
 
-        let mut need_cleanup = false;
         let mut prev_valid_leaf = None;
-        let mut scanner = Scanner::new(&self.children);
-        while let Some(entry) = scanner.next() {
+        let mut iter = Iter::new(&self.children);
+        while let Some(entry) = iter.next() {
             let leaf_ptr = entry.1.load(Acquire, guard);
             let leaf = leaf_ptr.as_ref().unwrap();
             if leaf.is_retired() {
-                let deleted = leaf.delete_self(Release);
-                debug_assert!(deleted);
-                let result = scanner.remove_unchecked();
+                leaf.unlink(guard);
+
+                // As soon as the leaf is removed from the leaf node, the next leaf can store keys
+                // that are smaller than those that were previously stored in the removed leaf node.
+                //
+                // Therefore, when unlinking a leaf, the current snapshot of metadata of neighboring
+                // leaves is stored inside the leaf which will be used by iterators.
+                let result = iter.remove_unchecked();
                 debug_assert_ne!(result, RemoveResult::Fail);
 
                 // The pointer is set to null after the metadata of `self.children` is updated
                 // to enable readers to retry when they find it being null.
-                if let Some(leaf) = entry.1.swap((None, Tag::None), Release).0 {
-                    let _: bool = leaf.release();
-                    if let Some(prev_leaf) = prev_valid_leaf.as_ref() {
-                        // One jump is sufficient.
-                        Scanner::new(*prev_leaf).jump(None, guard);
-                    } else {
-                        need_cleanup = true;
-                    }
-                }
+                entry.1.swap((None, Tag::None), Release);
             } else {
                 prev_valid_leaf.replace(leaf);
             }
@@ -683,14 +675,10 @@ where
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = unbounded_ptr.as_ref() {
                 if unbounded.is_retired() {
-                    let deleted = unbounded.delete_self(Release);
-                    debug_assert!(deleted);
+                    unbounded.unlink(guard);
 
                     // `Tag::First` prevents `insert` from allocating a new leaf.
-                    if let Some(leaf) = self.unbounded_child.swap((None, Tag::First), Release).0 {
-                        let _: bool = leaf.release();
-                        need_cleanup = true;
-                    }
+                    self.unbounded_child.swap((None, Tag::First), Release);
                     true
                 } else {
                     false
@@ -704,8 +692,6 @@ where
         if fully_empty {
             lock.unlock_retire();
             RemoveResult::Retired
-        } else if need_cleanup {
-            RemoveResult::Cleanup
         } else {
             RemoveResult::Success
         }
@@ -953,9 +939,7 @@ mod test {
                                 &guard,
                             ) {
                                 match r {
-                                    RemoveResult::Success
-                                    | RemoveResult::Cleanup
-                                    | RemoveResult::Fail => break,
+                                    RemoveResult::Success | RemoveResult::Fail => break,
                                     RemoveResult::Frozen | RemoveResult::Retired => unreachable!(),
                                 }
                             }
@@ -1027,15 +1011,15 @@ mod test {
                                 );
                             }
                             for i in 0..workload_size {
-                                let max_scanner = leaf_node_clone.max_le_appr(&k, &guard).unwrap();
-                                assert!(*max_scanner.get().unwrap().0 <= k);
-                                let mut min_scanner = leaf_node_clone.min(&guard).unwrap();
-                                if let Some((k_ref, v_ref)) = min_scanner.next() {
+                                let max_iter = leaf_node_clone.max_le_appr(&k, &guard).unwrap();
+                                assert!(*max_iter.get().unwrap().0 <= k);
+                                let mut min_iter = leaf_node_clone.min(&guard).unwrap();
+                                if let Some((k_ref, v_ref)) = min_iter.next() {
                                     assert_eq!(*k_ref, *v_ref);
                                     assert!(*k_ref <= k);
                                 } else {
                                     let (k_ref, v_ref) =
-                                        min_scanner.jump(None, &guard).unwrap().get().unwrap();
+                                        min_iter.jump(&guard).unwrap().get().unwrap();
                                     assert_eq!(*k_ref, *v_ref);
                                     assert!(*k_ref <= k);
                                 }

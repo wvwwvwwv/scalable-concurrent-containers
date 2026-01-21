@@ -983,11 +983,11 @@ mod hashmap {
             let task = tokio::task::spawn(async move {
                 // test insert
                 barrier_clone.wait().await;
-                let mut scanned = 0;
+                let mut iterated = 0;
                 let mut checker = BTreeSet::new();
                 let mut max = inserted_clone.load(Acquire);
                 hashmap_clone.retain_sync(|k, _| {
-                    scanned += 1;
+                    iterated += 1;
                     checker.insert(*k);
                     true
                 });
@@ -996,12 +996,12 @@ mod hashmap {
                 }
 
                 barrier_clone.wait().await;
-                scanned = 0;
+                iterated = 0;
                 checker = BTreeSet::new();
                 max = inserted_clone.load(Acquire);
                 hashmap_clone
                     .retain_async(|k, _| {
-                        scanned += 1;
+                        iterated += 1;
                         checker.insert(*k);
                         true
                     })
@@ -1012,20 +1012,20 @@ mod hashmap {
 
                 // test remove
                 barrier_clone.wait().await;
-                scanned = 0;
+                iterated = 0;
                 max = removed_clone.load(Acquire);
                 hashmap_clone.retain_sync(|k, _| {
-                    scanned += 1;
+                    iterated += 1;
                     assert!(*k < max);
                     true
                 });
 
                 barrier_clone.wait().await;
-                scanned = 0;
+                iterated = 0;
                 max = removed_clone.load(Acquire);
                 hashmap_clone
                     .retain_async(|k, _| {
-                        scanned += 1;
+                        iterated += 1;
                         assert!(*k < max);
                         true
                     })
@@ -1745,11 +1745,11 @@ mod hashindex {
             let task = tokio::task::spawn(async move {
                 // test insert
                 barrier_clone.wait().await;
-                let mut scanned = 0;
+                let mut iterated = 0;
                 let mut checker = BTreeSet::new();
                 let mut max = inserted_clone.load(Acquire);
                 hashindex_clone.retain_sync(|k, _| {
-                    scanned += 1;
+                    iterated += 1;
                     checker.insert(*k);
                     true
                 });
@@ -1758,12 +1758,12 @@ mod hashindex {
                 }
 
                 barrier_clone.wait().await;
-                scanned = 0;
+                iterated = 0;
                 checker = BTreeSet::new();
                 max = inserted_clone.load(Acquire);
                 hashindex_clone
                     .retain_async(|k, _| {
-                        scanned += 1;
+                        iterated += 1;
                         checker.insert(*k);
                         true
                     })
@@ -1774,20 +1774,20 @@ mod hashindex {
 
                 // test remove
                 barrier_clone.wait().await;
-                scanned = 0;
+                iterated = 0;
                 max = removed_clone.load(Acquire);
                 hashindex_clone.retain_sync(|k, _| {
-                    scanned += 1;
+                    iterated += 1;
                     assert!(*k < max);
                     true
                 });
 
                 barrier_clone.wait().await;
-                scanned = 0;
+                iterated = 0;
                 max = removed_clone.load(Acquire);
                 hashindex_clone
                     .retain_async(|k, _| {
-                        scanned += 1;
+                        iterated += 1;
                         assert!(*k < max);
                         true
                     })
@@ -2722,6 +2722,35 @@ mod treeindex {
     }
 
     #[test]
+    fn double_ended_iter() {
+        let workload_size = 16384;
+        let tree: TreeIndex<usize, ()> = TreeIndex::default();
+        for k in 0..workload_size {
+            assert!(tree.insert_sync(k, ()).is_ok());
+        }
+
+        let guard = Guard::new();
+        let mut de_iter = tree.iter(&guard);
+        for k in 0..workload_size / 4 {
+            assert_eq!(de_iter.next_back(), Some((&(workload_size - k - 1), &())));
+        }
+        for k in 0..workload_size / 4 {
+            assert_eq!(de_iter.next(), Some((&k, &())));
+        }
+        for k in 0..workload_size / 4 {
+            assert_eq!(
+                de_iter.next_back(),
+                Some((&(workload_size - k - 1 - workload_size / 4), &()))
+            );
+        }
+        for k in 0..workload_size / 4 {
+            assert_eq!(de_iter.next(), Some((&(k + workload_size / 4), &())));
+        }
+        assert!(de_iter.next().is_none());
+        assert!(de_iter.next_back().is_none());
+    }
+
+    #[test]
     fn range() {
         let tree: TreeIndex<String, usize> = TreeIndex::default();
         assert!(tree.insert_sync("Ape".to_owned(), 0).is_ok());
@@ -2946,9 +2975,9 @@ mod treeindex {
         }
 
         let guard = Guard::new();
-        let scanner = tree.iter(&guard);
+        let iter = tree.iter(&guard);
         let mut prev = 0;
-        for entry in scanner {
+        for entry in iter {
             assert!(prev == 0 || prev < *entry.0);
             assert_eq!(*entry.0, *entry.1);
             prev = *entry.0;
@@ -2986,14 +3015,14 @@ mod treeindex {
                     }
                     {
                         let guard = Guard::new();
-                        let mut range_scanner = tree.range(first_key.., &guard);
-                        let mut entry = range_scanner.next().unwrap();
+                        let mut range_iter = tree.range(first_key.., &guard);
+                        let mut entry = range_iter.next().unwrap();
                         assert_eq!(entry, (&first_key, &first_key));
-                        entry = range_scanner.next().unwrap();
+                        entry = range_iter.next().unwrap();
                         assert_eq!(entry, (&(first_key + 1), &(first_key + 1)));
-                        entry = range_scanner.next().unwrap();
+                        entry = range_iter.next().unwrap();
                         assert_eq!(entry, (&(first_key + 2), &(first_key + 2)));
-                        entry = range_scanner.next().unwrap();
+                        entry = range_iter.next().unwrap();
                         assert_eq!(entry, (&(first_key + 3), &(first_key + 3)));
                     }
 
@@ -3001,10 +3030,10 @@ mod treeindex {
                     for key in (first_key + 1)..(first_key + range) {
                         if key == key_at_halfway {
                             let guard = Guard::new();
-                            let mut range_scanner = tree.range((first_key + 1).., &guard);
-                            let entry = range_scanner.next().unwrap();
+                            let mut range_iter = tree.range((first_key + 1).., &guard);
+                            let entry = range_iter.next().unwrap();
                             assert_eq!(entry, (&key_at_halfway, &key_at_halfway));
-                            let entry = range_scanner.next().unwrap();
+                            let entry = range_iter.next().unwrap();
                             assert_eq!(entry, (&(key_at_halfway + 1), &(key_at_halfway + 1)));
                         }
                         assert!(tree.remove_sync(&key));
@@ -3042,7 +3071,7 @@ mod treeindex {
                     }
                     prev_marker = current;
                 }
-                assert!(prev == 0 || prev < current);
+                assert!(prev == 0 || prev < current, "{prev} {current}"); // TODO!
                 prev = current;
             }
             assert!(found_0);

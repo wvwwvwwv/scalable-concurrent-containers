@@ -4,15 +4,17 @@ use std::fmt::{self, Debug};
 use std::mem::{MaybeUninit, needs_drop};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::RangeBounds;
-#[cfg(not(feature = "loom"))]
-use std::sync::atomic::AtomicUsize;
+use std::ptr;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
+#[cfg(not(feature = "loom"))]
+use std::sync::atomic::{AtomicPtr, AtomicUsize};
 
-use sdd::{AtomicShared, Guard, LinkedList};
+use saa::Lock;
+use sdd::Guard;
 
 use crate::Comparable;
 #[cfg(feature = "loom")]
-use loom::sync::atomic::AtomicUsize;
+use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 
 /// [`Leaf`] is an ordered array of key-value pairs.
 ///
@@ -29,10 +31,18 @@ pub struct Leaf<K, V> {
     /// The entry state transitions as follows.
     /// * `uninit -> removed -> rank -> removed`.
     metadata: AtomicUsize,
-    /// The array of key-value pairs.
+    /// Entry array.
     entry_array: UnsafeCell<EntryArray<K, V>>,
-    /// A pointer that points to the next adjacent [`Leaf`].
-    link: AtomicShared<Leaf<K, V>>,
+    /// Lock to protect the linked list.
+    lock: Lock,
+    /// Pointer to the previous [`Leaf`].
+    pub(super) prev: AtomicPtr<Leaf<K, V>>,
+    /// Metadata of the previous [`Leaf`] when this leaf is unlinked.
+    pub(super) prev_metadata: AtomicUsize,
+    /// Pointer to the next [`Leaf`].
+    pub(super) next: AtomicPtr<Leaf<K, V>>,
+    /// Metadata of the next [`Leaf`] when this leaf is unlinked.
+    pub(super) next_metadata: AtomicUsize,
 }
 
 /// The number of entries and number of state bits per entry.
@@ -62,13 +72,33 @@ pub enum RemoveResult {
     /// Remove succeeded.
     Success,
     /// Remove succeeded and cleanup required.
-    Cleanup,
-    /// Remove succeeded and the [`Leaf`] has retired without usable entries left.
     Retired,
     /// Remove failed.
     Fail,
     /// The [`Leaf`] is frozen.
     Frozen,
+}
+
+/// Each constructed entry in an `EntryArray` is never dropped until the [`Leaf`] is dropped.
+pub type EntryArray<K, V> = (
+    [MaybeUninit<K>; DIMENSION.num_entries],
+    [MaybeUninit<V>; DIMENSION.num_entries],
+);
+
+/// Leaf entry iterator.
+pub struct Iter<'l, K, V> {
+    leaf: &'l Leaf<K, V>,
+    metadata: usize,
+    index: [u8; DIMENSION.num_entries],
+    rank: u8,
+}
+
+/// Leaf entry iterator, reversed.
+#[allow(dead_code)] // TODO!
+pub struct RevIter<'l, K, V> {
+    leaf: &'l Leaf<K, V>,
+    index: [u8; DIMENSION.num_entries],
+    rev_rank: u8,
 }
 
 /// Emulates `RangeBounds::contains`.
@@ -97,7 +127,11 @@ impl<K, V> Leaf<K, V> {
         Leaf {
             metadata: AtomicUsize::new(0),
             entry_array: UnsafeCell::new(unsafe { MaybeUninit::uninit().assume_init() }),
-            link: AtomicShared::null(),
+            lock: Lock::new(),
+            prev: AtomicPtr::new(ptr::null_mut()),
+            prev_metadata: AtomicUsize::new(Dimension::freeze(0)),
+            next: AtomicPtr::new(ptr::null_mut()),
+            next_metadata: AtomicUsize::new(Dimension::freeze(0)),
         }
     }
 
@@ -108,7 +142,11 @@ impl<K, V> Leaf<K, V> {
         Leaf {
             metadata: AtomicUsize::new(0),
             entry_array: UnsafeCell::new(unsafe { MaybeUninit::uninit().assume_init() }),
-            link: AtomicShared::null(),
+            lock: Lock::new(),
+            prev: AtomicPtr::new(ptr::null_mut()),
+            prev_metadata: AtomicUsize::new(Dimension::freeze(0)),
+            next: AtomicPtr::new(ptr::null_mut()),
+            next_metadata: AtomicUsize::new(Dimension::freeze(0)),
         }
     }
 
@@ -130,6 +168,69 @@ impl<K, V> Leaf<K, V> {
     #[inline]
     pub(super) fn is_retired(&self) -> bool {
         Dimension::retired(self.metadata.load(Acquire))
+    }
+
+    /// Locks the leaf for linked list operations.
+    #[inline]
+    pub(super) fn update_link<F: FnOnce(Option<&Self>, Option<&Self>, &Guard)>(
+        &self,
+        f: F,
+        guard: &Guard,
+    ) {
+        let mut prev = self.prev.load(Acquire);
+        loop {
+            if let Some(prev_link) = unsafe { prev.as_ref() } {
+                prev_link.lock.lock_sync();
+            }
+            self.lock.lock_sync();
+            let prev_check = self.prev.load(Acquire);
+            if prev_check == prev {
+                break;
+            }
+            if let Some(prev_link) = unsafe { prev.as_ref() } {
+                prev_link.lock.release_lock();
+            }
+            self.lock.release_lock();
+            prev = prev_check;
+        }
+        let prev = unsafe { prev.as_ref() };
+        let next = unsafe { self.next.load(Acquire).as_ref() };
+        if let Some(next_link) = next {
+            next_link.lock.lock_sync();
+        }
+
+        f(prev, next, guard);
+
+        if let Some(prev_link) = prev {
+            let released = prev_link.lock.release_lock();
+            debug_assert!(released);
+        }
+        let released = self.lock.release_lock();
+        debug_assert!(released);
+        if let Some(next_link) = next {
+            let released = next_link.lock.release_lock();
+            debug_assert!(released);
+        }
+    }
+
+    /// Deletes itself from the linked list.
+    #[inline]
+    pub(super) fn unlink(&self, guard: &Guard) {
+        self.update_link(
+            |prev, next, _| {
+                if let Some(prev_link) = prev {
+                    prev_link.next.store(self.next.load(Acquire), Release);
+                    self.prev_metadata
+                        .store(prev_link.metadata.load(Acquire), Release);
+                }
+                if let Some(next_link) = next {
+                    next_link.prev.store(self.prev.load(Acquire), Release);
+                    self.next_metadata
+                        .store(next_link.metadata.load(Acquire), Release);
+                }
+            },
+            guard,
+        );
     }
 
     /// Returns the number of reachable entries.
@@ -608,10 +709,10 @@ where
         &self,
         mut dist: F,
     ) -> bool {
-        let scanner = Scanner::new(self);
-        let len = Self::len(scanner.metadata);
-        let boundary = Self::optimal_boundary(scanner.metadata);
-        for (i, (k, v)) in scanner.enumerate() {
+        let iter = Iter::new(self);
+        let len = Self::len(iter.metadata);
+        let boundary = Self::optimal_boundary(iter.metadata);
+        for (i, (k, v)) in iter.enumerate() {
             if !dist(k, v, i, boundary, len) {
                 return false;
             }
@@ -755,14 +856,6 @@ impl<K, V> Drop for Leaf<K, V> {
     }
 }
 
-/// [`LinkedList`] implementation for [`Leaf`].
-impl<K, V> LinkedList for Leaf<K, V> {
-    #[inline]
-    fn link_ref(&self) -> &AtomicShared<Leaf<K, V>> {
-        &self.link
-    }
-}
-
 unsafe impl<K: Send, V: Send> Send for Leaf<K, V> {}
 unsafe impl<K: Send + Sync, V: Send + Sync> Sync for Leaf<K, V> {}
 
@@ -863,41 +956,31 @@ pub const DIMENSION: Dimension = match usize::BITS / 8 {
     },
 };
 
-/// Each constructed entry in an `EntryArray` is never dropped until the [`Leaf`] is dropped.
-pub type EntryArray<K, V> = (
-    [MaybeUninit<K>; DIMENSION.num_entries],
-    [MaybeUninit<V>; DIMENSION.num_entries],
-);
-
-/// Leaf scanner.
-pub struct Scanner<'l, K, V> {
-    leaf: &'l Leaf<K, V>,
-    metadata: usize,
-    index: [u8; DIMENSION.num_entries],
-    rank: u8,
-}
-
-impl<'l, K, V> Scanner<'l, K, V> {
-    /// Creates a new [`Scanner`].
+impl<'l, K, V> Iter<'l, K, V> {
+    /// Creates a new [`Iter`].
     #[inline]
-    pub(super) fn new(leaf: &'l Leaf<K, V>) -> Scanner<'l, K, V> {
+    pub(super) fn new(leaf: &'l Leaf<K, V>) -> Iter<'l, K, V> {
         let metadata = leaf.metadata.load(Acquire);
-        let index = Leaf::<K, V>::build_index(metadata);
-        Scanner {
-            leaf,
-            metadata,
-            index,
-            rank: 0,
+        Self::with_metadata(leaf, metadata)
+    }
+
+    /// Converts itself into a [`RevIter`].
+    #[inline]
+    pub(super) const fn rev(self) -> RevIter<'l, K, V> {
+        RevIter {
+            leaf: self.leaf,
+            index: self.index,
+            rev_rank: 0,
         }
     }
 
-    /// Returns the metadata that the [`Scanner`] is currently using.
+    /// Returns the metadata that the [`Iter`] is currently using.
     #[inline]
     pub(super) const fn metadata(&self) -> usize {
         self.metadata
     }
 
-    /// Returns a reference to the entry that the scanner is currently pointing to.
+    /// Returns a reference to the entry that the iterator is currently pointing to.
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
         if self.rank == 0 {
@@ -907,7 +990,7 @@ impl<'l, K, V> Scanner<'l, K, V> {
         Some((self.leaf.key_at(index), self.leaf.value_at(index)))
     }
 
-    /// Removes the entry that the scanner is currently pointing to.
+    /// Removes the entry that the iterator is currently pointing to.
     #[inline]
     pub(super) fn remove_unchecked(&self) -> RemoveResult {
         // `self.metadata` cannot be passed to the method as it may be outdated.
@@ -924,52 +1007,55 @@ impl<'l, K, V> Scanner<'l, K, V> {
 
     /// Traverses the linked list.
     #[inline]
-    pub(super) fn jump<'g>(
-        &self,
-        min_allowed_key: Option<&K>,
-        guard: &'g Guard,
-    ) -> Option<Scanner<'g, K, V>>
+    pub(super) fn jump(&self, _guard: &'l Guard) -> Option<Iter<'l, K, V>>
     where
         K: Ord,
     {
-        let mut next_leaf_ptr = self.leaf.next_ptr(Acquire, guard);
-        while let Some(next_leaf_ref) = next_leaf_ptr.as_ref() {
-            let mut leaf_scanner = Scanner::new(next_leaf_ref);
-            if let Some(key) = min_allowed_key {
-                if !self.leaf.is_clear(Relaxed) {
-                    // Data race resolution: compare keys if the current leaf has been deleted.
-                    //
-                    // There is a chance that the current leaf has been deleted, and smaller
-                    // keys have been inserted into the next leaf.
-                    while let Some((k, _)) = leaf_scanner.next() {
-                        if key.cmp(k) == Ordering::Less {
-                            return Some(leaf_scanner);
-                        }
-                    }
-                    next_leaf_ptr = next_leaf_ref.next_ptr(Acquire, guard);
-                    continue;
+        let mut leaf = Some(self.leaf);
+        while let Some(current) = leaf {
+            let leaf_ptr = current.next.load(Acquire);
+            leaf = unsafe { leaf_ptr.as_ref() };
+            if let Some(leaf) = leaf {
+                let mut metadata = leaf.metadata.load(Acquire);
+                let metadata_snapshot = current.next_metadata.load(Acquire);
+                if !Dimension::frozen(metadata_snapshot) {
+                    // `current` was unlinked, so `leaf` may contain smaller keys; by reading an old
+                    // snapshot of metadata, newly inserted keys are ignored.
+                    metadata = metadata_snapshot;
+                }
+                let mut leaf_iter = Iter::with_metadata(leaf, metadata);
+                if leaf_iter.next().is_some() {
+                    return Some(leaf_iter);
                 }
             }
-            if leaf_scanner.next().is_some() {
-                return Some(leaf_scanner);
-            }
-            next_leaf_ptr = next_leaf_ref.next_ptr(Acquire, guard);
         }
         None
     }
+
+    /// Creates a new [`Iter`] with the supplied metadata.
+    #[inline]
+    const fn with_metadata(leaf: &'l Leaf<K, V>, metadata: usize) -> Iter<'l, K, V> {
+        let index = Leaf::<K, V>::build_index(metadata);
+        Iter {
+            leaf,
+            metadata,
+            index,
+            rank: 0,
+        }
+    }
 }
 
-impl<K, V> Debug for Scanner<'_, K, V> {
+impl<K, V> Debug for Iter<'_, K, V> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Scanner")
+        f.debug_struct("Iter")
             .field("metadata", &self.metadata)
             .field("current", &self.rank)
             .finish()
     }
 }
 
-impl<'l, K, V> Iterator for Scanner<'l, K, V> {
+impl<'l, K, V> Iterator for Iter<'l, K, V> {
     type Item = (&'l K, &'l V);
 
     #[inline]
@@ -981,6 +1067,91 @@ impl<'l, K, V> Iterator for Scanner<'l, K, V> {
                 return None;
             }
             let index = self.index[(self.rank as usize) - 1] as usize;
+            if index != 0 {
+                return Some((self.leaf.key_at(index - 1), self.leaf.value_at(index - 1)));
+            }
+        }
+    }
+}
+
+impl<'l, K, V> RevIter<'l, K, V> {
+    /// Creates a new [`RevIter`].
+    #[allow(dead_code)] // TODO!
+    #[inline]
+    pub(super) fn new(leaf: &'l Leaf<K, V>) -> RevIter<'l, K, V> {
+        let metadata = leaf.metadata.load(Acquire);
+        Self::with_metadata(leaf, metadata)
+    }
+
+    /// Returns a reference to the entry that the iterator is currently pointing to.
+    #[allow(dead_code)] // TODO!
+    #[inline]
+    pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
+        if self.rev_rank == 0 {
+            return None;
+        }
+        let index = self.index[DIMENSION.num_entries - (self.rev_rank as usize)] as usize - 1;
+        Some((self.leaf.key_at(index), self.leaf.value_at(index)))
+    }
+
+    /// Traverses the linked list.
+    #[inline]
+    pub(super) fn jump(&self, _guard: &'l Guard) -> Option<RevIter<'l, K, V>>
+    where
+        K: Ord,
+    {
+        let mut leaf = Some(self.leaf);
+        while let Some(current) = leaf {
+            let leaf_ptr = current.prev.load(Acquire);
+            leaf = unsafe { leaf_ptr.as_ref() };
+            if let Some(leaf) = leaf {
+                let mut metadata = leaf.metadata.load(Acquire);
+                let metadata_snapshot = current.prev_metadata.load(Acquire);
+                if !Dimension::frozen(metadata_snapshot) {
+                    // See `Iter::jump`.
+                    metadata = metadata_snapshot;
+                }
+                let mut leaf_iter = RevIter::with_metadata(leaf, metadata);
+                if leaf_iter.next().is_some() {
+                    return Some(leaf_iter);
+                }
+            }
+        }
+        None
+    }
+
+    #[inline]
+    const fn with_metadata(leaf: &'l Leaf<K, V>, metadata: usize) -> RevIter<'l, K, V> {
+        let index = Leaf::<K, V>::build_index(metadata);
+        RevIter {
+            leaf,
+            index,
+            rev_rank: 0,
+        }
+    }
+}
+
+impl<K, V> Debug for RevIter<'_, K, V> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RevIter")
+            .field("current", &self.rev_rank)
+            .finish()
+    }
+}
+
+impl<'l, K, V> Iterator for RevIter<'l, K, V> {
+    type Item = (&'l K, &'l V);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            self.rev_rank += 1;
+            if (self.rev_rank as usize) > DIMENSION.num_entries {
+                self.rev_rank = 0;
+                return None;
+            }
+            let index = self.index[DIMENSION.num_entries - (self.rev_rank as usize)] as usize;
             if index != 0 {
                 return Some((self.leaf.key_at(index - 1), self.leaf.value_at(index - 1)));
             }
@@ -1057,9 +1228,9 @@ mod test {
             InsertResult::Full(..)
         ));
 
-        let mut scanner = Scanner::new(&leaf);
+        let mut iter = Iter::new(&leaf);
         for i in 0..DIMENSION.num_entries {
-            if let Some(e) = scanner.next() {
+            if let Some(e) = iter.next() {
                 assert_eq!(e.0, &i.to_string());
                 assert_eq!(e.1, &i.to_string());
                 assert_ne!(
@@ -1075,6 +1246,43 @@ mod test {
             leaf.insert("200".to_owned(), "200".to_owned()),
             InsertResult::Full(..)
         ));
+    }
+
+    #[test]
+    fn iter_rev_iter() {
+        let leaf: Leaf<usize, usize> = Leaf::new();
+        for i in 0..DIMENSION.num_entries {
+            if i % 2 == 0 {
+                assert!(matches!(
+                    leaf.insert(i * 1024 + 1, i),
+                    InsertResult::Success
+                ));
+            } else {
+                assert!(matches!(leaf.insert(i * 2, i), InsertResult::Success));
+            }
+        }
+        assert!(matches!(
+            leaf.remove_if(&6, &mut |_| true),
+            RemoveResult::Success
+        ));
+
+        let mut prev_key = 0;
+        let mut sum = 0;
+        for (key, _) in Iter::new(&leaf) {
+            assert_ne!(*key, 6);
+            assert!(prev_key < *key);
+            prev_key = *key;
+            sum += *key;
+        }
+        prev_key = usize::MAX;
+
+        for (key, _) in RevIter::new(&leaf) {
+            assert_ne!(*key, 6);
+            assert!(prev_key > *key);
+            prev_key = *key;
+            sum -= *key;
+        }
+        assert_eq!(sum, 0);
     }
 
     #[test]
@@ -1257,8 +1465,8 @@ mod test {
                     };
                     {
                         let mut prev = 0;
-                        let mut scanner = Scanner::new(&leaf_clone);
-                        for e in scanner.by_ref() {
+                        let mut iter = Iter::new(&leaf_clone);
+                        for e in iter.by_ref() {
                             assert_eq!(e.0, e.1);
                             assert!(*e.0 > prev);
                             prev = *e.0;
@@ -1271,15 +1479,15 @@ mod test {
                         assert_eq!(leaf_clone.search_entry(&t).unwrap(), (&t, &t));
                     }
                     {
-                        let scanner = Scanner::new(&leaf_clone);
-                        assert_eq!(scanner.count(), DIMENSION.num_entries);
+                        let iter = Iter::new(&leaf_clone);
+                        assert_eq!(iter.count(), DIMENSION.num_entries);
                     }
 
                     barrier_clone.wait().await;
                     match leaf_clone.remove_if(&t, &mut |_| true) {
                         RemoveResult::Success => assert!(inserted),
                         RemoveResult::Fail => assert!(!inserted),
-                        RemoveResult::Frozen | RemoveResult::Cleanup => unreachable!(),
+                        RemoveResult::Frozen => unreachable!(),
                         RemoveResult::Retired => {
                             assert!(inserted);
                             assert_eq!(retire_clone.swap(1, Relaxed), 0);

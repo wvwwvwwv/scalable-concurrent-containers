@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use saa::Lock;
 use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
 
-use super::leaf::{InsertResult, Leaf, RemoveResult, Scanner};
+use super::leaf::{InsertResult, Iter, Leaf, RemoveResult, RevIter};
 use super::leaf_node::Locker as LeafNodeLocker;
 use super::leaf_node::{LeafNode, RemoveRangeState};
 use super::node::Node;
@@ -47,8 +47,8 @@ impl<K, V> InternalNode<K, V> {
     /// Clears the internal node.
     #[inline]
     pub(super) fn clear(&self, guard: &Guard) {
-        let scanner = Scanner::new(&self.children);
-        for (_, child) in scanner {
+        let iter = Iter::new(&self.children);
+        for (_, child) in iter {
             let child_ptr = child.load(Acquire, guard);
             if let Some(child) = child_ptr.as_ref() {
                 child.clear(guard);
@@ -142,17 +142,17 @@ where
 
     /// Returns the minimum key entry.
     #[inline]
-    pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Scanner<'g, K, V>> {
+    pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
         'outer_loop: loop {
-            let scanner = Scanner::new(&self.children);
-            let metadata = scanner.metadata();
-            for (_, child) in scanner {
+            let iter = Iter::new(&self.children);
+            let metadata = iter.metadata();
+            for (_, child) in iter {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
-                        if let Some(scanner) = child.min(guard) {
-                            return Some(scanner);
+                        if let Some(iter) = child.min(guard) {
+                            return Some(iter);
                         }
                     } else {
                         continue 'outer_loop;
@@ -165,8 +165,8 @@ where
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = unbounded_ptr.as_ref() {
                 if self.children.validate(metadata) {
-                    if let Some(scanner) = unbounded.min(guard) {
-                        return Some(scanner);
+                    if let Some(iter) = unbounded.min(guard) {
+                        return Some(iter);
                     }
                 } else {
                     continue;
@@ -177,12 +177,34 @@ where
         }
     }
 
-    /// Returns a [`Scanner`] pointing to an entry that is close enough to the entry with the
-    /// maximum key among those keys that are smaller than or equal to the given key.
+    /// Returns the maximum key entry.
+    #[inline]
+    pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
+        while let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
+            if let Some(iter) = unbounded.max(guard) {
+                return Some(iter);
+            }
+            let rev_iter = RevIter::new(&self.children);
+            for (_, child) in rev_iter {
+                let child_ptr = child.load(Acquire, guard);
+                if let Some(child) = child_ptr.as_ref() {
+                    if let Some(iter) = child.max(guard) {
+                        return Some(iter);
+                    }
+                }
+            }
+        }
+
+        // Retired.
+        None
+    }
+
+    /// Returns a [`Iter`] pointing to an entry that is close enough to the entry with the maximum
+    /// key among those keys that are smaller than or equal to the given key.
     ///
     /// Returns `None` if all keys in the [`InternalNode`] are greater than the given key.
     #[inline]
-    pub(super) fn max_le_appr<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<Scanner<'g, K, V>>
+    pub(super) fn max_le_appr<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<Iter<'g, K, V>>
     where
         K: 'g,
         Q: Comparable<K> + ?Sized,
@@ -192,8 +214,8 @@ where
                 if let Some(child) = child.load(Acquire, guard).as_ref() {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
-                        if let Some(scanner) = child.max_le_appr(key, guard) {
-                            return Some(scanner);
+                        if let Some(iter) = child.max_le_appr(key, guard) {
+                            return Some(iter);
                         }
                         // Fallback.
                         break;
@@ -206,18 +228,18 @@ where
         }
 
         // Fallback: start scanning from the minimum key.
-        let mut min_scanner = self.min(guard)?;
-        min_scanner.next();
+        let mut min_iter = self.min(guard)?;
+        min_iter.next();
         loop {
-            if let Some((k, _)) = min_scanner.get() {
+            if let Some((k, _)) = min_iter.get() {
                 if key.compare(k).is_ge() {
                     // `key` >= `k`.
-                    return Some(min_scanner);
+                    return Some(min_iter);
                 }
                 // `key` < `k`.
                 break;
             }
-            min_scanner = min_scanner.jump(None, guard)?;
+            min_iter = min_iter.jump(guard)?;
         }
 
         None
@@ -321,12 +343,6 @@ where
                         // Data race resolution - see `LeafNode::search_entry`.
                         let result =
                             child.remove_if::<_, _, _>(key, condition, async_wait, guard)?;
-                        if result == RemoveResult::Cleanup {
-                            if self.cleanup_link(key, false, guard) {
-                                return Ok(RemoveResult::Success);
-                            }
-                            return Ok(RemoveResult::Cleanup);
-                        }
                         if result == RemoveResult::Retired {
                             return Ok(self.post_remove(None, guard));
                         }
@@ -344,12 +360,6 @@ where
                     continue;
                 }
                 let result = unbounded.remove_if::<_, _, _>(key, condition, async_wait, guard)?;
-                if result == RemoveResult::Cleanup {
-                    if self.cleanup_link(key, false, guard) {
-                        return Ok(RemoveResult::Success);
-                    }
-                    return Ok(RemoveResult::Cleanup);
-                }
                 if result == RemoveResult::Retired {
                     return Ok(self.post_remove(None, guard));
                 }
@@ -389,7 +399,7 @@ where
         let mut lower_border = None;
         let mut upper_border = None;
 
-        for (key, node) in Scanner::new(&self.children) {
+        for (key, node) in Iter::new(&self.children) {
             current_state = current_state.next(key, range, start_unbounded);
             match current_state {
                 RemoveRangeState::Below => {
@@ -707,28 +717,6 @@ where
         Ok(true)
     }
 
-    /// Cleans up logically deleted leaves in the linked list.
-    ///
-    /// Returns `false` if the target leaf node does not exist in the subtree.
-    #[inline]
-    pub(super) fn cleanup_link<'g, Q>(&self, key: &Q, traverse_max: bool, guard: &'g Guard) -> bool
-    where
-        K: 'g,
-        Q: Comparable<K> + ?Sized,
-    {
-        if traverse_max {
-            // It just has to search for the maximum leaf node in the tree.
-            if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
-                return unbounded.cleanup_link(key, true, guard);
-            }
-        } else if let Some((child, _)) = self.children.max_less(key) {
-            if let Some(child) = child.load(Acquire, guard).as_ref() {
-                return child.cleanup_link(key, true, guard);
-            }
-        }
-        false
-    }
-
     /// Tries to delete retired nodes after a successful removal of an entry.
     fn post_remove(&self, locker: Option<Locker<'_, K, V>>, guard: &Guard) -> RemoveResult {
         let Some(lock) = locker.or_else(|| Locker::try_lock(self)) else {
@@ -738,22 +726,18 @@ where
             return RemoveResult::Success;
         };
 
-        let mut node_deleted = false;
         let mut max_key_entry = None;
-        let mut scanner = Scanner::new(&self.children);
-        while let Some((key, node)) = scanner.next() {
+        let mut iter = Iter::new(&self.children);
+        while let Some((key, node)) = iter.next() {
             let node_ptr = node.load(Acquire, guard);
             let node_ref = node_ptr.as_ref().unwrap();
             if node_ref.is_retired() {
-                let result = scanner.remove_unchecked();
+                let result = iter.remove_unchecked();
                 debug_assert_ne!(result, RemoveResult::Fail);
 
                 // Once the key is removed, it is safe to deallocate the node as the validation
                 // loop ensures the absence of readers.
-                if let Some(node) = node.swap((None, Tag::None), Release).0 {
-                    let _: bool = node.release();
-                    node_deleted = true;
-                }
+                node.swap((None, Tag::None), Release);
             } else {
                 max_key_entry.replace((key, node));
             }
@@ -774,14 +758,9 @@ where
                     {
                         debug_assert!(obsolete_node.is_retired());
                         let _: bool = obsolete_node.release();
-                        node_deleted = true;
                     }
-                    let result = self.children.remove_if(key, &mut |_| true);
-                    debug_assert_ne!(result, RemoveResult::Fail);
-                    if let Some(node) = max_key_child.swap((None, Tag::None), Release).0 {
-                        let _: bool = node.release();
-                        node_deleted = true;
-                    }
+                    self.children.remove_if(key, &mut |_| true);
+                    max_key_child.swap((None, Tag::None), Release);
                     false
                 } else {
                     // `Tag::First` prevents `insert` from allocating a new node.
@@ -790,7 +769,6 @@ where
                     {
                         debug_assert!(obsolete_node.is_retired());
                         let _: bool = obsolete_node.release();
-                        node_deleted = true;
                     }
                     true
                 }
@@ -805,8 +783,6 @@ where
         if fully_empty {
             lock.unlock_retire();
             RemoveResult::Retired
-        } else if node_deleted {
-            RemoveResult::Cleanup
         } else {
             RemoveResult::Success
         }
@@ -973,9 +949,7 @@ mod test {
                                 &guard,
                             ) {
                                 match r {
-                                    RemoveResult::Success
-                                    | RemoveResult::Cleanup
-                                    | RemoveResult::Fail => break,
+                                    RemoveResult::Success | RemoveResult::Fail => break,
                                     RemoveResult::Frozen | RemoveResult::Retired => unreachable!(),
                                 }
                             }
@@ -1056,17 +1030,16 @@ mod test {
                                 );
                             }
                             for i in 0..workload_size {
-                                let max_scanner = internal_node_clone
+                                let max_iter = internal_node_clone
                                     .max_le_appr(&fixed_point, &guard)
                                     .unwrap();
-                                assert!(*max_scanner.get().unwrap().0 <= fixed_point);
-                                let mut min_scanner = internal_node_clone.min(&guard).unwrap();
-                                if let Some((f, v)) = min_scanner.next() {
+                                assert!(*max_iter.get().unwrap().0 <= fixed_point);
+                                let mut min_iter = internal_node_clone.min(&guard).unwrap();
+                                if let Some((f, v)) = min_iter.next() {
                                     assert_eq!(*f, *v);
                                     assert!(*f <= fixed_point);
                                 } else {
-                                    let (f, v) =
-                                        min_scanner.jump(None, &guard).unwrap().get().unwrap();
+                                    let (f, v) = min_iter.jump(&guard).unwrap().get().unwrap();
                                     assert_eq!(*f, *v);
                                     assert!(*f <= fixed_point);
                                 }
