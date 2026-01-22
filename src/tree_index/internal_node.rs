@@ -211,22 +211,7 @@ where
     {
         let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
         while let Some(unbounded) = unbounded_ptr.as_ref() {
-            let mut iter = Iter::new(&self.children);
-
-            // Firstly, try to find a key in the `max-LE` child.
-            if let Some((child, _)) = self.children.max_less(key) {
-                let child_ptr = child.load(Acquire, guard);
-                if let Some(child) = child_ptr.as_ref() {
-                    if let Some(iter) = child.approximate::<_, LE>(key, guard) {
-                        return Some(iter);
-                    }
-                } else {
-                    // It is not a hot loop - see `LeafNode::search_entry`.
-                    continue;
-                }
-            }
-
-            // Secondly, try to find a key in the `min-GE` child.
+            // Firstly, try to find a key in the optimal child.
             if let Some((_, child)) = self.children.min_greater_equal(key).0 {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
@@ -237,9 +222,12 @@ where
                     // It is not a hot loop - see `LeafNode::search_entry`.
                     continue;
                 }
+            } else if let Some(iter) = unbounded.approximate::<_, LE>(key, guard) {
+                return Some(iter);
             }
 
-            // Thirdly, try to find a key in any child.
+            // Secondly, try to find a key in any child.
+            let mut iter = Iter::new(&self.children);
             for (_, child) in iter.by_ref() {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
@@ -247,11 +235,6 @@ where
                         return Some(iter);
                     }
                 }
-            }
-
-            // Lastly, try to find a key in the unbounded child.
-            if let Some(iter) = unbounded.approximate::<_, LE>(key, guard) {
-                return Some(iter);
             }
 
             let new_ptr = self.unbounded_child.load(Acquire, guard);

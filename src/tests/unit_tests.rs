@@ -3046,7 +3046,7 @@ mod treeindex {
                             let guard = Guard::new();
                             let mut range_iter = tree.range((first + 1).., &guard);
                             let entry = range_iter.next().unwrap();
-                            assert_eq!(entry, (&key_at_halfway, &key_at_halfway));
+                            assert_eq!(entry, (&key_at_halfway, &key_at_halfway)); // TODO!  left: (26153, 26153) right: (26624, 26624)
                             let entry = range_iter.next().unwrap();
                             assert_eq!(entry, (&(key_at_halfway + 1), &(key_at_halfway + 1)));
                         }

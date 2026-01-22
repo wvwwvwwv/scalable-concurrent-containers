@@ -7,14 +7,14 @@ use std::ops::RangeBounds;
 use std::ptr;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 #[cfg(not(feature = "loom"))]
-use std::sync::atomic::{AtomicPtr, AtomicUsize};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize};
 
 use saa::Lock;
 use sdd::Guard;
 
 use crate::Comparable;
 #[cfg(feature = "loom")]
-use loom::sync::atomic::{AtomicPtr, AtomicUsize};
+use loom::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize};
 
 /// [`Leaf`] is an ordered array of key-value pairs.
 ///
@@ -37,12 +37,18 @@ pub struct Leaf<K, V> {
     lock: Lock,
     /// Pointer to the previous [`Leaf`].
     pub(super) prev: AtomicPtr<Leaf<K, V>>,
-    /// Metadata of the previous [`Leaf`] when this leaf is unlinked.
-    pub(super) prev_metadata: AtomicUsize,
     /// Pointer to the next [`Leaf`].
     pub(super) next: AtomicPtr<Leaf<K, V>>,
-    /// Metadata of the next [`Leaf`] when this leaf is unlinked.
-    pub(super) next_metadata: AtomicUsize,
+    /// Valid entries in the prev [`Leaf`] when this leaf is unlinked.
+    ///
+    /// Data race resolution:
+    ///  - T1:                                     remove(L1) -> range(L0) -> traverse(L1)
+    ///  - T2: unlink(L0) -> store(L1 metadata) ->                  delete(L0)
+    ///
+    /// This prevents `T1` from accessing the removed entry when traversing.
+    pub(super) prev_len: AtomicU8,
+    /// Valid entries in the next [`Leaf`] when this leaf is unlinked.
+    pub(super) next_len: AtomicU8,
 }
 
 /// The number of entries and number of state bits per entry.
@@ -129,9 +135,9 @@ impl<K, V> Leaf<K, V> {
             entry_array: UnsafeCell::new(unsafe { MaybeUninit::uninit().assume_init() }),
             lock: Lock::new(),
             prev: AtomicPtr::new(ptr::null_mut()),
-            prev_metadata: AtomicUsize::new(Dimension::invalid()),
             next: AtomicPtr::new(ptr::null_mut()),
-            next_metadata: AtomicUsize::new(Dimension::invalid()),
+            prev_len: AtomicU8::new(u8::MAX),
+            next_len: AtomicU8::new(u8::MAX),
         }
     }
 
@@ -144,9 +150,9 @@ impl<K, V> Leaf<K, V> {
             entry_array: UnsafeCell::new(unsafe { MaybeUninit::uninit().assume_init() }),
             lock: Lock::new(),
             prev: AtomicPtr::new(ptr::null_mut()),
-            prev_metadata: AtomicUsize::new(Dimension::invalid()),
             next: AtomicPtr::new(ptr::null_mut()),
-            next_metadata: AtomicUsize::new(Dimension::invalid()),
+            prev_len: AtomicU8::new(u8::MAX),
+            next_len: AtomicU8::new(u8::MAX),
         }
     }
 
@@ -202,16 +208,20 @@ impl<K, V> Leaf<K, V> {
         f(prev, next, guard);
 
         if let Some(prev_link) = prev {
-            self.prev_metadata
-                .store(prev_link.metadata.load(Acquire), Release);
+            self.prev_len.store(
+                Self::len_inserted(prev_link.metadata.load(Acquire)),
+                Release,
+            );
             let released = prev_link.lock.release_lock();
             debug_assert!(released);
         }
         let released = self.lock.release_lock();
         debug_assert!(released);
         if let Some(next_link) = next {
-            self.next_metadata
-                .store(next_link.metadata.load(Acquire), Release);
+            self.next_len.store(
+                Self::len_inserted(next_link.metadata.load(Acquire)),
+                Release,
+            );
             let released = next_link.lock.release_lock();
             debug_assert!(released);
         }
@@ -224,13 +234,9 @@ impl<K, V> Leaf<K, V> {
             |prev, next, _| {
                 if let Some(prev_link) = prev {
                     prev_link.next.store(self.next.load(Acquire), Release);
-                    self.prev_metadata
-                        .store(prev_link.metadata.load(Acquire), Release);
                 }
                 if let Some(next_link) = next {
                     next_link.prev.store(self.prev.load(Acquire), Release);
-                    self.next_metadata
-                        .store(next_link.metadata.load(Acquire), Release);
                 }
             },
             guard,
@@ -255,6 +261,26 @@ impl<K, V> Leaf<K, V> {
             i += 1;
         }
         count
+    }
+
+    /// Returns the number of ever-inserted entries including unreachable ones.
+    #[allow(clippy::cast_possible_truncation)]
+    #[inline]
+    pub(super) const fn len_inserted(metadata: usize) -> u8 {
+        let mut mutable_metadata = metadata;
+        let mut count = 0;
+        while count != DIMENSION.num_entries {
+            if mutable_metadata == 0 {
+                break;
+            }
+            let rank = mutable_metadata % (1_usize << DIMENSION.num_bits_per_entry);
+            if rank == Dimension::uninit_rank() {
+                break;
+            }
+            count += 1;
+            mutable_metadata >>= DIMENSION.num_bits_per_entry;
+        }
+        count as u8
     }
 
     /// Returns a reference to the max key.
@@ -610,49 +636,6 @@ where
         self.search_slot(key, metadata).map(|i| self.value_at(i))
     }
 
-    /// Returns the index of the key-value pair that has a key smaller than the given key.
-    #[inline]
-    pub(super) fn max_less<Q>(&self, key: &Q) -> Option<(&V, usize)>
-    where
-        Q: Comparable<K> + ?Sized,
-    {
-        let metadata = self.metadata.load(Acquire);
-        let mut mutable_metadata = metadata;
-        let mut min_max_rank = DIMENSION.removed_rank();
-        let mut max_min_rank = 0;
-        let mut max_min_index = DIMENSION.num_entries;
-        for i in 0..DIMENSION.num_entries {
-            if mutable_metadata == 0 {
-                break;
-            }
-            let rank = mutable_metadata % (1_usize << DIMENSION.num_bits_per_entry);
-            if rank < min_max_rank && rank > max_min_rank {
-                match self.compare(i, key) {
-                    Ordering::Less => {
-                        if max_min_rank < rank {
-                            max_min_rank = rank;
-                            max_min_index = i;
-                        }
-                    }
-                    Ordering::Greater => {
-                        if min_max_rank > rank {
-                            min_max_rank = rank;
-                        }
-                    }
-                    Ordering::Equal => {
-                        min_max_rank = rank;
-                    }
-                }
-            }
-            mutable_metadata >>= DIMENSION.num_bits_per_entry;
-        }
-        if max_min_index == DIMENSION.num_entries {
-            None
-        } else {
-            Some((self.value_at(max_min_index), metadata))
-        }
-    }
-
     /// Returns the minimum entry among those that are not `Ordering::Less` than the given key.
     ///
     /// It additionally returns the current version of its metadata so the caller can validate the
@@ -864,13 +847,6 @@ unsafe impl<K: Send, V: Send> Send for Leaf<K, V> {}
 unsafe impl<K: Send + Sync, V: Send + Sync> Sync for Leaf<K, V> {}
 
 impl Dimension {
-    /// Invalid state.
-    #[inline]
-    const fn invalid() -> usize {
-        // Retired and frozen without having a valid entry.
-        (1_usize << (usize::BITS - 1)) | (1_usize << (usize::BITS - 2))
-    }
-
     /// Checks if the [`Leaf`] is frozen.
     #[inline]
     const fn frozen(metadata: usize) -> bool {
@@ -1049,8 +1025,8 @@ impl<'l, K, V> Iter<'l, K, V> {
                 break;
             };
             let mut metadata = leaf.metadata.load(Acquire);
-            let metadata_snapshot = current_leaf.next_metadata.load(Acquire);
-            if metadata_snapshot != Dimension::invalid() {
+            let next_len = current_leaf.next_len.load(Acquire);
+            if next_len != u8::MAX {
                 // `current` was unlinked, so `leaf` may contain smaller keys; by reading an old
                 // snapshot of metadata, newly inserted keys are ignored.
                 if current_leaf.next.load(Acquire) != next_leaf_ptr {
@@ -1058,7 +1034,8 @@ impl<'l, K, V> Iter<'l, K, V> {
                     next_leaf = Some(current_leaf);
                     continue;
                 }
-                metadata = metadata_snapshot;
+                // Filter out any newly inserted entries.
+                metadata &= (1 << (next_len as usize * DIMENSION.num_bits_per_entry)) - 1;
             }
             let mut iter = Iter::with_metadata(leaf, metadata);
             if iter.next().is_some() {
@@ -1174,15 +1151,16 @@ impl<'l, K, V> RevIter<'l, K, V> {
                 break;
             };
             let mut metadata = leaf.metadata.load(Acquire);
-            let metadata_snapshot = current_leaf.prev_metadata.load(Acquire);
-            if metadata_snapshot != Dimension::invalid() {
+            let prev_len = current_leaf.prev_len.load(Acquire);
+            if prev_len != u8::MAX {
                 // See `Iter::jump`.
                 if current_leaf.prev.load(Acquire) != prev_leaf_ptr {
                     // The metadata does not belong to `leaf`: retry.
                     prev_leaf = Some(current_leaf);
                     continue;
                 }
-                metadata = metadata_snapshot;
+                // Filter out any newly inserted entries.
+                metadata &= (1 << (prev_len as usize * DIMENSION.num_bits_per_entry)) - 1;
             }
             let mut rev_iter = RevIter::with_metadata(leaf, metadata);
             if rev_iter.next().is_some() {
@@ -1453,12 +1431,6 @@ mod test {
             assert!(leaf.is_empty());
             for i in 0..insert {
                 assert!(matches!(leaf.insert(i, i), InsertResult::Success));
-                if i != 0 {
-                    let Some((result, _)) = leaf.max_less(&i) else {
-                        unreachable!();
-                    };
-                    assert_eq!(*result, i - 1);
-                }
             }
             if insert == 0 {
                 assert_eq!(leaf.max_key(), None);

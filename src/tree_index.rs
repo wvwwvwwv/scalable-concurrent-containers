@@ -84,7 +84,6 @@ pub struct Range<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> {
     root: &'t AtomicShared<Node<K, V>>,
     leaf_iter: Option<LeafIter<'g, K, V>>,
     bounds: R,
-    check_lower_bound: bool,
     check_upper_bound: bool,
     guard: &'g Guard,
     query: PhantomData<fn() -> Q>,
@@ -987,7 +986,6 @@ impl<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, 'g, K, V, Q, R> {
             root,
             leaf_iter: None,
             bounds: range,
-            check_lower_bound: true,
             check_upper_bound: false,
             guard,
             query: PhantomData,
@@ -1005,34 +1003,34 @@ where
     fn start(&mut self) -> Option<(&'g K, &'g V)> {
         // Start iteration.
         let root_ptr = self.root.load(Acquire, self.guard);
-        if let Some(root_ref) = root_ptr.as_ref() {
-            let min_allowed_key = match self.bounds.start_bound() {
-                Excluded(key) | Included(key) => Some(key),
-                Unbounded => {
-                    self.check_lower_bound = false;
-                    None
-                }
+        if let Some(root) = root_ptr.as_ref() {
+            let mut leaf_iter = match self.bounds.start_bound() {
+                Excluded(k) | Included(k) => root.approximate::<_, true>(k, self.guard),
+                Unbounded => None,
             };
-            let mut leaf_iter = min_allowed_key.and_then(|min_allowed_key| {
-                root_ref.approximate::<_, true>(min_allowed_key, self.guard)
-            });
             if leaf_iter.is_none() {
-                // No `min_allowed_key` is supplied, or no keys smaller than or equal to
-                // `min_allowed_key` found.
-                if let Some(mut iter) = root_ref.min(self.guard) {
-                    // It's possible that the leaf has just been emptied, so go to the next.
+                if let Some(mut iter) = root.min(self.guard) {
                     iter.next();
-                    while iter.get().is_none() {
-                        iter = iter.jump(self.guard)?;
-                    }
                     leaf_iter.replace(iter);
                 }
             }
-            if let Some(leaf_iter) = leaf_iter {
-                if let Some(result) = leaf_iter.get() {
+            if let Some(mut leaf_iter) = leaf_iter {
+                while let Some((k, v)) = leaf_iter.get() {
+                    let check_failed = match self.bounds.start_bound() {
+                        Excluded(key) => key.compare(k).is_ge(),
+                        Included(key) => key.compare(k).is_gt(),
+                        Unbounded => false,
+                    };
+                    if check_failed {
+                        if leaf_iter.next().is_none() {
+                            leaf_iter = leaf_iter.jump(self.guard)?;
+                        }
+                        continue;
+                    }
+
                     self.set_check_upper_bound(&leaf_iter);
                     self.leaf_iter.replace(leaf_iter);
-                    return Some(result);
+                    return Some((k, v));
                 }
             }
         }
@@ -1064,12 +1062,12 @@ where
     }
 
     #[inline]
-    fn set_check_upper_bound(&mut self, iter: &LeafIter<K, V>) {
+    fn set_check_upper_bound(&mut self, leaf_iter: &LeafIter<K, V>) {
         self.check_upper_bound = match self.bounds.end_bound() {
-            Excluded(key) => iter
+            Excluded(key) => leaf_iter
                 .max_key()
                 .is_some_and(|max_key| key.compare(max_key).is_le()),
-            Included(key) => iter
+            Included(key) => leaf_iter
                 .max_key()
                 .is_some_and(|max_key| key.compare(max_key).is_lt()),
             Unbounded => false,
@@ -1083,7 +1081,6 @@ impl<K, V, Q: ?Sized, R: RangeBounds<Q>> Debug for Range<'_, '_, K, V, Q, R> {
         f.debug_struct("Range")
             .field("root", &self.root)
             .field("leaf_iter", &self.leaf_iter)
-            .field("check_lower_bound", &self.check_lower_bound)
             .field("check_upper_bound", &self.check_upper_bound)
             .finish()
     }
@@ -1100,23 +1097,7 @@ where
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some((k, v)) = self.next_unbounded() {
-            if self.check_lower_bound {
-                match self.bounds.start_bound() {
-                    Excluded(key) => {
-                        if key.compare(k).is_ge() {
-                            continue;
-                        }
-                    }
-                    Included(key) => {
-                        if key.compare(k).is_gt() {
-                            continue;
-                        }
-                    }
-                    Unbounded => (),
-                }
-            }
-            self.check_lower_bound = false;
+        if let Some((k, v)) = self.next_unbounded() {
             if self.check_upper_bound {
                 match self.bounds.end_bound() {
                     Excluded(key) => {
@@ -1133,9 +1114,9 @@ where
                         return Some((k, v));
                     }
                 }
-                break;
+            } else {
+                return Some((k, v));
             }
-            return Some((k, v));
         }
         None
     }

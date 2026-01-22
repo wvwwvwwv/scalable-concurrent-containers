@@ -224,7 +224,7 @@ where
         Q: Comparable<K> + ?Sized,
     {
         let leaf = loop {
-            if let Some((child, _)) = self.children.max_less(key) {
+            if let (Some((_, child)), _) = self.children.min_greater_equal(key) {
                 if let Some(child) = child.load(Acquire, guard).as_ref() {
                     break child;
                 }
