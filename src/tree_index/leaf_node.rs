@@ -620,7 +620,7 @@ where
             debug_assert!(unfrozen_low);
             full_leaf.swap((Some(low_key_leaf), Tag::None), Release);
         } else {
-            let low_key_max = low_key_leaf.max_entry().unwrap().0.clone();
+            let low_key_max = low_key_leaf.max_key().unwrap().clone();
             let high_key_leaf = Shared::new(high_key_leaf);
             low_key_leaf
                 .next

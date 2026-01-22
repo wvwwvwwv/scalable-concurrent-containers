@@ -242,9 +242,9 @@ impl<K, V> Leaf<K, V> {
         count
     }
 
-    /// Returns a reference to the max key entry.
+    /// Returns a reference to the max key.
     #[inline]
-    pub(super) fn max_entry(&self) -> Option<(&K, &V)> {
+    pub(super) fn max_key(&self) -> Option<&K> {
         let mut mutable_metadata = self.metadata.load(Acquire);
         let mut max_rank = 0;
         let mut max_index = DIMENSION.num_entries;
@@ -260,7 +260,7 @@ impl<K, V> Leaf<K, V> {
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
         if max_index != DIMENSION.num_entries {
-            return Some((self.key_at(max_index), self.value_at(max_index)));
+            return Some(self.key_at(max_index));
         }
         None
     }
@@ -1009,9 +1009,9 @@ impl<'l, K, V> Iter<'l, K, V> {
                 //  - T2: unlink(L0) ->                             delete(L0)
                 //  - T3:                                                        insertSmall(L1)
                 //
-                // T1 must not see T3's insertion while it still needs to observe its own
-                // deletion. Therefore, keys that are smaller than the max key in the current
-                // leaf should be filtered out here.
+                // T1 must not see T3's insertion while it still needs to observe its own deletion.
+                // Therefore, keys that are smaller than the max key in the current leaf should be
+                // filtered out here.
                 while let Some((k, _)) = iter.next() {
                     if max_key.is_none_or(|max| max < k) {
                         return Some(iter);
@@ -1425,10 +1425,10 @@ mod test {
                 assert!(matches!(leaf.insert(i, i), InsertResult::Success));
             }
             if insert == 0 {
-                assert_eq!(leaf.max_entry(), None);
+                assert_eq!(leaf.max_key(), None);
                 assert!(leaf.is_empty());
             } else {
-                assert_eq!(leaf.max_entry(), Some((&(insert - 1), &(insert - 1))));
+                assert_eq!(leaf.max_key(), Some(&(insert - 1)));
                 assert!(!leaf.is_empty());
             }
             for i in 0..insert {

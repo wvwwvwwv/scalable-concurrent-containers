@@ -6,7 +6,6 @@
 3.4.14
 
 * Implement `DoubleEndedIterator` for `tree_index::Iter`: [#217](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/217).
-* Optimize `TreeIndex` leaf linked list management.
 
 3.4.13
 
