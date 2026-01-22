@@ -283,12 +283,6 @@ impl<K, V> Leaf<K, V> {
         count as u8
     }
 
-    /// Returns a reference to the max key.
-    #[inline]
-    pub(super) fn max_key(&self) -> Option<&K> {
-        self.max_entry().map(|(k, _)| k)
-    }
-
     /// Returns a reference to the max key entry.
     #[inline]
     pub(super) fn max_entry(&self) -> Option<(&K, &V)> {
@@ -1006,10 +1000,12 @@ impl<'l, K, V> Iter<'l, K, V> {
             .remove_unchecked(self.leaf.metadata.load(Acquire), index)
     }
 
-    /// Returns a reference to the max key.
+    /// Returns a reference to the max key entry.
     #[inline]
-    pub(super) fn max_key(&self) -> Option<&'l K> {
-        self.leaf.max_key()
+    pub(super) fn max_entry(&self) -> Option<(&'l K, &'l V)> {
+        let mut this = self.clone();
+        this.rewind();
+        this.rev().next()
     }
 
     /// Jumps to the next non-empty leaf.
@@ -1433,10 +1429,10 @@ mod test {
                 assert!(matches!(leaf.insert(i, i), InsertResult::Success));
             }
             if insert == 0 {
-                assert_eq!(leaf.max_key(), None);
+                assert_eq!(leaf.max_entry(), None);
                 assert!(leaf.is_empty());
             } else {
-                assert_eq!(leaf.max_key(), Some(&(insert - 1)));
+                assert_eq!(leaf.max_entry(), Some((&(insert - 1), &(insert - 1))));
                 assert!(!leaf.is_empty());
             }
             for i in 0..insert {

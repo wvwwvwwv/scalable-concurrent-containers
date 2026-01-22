@@ -1065,11 +1065,11 @@ where
     fn set_check_upper_bound(&mut self, leaf_iter: &LeafIter<K, V>) {
         self.check_upper_bound = match self.bounds.end_bound() {
             Excluded(key) => leaf_iter
-                .max_key()
-                .is_some_and(|max_key| key.compare(max_key).is_le()),
+                .max_entry()
+                .is_some_and(|(k, _)| key.compare(k).is_le()),
             Included(key) => leaf_iter
-                .max_key()
-                .is_some_and(|max_key| key.compare(max_key).is_lt()),
+                .max_entry()
+                .is_some_and(|(k, _)| key.compare(k).is_lt()),
             Unbounded => false,
         };
     }
