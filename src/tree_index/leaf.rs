@@ -129,9 +129,9 @@ impl<K, V> Leaf<K, V> {
             entry_array: UnsafeCell::new(unsafe { MaybeUninit::uninit().assume_init() }),
             lock: Lock::new(),
             prev: AtomicPtr::new(ptr::null_mut()),
-            prev_metadata: AtomicUsize::new(Dimension::freeze(0)),
+            prev_metadata: AtomicUsize::new(Dimension::invalid()),
             next: AtomicPtr::new(ptr::null_mut()),
-            next_metadata: AtomicUsize::new(Dimension::freeze(0)),
+            next_metadata: AtomicUsize::new(Dimension::invalid()),
         }
     }
 
@@ -144,9 +144,9 @@ impl<K, V> Leaf<K, V> {
             entry_array: UnsafeCell::new(unsafe { MaybeUninit::uninit().assume_init() }),
             lock: Lock::new(),
             prev: AtomicPtr::new(ptr::null_mut()),
-            prev_metadata: AtomicUsize::new(Dimension::freeze(0)),
+            prev_metadata: AtomicUsize::new(Dimension::invalid()),
             next: AtomicPtr::new(ptr::null_mut()),
-            next_metadata: AtomicUsize::new(Dimension::freeze(0)),
+            next_metadata: AtomicUsize::new(Dimension::invalid()),
         }
     }
 
@@ -170,9 +170,9 @@ impl<K, V> Leaf<K, V> {
         Dimension::retired(self.metadata.load(Acquire))
     }
 
-    /// Locks the leaf for linked list operations.
+    /// Replaces itself in the linked list with others as defined in the specified closure.
     #[inline]
-    pub(super) fn update_link<F: FnOnce(Option<&Self>, Option<&Self>, &Guard)>(
+    pub(super) fn replace_link<F: FnOnce(Option<&Self>, Option<&Self>, &Guard)>(
         &self,
         f: F,
         guard: &Guard,
@@ -202,12 +202,16 @@ impl<K, V> Leaf<K, V> {
         f(prev, next, guard);
 
         if let Some(prev_link) = prev {
+            self.prev_metadata
+                .store(prev_link.metadata.load(Acquire), Release);
             let released = prev_link.lock.release_lock();
             debug_assert!(released);
         }
         let released = self.lock.release_lock();
         debug_assert!(released);
         if let Some(next_link) = next {
+            self.next_metadata
+                .store(next_link.metadata.load(Acquire), Release);
             let released = next_link.lock.release_lock();
             debug_assert!(released);
         }
@@ -216,7 +220,7 @@ impl<K, V> Leaf<K, V> {
     /// Deletes itself from the linked list.
     #[inline]
     pub(super) fn unlink(&self, guard: &Guard) {
-        self.update_link(
+        self.replace_link(
             |prev, next, _| {
                 if let Some(prev_link) = prev {
                     prev_link.next.store(self.next.load(Acquire), Release);
@@ -860,6 +864,13 @@ unsafe impl<K: Send, V: Send> Send for Leaf<K, V> {}
 unsafe impl<K: Send + Sync, V: Send + Sync> Sync for Leaf<K, V> {}
 
 impl Dimension {
+    /// Invalid state.
+    #[inline]
+    const fn invalid() -> usize {
+        // Retired and frozen without having a valid entry.
+        (1_usize << (usize::BITS - 1)) | (1_usize << (usize::BITS - 2))
+    }
+
     /// Checks if the [`Leaf`] is frozen.
     #[inline]
     const fn frozen(metadata: usize) -> bool {
@@ -994,7 +1005,7 @@ impl<'l, K, V> Iter<'l, K, V> {
         }
     }
 
-    /// Returns the metadata that the [`Iter`] is currently using.
+    /// Returns the snapshot of leaf metadata that the [`Iter`] took.
     #[inline]
     pub(super) const fn metadata(&self) -> usize {
         self.metadata
@@ -1025,29 +1036,36 @@ impl<'l, K, V> Iter<'l, K, V> {
         self.leaf.max_key()
     }
 
-    /// Jumps to the next/prev leaf that has a reachable entry.
+    /// Jumps to the next non-empty leaf.
     #[inline]
     pub(super) fn jump(&self, _guard: &'l Guard) -> Option<Iter<'l, K, V>>
     where
         K: Ord,
     {
-        let mut leaf = Some(self.leaf);
-        while let Some(current) = leaf {
-            let leaf_ptr = current.next.load(Acquire);
-            leaf = unsafe { leaf_ptr.as_ref() };
-            if let Some(leaf) = leaf {
-                let mut metadata = leaf.metadata.load(Acquire);
-                let metadata_snapshot = current.next_metadata.load(Acquire);
-                if !Dimension::frozen(metadata_snapshot) {
-                    // `current` was unlinked, so `leaf` may contain smaller keys; by reading an old
-                    // snapshot of metadata, newly inserted keys are ignored.
-                    metadata = metadata_snapshot;
+        let mut next_leaf = Some(self.leaf);
+        while let Some(current_leaf) = next_leaf.take() {
+            let next_leaf_ptr = current_leaf.next.load(Acquire);
+            let Some(leaf) = (unsafe { next_leaf_ptr.as_ref() }) else {
+                break;
+            };
+            let mut metadata = leaf.metadata.load(Acquire);
+            let metadata_snapshot = current_leaf.next_metadata.load(Acquire);
+            if metadata_snapshot != Dimension::invalid() {
+                // `current` was unlinked, so `leaf` may contain smaller keys; by reading an old
+                // snapshot of metadata, newly inserted keys are ignored.
+                if current_leaf.next.load(Acquire) != next_leaf_ptr {
+                    // The metadata does not belong to `leaf`: retry.
+                    next_leaf = Some(current_leaf);
+                    continue;
                 }
-                let mut iter = Iter::with_metadata(leaf, metadata);
-                if iter.next().is_some() {
-                    return Some(iter);
-                }
+                metadata = metadata_snapshot;
             }
+            let mut iter = Iter::with_metadata(leaf, metadata);
+            if iter.next().is_some() {
+                return Some(iter);
+            }
+            // Empty leaf: continue.
+            next_leaf = Some(leaf);
         }
         None
     }
@@ -1070,7 +1088,7 @@ impl<K, V> Debug for Iter<'_, K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Iter")
             .field("metadata", &self.metadata)
-            .field("current", &self.rank)
+            .field("rank", &self.rank)
             .finish()
     }
 }
@@ -1127,11 +1145,10 @@ impl<'l, K, V> RevIter<'l, K, V> {
         }
     }
 
-    /// Clones the iterator.
-    #[allow(dead_code)]
+    /// Returns the snapshot of leaf metadata that the [`RevIter`] took.
     #[inline]
-    pub(super) const fn clone(&self) -> RevIter<'l, K, V> {
-        RevIter { ..*self }
+    pub(super) const fn metadata(&self) -> usize {
+        self.metadata
     }
 
     /// Returns a reference to the entry that the iterator is currently pointing to.
@@ -1144,28 +1161,35 @@ impl<'l, K, V> RevIter<'l, K, V> {
         Some((self.leaf.key_at(index), self.leaf.value_at(index)))
     }
 
-    /// Traverses the linked list.
+    /// Jumps to the prev non-empty leaf.
     #[inline]
     pub(super) fn jump(&self, _guard: &'l Guard) -> Option<RevIter<'l, K, V>>
     where
         K: Ord,
     {
-        let mut leaf = Some(self.leaf);
-        while let Some(current) = leaf {
-            let leaf_ptr = current.prev.load(Acquire);
-            leaf = unsafe { leaf_ptr.as_ref() };
-            if let Some(leaf) = leaf {
-                let mut metadata = leaf.metadata.load(Acquire);
-                let metadata_snapshot = current.prev_metadata.load(Acquire);
-                if !Dimension::frozen(metadata_snapshot) {
-                    // See `Iter::jump`.
-                    metadata = metadata_snapshot;
+        let mut prev_leaf = Some(self.leaf);
+        while let Some(current_leaf) = prev_leaf.take() {
+            let prev_leaf_ptr = current_leaf.prev.load(Acquire);
+            let Some(leaf) = (unsafe { prev_leaf_ptr.as_ref() }) else {
+                break;
+            };
+            let mut metadata = leaf.metadata.load(Acquire);
+            let metadata_snapshot = current_leaf.prev_metadata.load(Acquire);
+            if metadata_snapshot != Dimension::invalid() {
+                // See `Iter::jump`.
+                if current_leaf.prev.load(Acquire) != prev_leaf_ptr {
+                    // The metadata does not belong to `leaf`: retry.
+                    prev_leaf = Some(current_leaf);
+                    continue;
                 }
-                let mut rev_iter = RevIter::with_metadata(leaf, metadata);
-                if rev_iter.next().is_some() {
-                    return Some(rev_iter);
-                }
+                metadata = metadata_snapshot;
             }
+            let mut rev_iter = RevIter::with_metadata(leaf, metadata);
+            if rev_iter.next().is_some() {
+                return Some(rev_iter);
+            }
+            // Empty leaf: continue.
+            prev_leaf = Some(leaf);
         }
         None
     }
@@ -1186,7 +1210,7 @@ impl<K, V> Debug for RevIter<'_, K, V> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RevIter")
-            .field("current", &self.rev_rank)
+            .field("rev_rank", &self.rev_rank)
             .finish()
     }
 }

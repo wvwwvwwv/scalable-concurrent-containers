@@ -2748,6 +2748,26 @@ mod treeindex {
         }
         assert!(de_iter.next().is_none());
         assert!(de_iter.next_back().is_none());
+
+        // Only one end of the iterator was exhausted.
+        for rev in [true, false] {
+            let mut de_iter = tree.iter(&guard);
+            if rev {
+                let mut prev = usize::MAX;
+                while let Some((key, ())) = de_iter.next_back() {
+                    assert!(prev > *key);
+                    prev = *key;
+                }
+                assert!(de_iter.next().is_none());
+            } else {
+                let mut prev = 0;
+                for (key, ()) in de_iter.by_ref() {
+                    assert!(prev == 0 || prev < *key);
+                    prev = *key;
+                }
+                assert!(de_iter.next_back().is_none());
+            }
+        }
     }
 
     #[test]
@@ -2986,51 +3006,45 @@ mod treeindex {
 
     #[test]
     fn insert_peek_remove_range_sync() {
-        let range = if cfg!(miri) { 8 } else { 4096 };
-        let num_threads = if cfg!(miri) { 2 } else { 8 };
+        let (num_threads, range) = if cfg!(miri) { (2, 8) } else { (8, 4096) };
         let tree: Arc<TreeIndex<usize, usize>> = Arc::new(TreeIndex::new());
         for t in 0..num_threads {
-            // insert markers
+            // Fixed points.
             assert!(tree.insert_sync(t * range, t * range).is_ok());
         }
         let stopped: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
         let barrier = Arc::new(Barrier::new(num_threads + 1));
         let mut threads = Vec::with_capacity(num_threads);
         for thread_id in 0..num_threads {
-            let tree = tree.clone();
-            let stopped = stopped.clone();
-            let barrier = barrier.clone();
+            let (tree, stopped, barrier) = (tree.clone(), stopped.clone(), barrier.clone());
             threads.push(thread::spawn(move || {
-                let first_key = thread_id * range;
+                let first = thread_id * range;
                 barrier.wait();
                 while !stopped.load(Relaxed) {
-                    for key in (first_key + 1)..(first_key + range) {
-                        assert!(tree.insert_sync(key, key).is_ok());
+                    for k in (first + 1)..(first + range) {
+                        assert!(tree.insert_sync(k, k).is_ok());
                     }
-                    for key in (first_key + 1)..(first_key + range) {
-                        assert!(
-                            tree.peek_with(&key, |key, val| assert_eq!(key, val))
-                                .is_some()
-                        );
+                    for k in (first + 1)..(first + range) {
+                        assert!(tree.peek_with(&k, |k, v| assert_eq!(k, v)).is_some());
                     }
                     {
                         let guard = Guard::new();
-                        let mut range_iter = tree.range(first_key.., &guard);
+                        let mut range_iter = tree.range(first.., &guard);
                         let mut entry = range_iter.next().unwrap();
-                        assert_eq!(entry, (&first_key, &first_key));
+                        assert_eq!(entry, (&first, &first));
                         entry = range_iter.next().unwrap();
-                        assert_eq!(entry, (&(first_key + 1), &(first_key + 1)));
+                        assert_eq!(entry, (&(first + 1), &(first + 1)));
                         entry = range_iter.next().unwrap();
-                        assert_eq!(entry, (&(first_key + 2), &(first_key + 2)));
+                        assert_eq!(entry, (&(first + 2), &(first + 2)));
                         entry = range_iter.next().unwrap();
-                        assert_eq!(entry, (&(first_key + 3), &(first_key + 3)));
+                        assert_eq!(entry, (&(first + 3), &(first + 3)));
                     }
 
-                    let key_at_halfway = first_key + range / 2;
-                    for key in (first_key + 1)..(first_key + range) {
+                    let key_at_halfway = first + range / 2;
+                    for key in (first + 1)..(first + range) {
                         if key == key_at_halfway {
                             let guard = Guard::new();
-                            let mut range_iter = tree.range((first_key + 1).., &guard);
+                            let mut range_iter = tree.range((first + 1).., &guard);
                             let entry = range_iter.next().unwrap();
                             assert_eq!(entry, (&key_at_halfway, &key_at_halfway));
                             let entry = range_iter.next().unwrap();
@@ -3038,41 +3052,55 @@ mod treeindex {
                         }
                         assert!(tree.remove_sync(&key));
                         assert!(!tree.remove_sync(&key));
-                        assert!(tree.peek_with(&(first_key + 1), |_, _| ()).is_none());
+                        assert!(tree.peek_with(&(first + 1), |_, _| ()).is_none());
                         assert!(tree.peek_with(&key, |_, _| ()).is_none());
                     }
-                    for key in (first_key + 1)..(first_key + range) {
-                        assert!(
-                            tree.peek_with(&key, |key, val| assert_eq!(key, val))
-                                .is_none()
-                        );
+                    for k in (first + 1)..(first + range) {
+                        assert!(tree.peek_with(&k, |k, v| assert_eq!(k, v)).is_none());
                     }
                 }
             }));
         }
         barrier.wait();
 
-        let iteration = if cfg!(miri) { 16 } else { 512 };
-        for _ in 0..iteration {
-            let mut found_0 = false;
-            let mut found_markers = 0;
-            let mut prev_marker = 0;
-            let mut prev = 0;
+        let repeat = if cfg!(miri) { 16 } else { 512 };
+        for _ in 0..repeat {
+            let (mut found_0, mut found_markers) = (false, 0);
+            let (mut prev_marker, mut prev_marker_rev) = (0, 0);
+            let (mut prev, mut prev_rev) = (0, usize::MAX);
             let guard = Guard::new();
-            for iter in tree.iter(&guard) {
-                let current = *iter.0;
-                if current % range == 0 {
+            let (mut iter, mut iter_ended, mut iter_rev_ended, mut rev) =
+                (tree.iter(&guard), false, false, false);
+            while !iter_ended || !iter_rev_ended {
+                rev = iter_ended || (!iter_rev_ended && rev);
+                let current = if rev { iter.next_back() } else { iter.next() };
+                let Some((key, _)) = current else {
+                    if rev {
+                        iter_rev_ended = true;
+                    } else {
+                        iter_ended = true;
+                    }
+                    continue;
+                };
+                if key % range == 0 {
                     found_markers += 1;
-                    if current == 0 {
+                    if *key == 0 {
                         found_0 = true;
+                    } else if rev {
+                        assert!(prev_marker_rev == 0 || prev_marker_rev - range == *key);
+                        prev_marker_rev = *key;
+                    } else {
+                        assert_eq!(prev_marker + range, *key);
+                        prev_marker = *key;
                     }
-                    if current > 0 {
-                        assert_eq!(prev_marker + range, current);
-                    }
-                    prev_marker = current;
                 }
-                assert!(prev == 0 || prev < current);
-                prev = current;
+                assert!((rev && prev_rev > *key) || (!rev && (prev == 0 || prev < *key)));
+                if rev {
+                    prev_rev = *key;
+                } else {
+                    prev = *key;
+                }
+                rev = !rev;
             }
             assert!(found_0);
             assert_eq!(found_markers, num_threads);

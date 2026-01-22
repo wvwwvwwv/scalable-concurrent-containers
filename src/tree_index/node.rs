@@ -91,7 +91,7 @@ where
         }
     }
 
-    /// Returns the minimum key-value pair.
+    /// Returns the minimum key entry in the entire tree.
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
         match &self {
@@ -100,7 +100,7 @@ where
         }
     }
 
-    /// Returns the maximum key-value pair.
+    /// Returns the maximum key entry in the entire tree.
     #[inline]
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
         match &self {

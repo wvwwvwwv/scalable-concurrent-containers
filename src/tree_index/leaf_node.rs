@@ -63,6 +63,11 @@ impl<K, V> LeafNode<K, V> {
     /// Clears the leaf node by unlinking all the leaves.
     #[inline]
     pub(super) fn clear(&self, guard: &Guard) {
+        // Mark the unbounded to prevent any on-going split operation to cleanup itself.
+        self.unbounded_child
+            .update_tag_if(Tag::First, |_| true, Release, Relaxed);
+
+        // Unlink all the children
         let iter = Iter::new(&self.children);
         for (_, child) in iter {
             let child_ptr = child.load(Acquire, guard);
@@ -160,27 +165,30 @@ where
         }
     }
 
-    /// Returns the minimum key entry.
+    /// Returns the minimum key entry in the entire tree.
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
-        let leaf = loop {
-            let mut iter = Iter::new(&self.children);
-            if let Some((_, child)) = iter.next() {
-                let child_ptr = child.load(Acquire, guard);
-                if let Some(child) = child_ptr.as_ref() {
-                    break child;
-                }
-                // It is not a hot loop - see `LeafNode::search_entry`.
-                continue;
+        let mut min_leaf = None;
+        for (_, child) in Iter::new(&self.children) {
+            let child_ptr = child.load(Acquire, guard);
+            if let Some(child) = child_ptr.as_ref() {
+                min_leaf.replace(child);
+                break;
             }
+        }
+        if min_leaf.is_none() {
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = unbounded_ptr.as_ref() {
-                break unbounded;
+                min_leaf.replace(unbounded);
             }
-            // Retired or empty.
+        }
+
+        let Some(min_leaf) = min_leaf else {
+            // `unbounded_child` being null means that the leaf was retired of empty.
             return None;
         };
-        let mut rev_iter = RevIter::new(leaf);
+
+        let mut rev_iter = RevIter::new(min_leaf);
         while let Some(next_rev_iter) = rev_iter.jump(guard) {
             rev_iter = next_rev_iter;
         }
@@ -188,7 +196,7 @@ where
         Some(rev_iter.rev())
     }
 
-    /// Returns the maximum key entry.
+    /// Returns the maximum key entry in the entire tree.
     #[inline]
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
         let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
@@ -196,10 +204,11 @@ where
             let mut iter = Iter::new(unbounded);
             while let Some(next_iter) = iter.jump(guard) {
                 iter = next_iter;
+                iter.rewind();
             }
             return Some(iter.rev());
         }
-        // Retired or empty.
+        // `unbounded_child` being null means that the leaf was retired of empty.
         None
     }
 
@@ -225,7 +234,7 @@ where
             if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
                 break unbounded;
             }
-            // Retired or empty.
+            // `unbounded_child` being null means that the leaf was retired of empty.
             return None;
         };
 
@@ -250,6 +259,7 @@ where
                 }
                 // Go to the prev leaf node that shall contain smaller keys.
                 iter = iter.rev().jump(guard)?.rev();
+                // Rewind the iterator to point to the smallest key in the leaf.
                 iter.rewind();
             }
         } else {
@@ -258,12 +268,14 @@ where
                 if let Less | Equal = key.compare(k) {
                     return Some(rev_iter.rev());
                 }
-                // Go to the next leaf node that shall contain smaller keys.
+                // Go to the next leaf node that shall contain larger keys.
                 rev_iter = rev_iter.rev().jump(guard)?.rev();
+                // Rewind the iterator to point to the largest key in the leaf.
                 rev_iter.rewind();
             }
         }
 
+        // Reached the end of the linked list.
         None
     }
 
@@ -333,7 +345,6 @@ where
                 }
             }
             if let Some(unbounded) = unbounded_ptr.as_ref() {
-                debug_assert!(unbounded_ptr.tag() == Tag::None);
                 if !self.children.validate(metadata) {
                     continue;
                 }
@@ -407,7 +418,6 @@ where
             }
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = unbounded_ptr.as_ref() {
-                debug_assert!(unbounded_ptr.tag() == Tag::None);
                 if !self.children.validate(metadata) {
                     // Data race resolution - see `LeafNode::search_entry`.
                     continue;
@@ -545,7 +555,10 @@ where
             return Err(());
         };
 
-        if full_leaf_ptr != full_leaf.load(Relaxed, guard) {
+        if self.unbounded_child.tag(Relaxed) != Tag::None
+            || full_leaf_ptr != full_leaf.load(Relaxed, guard)
+        {
+            // The leaf node is being cleared, or the leaf node was already split.
             return Err(());
         }
 
@@ -587,7 +600,7 @@ where
         }
 
         if is_high_key_leaf_empty {
-            target.update_link(
+            target.replace_link(
                 |prev, next, _| {
                     low_key_leaf.prev.store(target.prev.load(Acquire), Relaxed);
                     low_key_leaf.next.store(target.next.load(Acquire), Relaxed);
@@ -616,7 +629,7 @@ where
                 .prev
                 .store(low_key_leaf.as_ptr().cast_mut(), Relaxed);
 
-            target.update_link(
+            target.replace_link(
                 |prev, next, _| {
                     low_key_leaf.prev.store(target.prev.load(Acquire), Relaxed);
                     high_key_leaf.next.store(target.next.load(Acquire), Relaxed);
@@ -646,6 +659,11 @@ where
 
         // The removed leaf stays frozen: ownership of the copied values is transferred.
         exit_guard.forget();
+
+        // If there was a clear operation in the meantime, new leaves will need to be cleaned up.
+        if self.unbounded_child.tag(Acquire) != Tag::None {
+            self.clear(guard);
+        }
 
         Ok(true)
     }
@@ -699,7 +717,6 @@ where
                     false
                 }
             } else {
-                debug_assert!(unbounded_ptr.tag() != Tag::None);
                 true
             }
         };

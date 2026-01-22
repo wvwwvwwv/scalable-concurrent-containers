@@ -140,49 +140,46 @@ where
         }
     }
 
-    /// Returns the minimum key entry.
+    /// Returns the minimum key entry in the entire tree.
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
-        'outer: loop {
-            let iter = Iter::new(&self.children);
-            let metadata = iter.metadata();
-            for (_, child) in iter {
+        let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
+        while let Some(unbounded) = unbounded_ptr.as_ref() {
+            let mut iter = Iter::new(&self.children);
+            for (_, child) in iter.by_ref() {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if let Some(iter) = child.min(guard) {
                         return Some(iter);
                     }
-                    // The child is empty or retired.
-                } else {
-                    // It is not a hot loop - see `LeafNode::search_entry`.
-                    continue 'outer;
                 }
             }
-
-            let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = unbounded_ptr.as_ref() {
-                if let Some(iter) = unbounded.min(guard) {
-                    return Some(iter);
-                }
-                // The unbounded child is empty or retired.
+            if let Some(iter) = unbounded.min(guard) {
+                return Some(iter);
             }
-
-            if self.children.validate(metadata) {
-                // Retired or empty.
-                return None;
+            // `post_remove` may be replacing the retired unbounded child with an existing child.
+            let new_ptr = self.unbounded_child.load(Acquire, guard);
+            if unbounded_ptr == new_ptr && self.children.validate(iter.metadata()) {
+                // All the children are empty or retired.
+                break;
             }
+            unbounded_ptr = new_ptr;
         }
+
+        None
     }
 
-    /// Returns the maximum key entry.
+    /// Returns the maximum key entry in the entire tree.
     #[inline]
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
-        while let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
+        let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
+        while let Some(unbounded) = unbounded_ptr.as_ref() {
+            let mut rev_iter = RevIter::new(&self.children);
             if let Some(iter) = unbounded.max(guard) {
                 return Some(iter);
             }
-            let rev_iter = RevIter::new(&self.children);
-            for (_, child) in rev_iter {
+            // `post_remove` may be replacing the retired unbounded child with an existing child.
+            for (_, child) in rev_iter.by_ref() {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if let Some(iter) = child.max(guard) {
@@ -190,9 +187,14 @@ where
                     }
                 }
             }
+            let new_ptr = self.unbounded_child.load(Acquire, guard);
+            if unbounded_ptr == new_ptr && self.children.validate(rev_iter.metadata()) {
+                // All the children are empty or retired.
+                break;
+            }
+            unbounded_ptr = new_ptr;
         }
 
-        // Retired.
         None
     }
 
@@ -207,55 +209,60 @@ where
         K: 'g,
         Q: Comparable<K> + ?Sized,
     {
-        loop {
-            let metadata = if let Some((child, metadata)) = self.children.max_less(key) {
+        let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
+        while let Some(unbounded) = unbounded_ptr.as_ref() {
+            let mut iter = Iter::new(&self.children);
+
+            // Firstly, try to find a key in the `max-LE` child.
+            if let Some((child, _)) = self.children.max_less(key) {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if let Some(iter) = child.approximate::<_, LE>(key, guard) {
                         return Some(iter);
                     }
-                    // The child is empty or retired.
-                    if !self.children.validate(metadata) {
-                        continue;
-                    }
-                    metadata
                 } else {
                     // It is not a hot loop - see `LeafNode::search_entry`.
                     continue;
                 }
-            } else {
-                let (child, metadata) = self.children.min_greater_equal(key);
-                if let Some((_, child)) = child {
-                    let child_ptr = child.load(Acquire, guard);
-                    if let Some(child) = child_ptr.as_ref() {
-                        if let Some(iter) = child.approximate::<_, LE>(key, guard) {
-                            return Some(iter);
-                        }
-                        // The child is empty or retired.
-                        if !self.children.validate(metadata) {
-                            continue;
-                        }
-                    } else {
-                        // It is not a hot loop - see `LeafNode::search_entry`.
-                        continue;
+            }
+
+            // Secondly, try to find a key in the `min-GE` child.
+            if let Some((_, child)) = self.children.min_greater_equal(key).0 {
+                let child_ptr = child.load(Acquire, guard);
+                if let Some(child) = child_ptr.as_ref() {
+                    if let Some(iter) = child.approximate::<_, LE>(key, guard) {
+                        return Some(iter);
+                    }
+                } else {
+                    // It is not a hot loop - see `LeafNode::search_entry`.
+                    continue;
+                }
+            }
+
+            // Thirdly, try to find a key in any child.
+            for (_, child) in iter.by_ref() {
+                let child_ptr = child.load(Acquire, guard);
+                if let Some(child) = child_ptr.as_ref() {
+                    if let Some(iter) = child.approximate::<_, LE>(key, guard) {
+                        return Some(iter);
                     }
                 }
-                metadata
-            };
-
-            let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = unbounded_ptr.as_ref() {
-                if let Some(iter) = unbounded.approximate::<_, LE>(key, guard) {
-                    return Some(iter);
-                }
-                // The unbounded child is empty or retired.
             }
 
-            if self.children.validate(metadata) {
-                // Retired or empty.
-                return None;
+            // Lastly, try to find a key in the unbounded child.
+            if let Some(iter) = unbounded.approximate::<_, LE>(key, guard) {
+                return Some(iter);
             }
+
+            let new_ptr = self.unbounded_child.load(Acquire, guard);
+            if unbounded_ptr == new_ptr && self.children.validate(iter.metadata()) {
+                // All the children are empty or retired.
+                break;
+            }
+            unbounded_ptr = new_ptr;
         }
+
+        None
     }
 
     /// Inserts a key-value pair.

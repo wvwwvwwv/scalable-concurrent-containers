@@ -709,10 +709,10 @@ where
 
     /// Returns an [`Iter`].
     ///
-    /// The returned [`Iter`] starts scanning from the minimum key-value pair. Key-value pairs
-    /// are scanned in ascending order, and key-value pairs that have existed since the invocation
-    /// of the method are guaranteed to be visited if they are not removed. However, it is possible
-    /// to visit removed key-value pairs momentarily.
+    /// The returned [`Iter`] is a [`DoubleEndedIterator`] that allows scanning in both ascending
+    /// and descending order. [`Iter`] may miss newly inserted key-value pairs after the invocation
+    /// of this method, because [`Self::iter`] is the linearization point whereas [`Iter::next`] and
+    /// [`Iter::next_back`] are not.
     ///
     /// # Examples
     ///
@@ -723,9 +723,15 @@ where
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///
+    /// assert!(treeindex.insert_sync(1, 2).is_ok());
+    /// assert!(treeindex.insert_sync(3, 4).is_ok());
+    ///
     /// let guard = Guard::new();
     /// let mut iter = treeindex.iter(&guard);
-    /// assert!(iter.next().is_none());
+    /// assert_eq!(iter.next(), Some((&1, &2)));
+    /// assert_eq!(iter.next_back(), Some((&3, &4)));
+    /// assert_eq!(iter.next(), None);
+    /// assert_eq!(iter.next_back(), None);
     /// ```
     #[inline]
     pub const fn iter<'t, 'g>(&'t self, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
@@ -854,7 +860,8 @@ where
             self.forward.as_ref().and_then(LeafIter::get)
         };
         let Some(other_entry) = other_entry else {
-            return Some(entry);
+            // The other iterator was exhausted.
+            return None;
         };
         if (FORWARD && other_entry.0 > entry.0) || (!FORWARD && other_entry.0 < entry.0) {
             return Some(entry);
