@@ -3,7 +3,7 @@
 
 ## Version 3
 
-3.4.14
+3.4.15
 
 * Implement `DoubleEndedIterator` for `tree_index::Range`: [#217](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/217).
  
