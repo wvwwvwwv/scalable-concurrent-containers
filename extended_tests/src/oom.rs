@@ -37,7 +37,7 @@ fn panic_if<F: FnOnce() -> bool>(f: F) {
         if f() {
             IN_PANIC.store(true, Relaxed);
             PANIC_COUNT.fetch_add(1, Relaxed);
-            panic!("Emulate failure");
+            panic!("Emulation failure");
         } else {
             IN_PANIC.store(false, Relaxed);
         }
@@ -225,8 +225,7 @@ fn treeindex_panic_oom_2(repeat: usize) {
 #[test]
 fn oom_panic_safety() {
     let _guard = SERIALIZER.lock().unwrap();
-
-    let repeat = (rand::random::<u32>() % 64 + 256) as usize;
+    let repeat = 512;
 
     // EBR.
     run_test(ebr_panic_oom, repeat);
