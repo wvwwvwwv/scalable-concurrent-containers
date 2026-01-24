@@ -82,9 +82,11 @@ pub struct Iter<'t, 'g, K, V> {
 /// An iterator over a sub-range of entries in a [`TreeIndex`].
 pub struct Range<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> {
     root: &'t AtomicShared<Node<K, V>>,
-    leaf_iter: Option<LeafIter<'g, K, V>>,
+    forward: Option<LeafIter<'g, K, V>>,
+    backward: Option<LeafRevIter<'g, K, V>>,
     bounds: R,
     check_upper_bound: bool,
+    check_lower_bound: bool,
     guard: &'g Guard,
     query: PhantomData<fn() -> Q>,
 }
@@ -849,8 +851,9 @@ impl<'g, K, V> Iter<'_, 'g, K, V>
 where
     K: Ord,
 {
+    /// Checks if the both ends of the iterators collide.
     fn check_collision<const FORWARD: bool>(
-        &mut self,
+        &self,
         entry: (&'g K, &'g V),
     ) -> Option<(&'g K, &'g V)> {
         let other_entry = if FORWARD {
@@ -873,7 +876,8 @@ impl<K, V> Debug for Iter<'_, '_, K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Iter")
             .field("root", &self.root)
-            .field("leaf_iter", &self.forward)
+            .field("forward_iter", &self.forward)
+            .field("backward_iter", &self.backward)
             .finish()
     }
 }
@@ -900,19 +904,19 @@ where
         // Go to the prev entry.
         if let Some(rev_iter) = self.backward.as_mut() {
             if let Some(entry) = rev_iter.next() {
-                if self.forward.is_some() {
-                    return self.check_collision::<false>(entry);
+                if self.forward.is_none() {
+                    return Some(entry);
                 }
-                return Some(entry);
+                return self.check_collision::<false>(entry);
             }
             // Go to the prev leaf node.
             if let Some(new_rev_iter) = rev_iter.jump(self.guard) {
                 if let Some(entry) = new_rev_iter.get() {
                     self.backward.replace(new_rev_iter);
-                    if self.forward.is_some() {
-                        return self.check_collision::<false>(entry);
+                    if self.forward.is_none() {
+                        return Some(entry);
                     }
-                    return Some(entry);
+                    return self.check_collision::<false>(entry);
                 }
             }
         }
@@ -945,19 +949,19 @@ where
         // Go to the next entry.
         if let Some(iter) = self.forward.as_mut() {
             if let Some(entry) = iter.next() {
-                if self.backward.is_some() {
-                    return self.check_collision::<true>(entry);
+                if self.backward.is_none() {
+                    return Some(entry);
                 }
-                return Some(entry);
+                return self.check_collision::<true>(entry);
             }
             // Go to the next leaf node.
             if let Some(new_iter) = iter.jump(self.guard) {
                 if let Some(entry) = new_iter.get() {
                     self.forward.replace(new_iter);
-                    if self.backward.is_some() {
-                        return self.check_collision::<true>(entry);
+                    if self.backward.is_none() {
+                        return Some(entry);
                     }
-                    return Some(entry);
+                    return self.check_collision::<true>(entry);
                 }
             }
         }
@@ -984,9 +988,11 @@ impl<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, 'g, K, V, Q, R> {
     ) -> Range<'t, 'g, K, V, Q, R> {
         Range::<'t, 'g, K, V, Q, R> {
             root,
-            leaf_iter: None,
+            forward: None,
+            backward: None,
             bounds: range,
             check_upper_bound: false,
+            check_lower_bound: false,
             guard,
             query: PhantomData,
         }
@@ -1000,7 +1006,7 @@ where
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
-    fn start(&mut self) -> Option<(&'g K, &'g V)> {
+    fn start_forward(&mut self) -> Option<(&'g K, &'g V)> {
         // Start iteration.
         let root_ptr = self.root.load(Acquire, self.guard);
         if let Some(root) = root_ptr.as_ref() {
@@ -1029,7 +1035,46 @@ where
                     }
 
                     self.set_check_upper_bound(&leaf_iter);
-                    self.leaf_iter.replace(leaf_iter);
+                    self.forward.replace(leaf_iter);
+                    return Some((k, v));
+                }
+            }
+        }
+        None
+    }
+
+    fn start_backward(&mut self) -> Option<(&'g K, &'g V)> {
+        // Start iteration.
+        let root_ptr = self.root.load(Acquire, self.guard);
+        if let Some(root) = root_ptr.as_ref() {
+            let mut leaf_iter = match self.bounds.end_bound() {
+                Excluded(k) | Included(k) => root
+                    .approximate::<_, false>(k, self.guard)
+                    .map(LeafIter::rev),
+                Unbounded => None,
+            };
+            if leaf_iter.is_none() {
+                if let Some(mut iter) = root.max(self.guard) {
+                    iter.next();
+                    leaf_iter.replace(iter);
+                }
+            }
+            if let Some(mut leaf_iter) = leaf_iter {
+                while let Some((k, v)) = leaf_iter.get() {
+                    let check_failed = match self.bounds.end_bound() {
+                        Excluded(key) => key.compare(k).is_le(),
+                        Included(key) => key.compare(k).is_lt(),
+                        Unbounded => false,
+                    };
+                    if check_failed {
+                        if leaf_iter.next().is_none() {
+                            leaf_iter = leaf_iter.jump(self.guard)?;
+                        }
+                        continue;
+                    }
+
+                    self.set_check_lower_bound(&leaf_iter);
+                    self.backward.replace(leaf_iter);
                     return Some((k, v));
                 }
             }
@@ -1038,13 +1083,13 @@ where
     }
 
     #[inline]
-    fn next_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
-        if self.leaf_iter.is_none() {
-            return self.start();
+    fn forward_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
+        if self.forward.is_none() {
+            return self.start_forward();
         }
 
         // Go to the next entry.
-        if let Some(leaf_iter) = self.leaf_iter.as_mut() {
+        if let Some(leaf_iter) = self.forward.as_mut() {
             if let Some(result) = leaf_iter.next() {
                 return Some(result);
             }
@@ -1052,7 +1097,7 @@ where
             if let Some(new_iter) = leaf_iter.jump(self.guard) {
                 if let Some(entry) = new_iter.get() {
                     self.set_check_upper_bound(&new_iter);
-                    self.leaf_iter.replace(new_iter);
+                    self.forward.replace(new_iter);
                     return Some(entry);
                 }
             }
@@ -1062,12 +1107,67 @@ where
     }
 
     #[inline]
+    fn backward_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
+        if self.backward.is_none() {
+            return self.start_backward();
+        }
+
+        // Go to the next entry.
+        if let Some(leaf_iter) = self.backward.as_mut() {
+            if let Some(result) = leaf_iter.next() {
+                return Some(result);
+            }
+            // Go to the next leaf node.
+            if let Some(new_iter) = leaf_iter.jump(self.guard) {
+                if let Some(entry) = new_iter.get() {
+                    self.set_check_lower_bound(&new_iter);
+                    self.backward.replace(new_iter);
+                    return Some(entry);
+                }
+            }
+        }
+
+        None
+    }
+
+    /// Sets whether to check the upper bound.
+    #[inline]
     fn set_check_upper_bound(&mut self, leaf_iter: &LeafIter<K, V>) {
         self.check_upper_bound = match self.bounds.end_bound() {
             Excluded(key) => leaf_iter.max_key().is_some_and(|k| key.compare(k).is_le()),
             Included(key) => leaf_iter.max_key().is_some_and(|k| key.compare(k).is_lt()),
             Unbounded => false,
         };
+    }
+
+    /// Sets whether to check the upper bound.
+    #[inline]
+    fn set_check_lower_bound(&mut self, leaf_iter: &LeafRevIter<K, V>) {
+        self.check_lower_bound = match self.bounds.start_bound() {
+            Excluded(key) => leaf_iter.min_key().is_some_and(|k| key.compare(k).is_ge()),
+            Included(key) => leaf_iter.min_key().is_some_and(|k| key.compare(k).is_gt()),
+            Unbounded => false,
+        };
+    }
+
+    /// Checks if the both ends of the iterators collide.
+    fn check_collision<const FORWARD: bool>(
+        &self,
+        entry: (&'g K, &'g V),
+    ) -> Option<(&'g K, &'g V)> {
+        let other_entry = if FORWARD {
+            self.backward.as_ref().and_then(LeafRevIter::get)
+        } else {
+            self.forward.as_ref().and_then(LeafIter::get)
+        };
+        let Some(other_entry) = other_entry else {
+            // The other iterator was exhausted.
+            return None;
+        };
+        if (FORWARD && other_entry.0 > entry.0) || (!FORWARD && other_entry.0 < entry.0) {
+            return Some(entry);
+        }
+        None
     }
 }
 
@@ -1076,12 +1176,42 @@ impl<K, V, Q: ?Sized, R: RangeBounds<Q>> Debug for Range<'_, '_, K, V, Q, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Range")
             .field("root", &self.root)
-            .field("leaf_iter", &self.leaf_iter)
+            .field("forward_iter", &self.forward)
+            .field("backward_iter", &self.backward)
             .field("check_upper_bound", &self.check_upper_bound)
+            .field("check_lower_bound", &self.check_upper_bound)
             .finish()
     }
 }
 
+impl<K, V, Q, R> DoubleEndedIterator for Range<'_, '_, K, V, Q, R>
+where
+    K: 'static + Clone + Ord,
+    V: 'static,
+    Q: Comparable<K> + ?Sized,
+    R: RangeBounds<Q>,
+{
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        if let Some(entry) = self.backward_unbounded() {
+            if self.check_lower_bound {
+                let result = match self.bounds.start_bound() {
+                    Excluded(key) => key.compare(entry.0).is_lt(),
+                    Included(key) => key.compare(entry.0).is_le(),
+                    Unbounded => true,
+                };
+                if !result {
+                    return None;
+                }
+            }
+            if self.forward.is_none() {
+                return Some(entry);
+            }
+            return self.check_collision::<false>(entry);
+        }
+        None
+    }
+}
 impl<'g, K, V, Q, R> Iterator for Range<'_, 'g, K, V, Q, R>
 where
     K: 'static + Clone + Ord,
@@ -1093,26 +1223,21 @@ where
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some((k, v)) = self.next_unbounded() {
+        if let Some(entry) = self.forward_unbounded() {
             if self.check_upper_bound {
-                match self.bounds.end_bound() {
-                    Excluded(key) => {
-                        if key.compare(k).is_gt() {
-                            return Some((k, v));
-                        }
-                    }
-                    Included(key) => {
-                        if key.compare(k).is_ge() {
-                            return Some((k, v));
-                        }
-                    }
-                    Unbounded => {
-                        return Some((k, v));
-                    }
+                let result = match self.bounds.end_bound() {
+                    Excluded(key) => key.compare(entry.0).is_gt(),
+                    Included(key) => key.compare(entry.0).is_ge(),
+                    Unbounded => true,
+                };
+                if !result {
+                    return None;
                 }
-            } else {
-                return Some((k, v));
             }
+            if self.backward.is_none() {
+                return Some(entry);
+            }
+            return self.check_collision::<true>(entry);
         }
         None
     }

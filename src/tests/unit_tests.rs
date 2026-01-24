@@ -2451,7 +2451,8 @@ mod treeindex {
         let guard = Guard::new();
         let mut range = tree.range("C".."Y", &guard);
         assert_eq!(range.next().unwrap().0.0, "C");
-        assert_eq!(range.next().unwrap().0.0, "X");
+        assert_eq!(range.next_back().unwrap().0.0, "X");
+        assert!(range.next_back().is_none());
         assert!(range.next().is_none());
 
         tree.remove_range_sync("C".."Y");
@@ -2723,7 +2724,7 @@ mod treeindex {
 
     #[test]
     fn double_ended_iter() {
-        let workload_size = 16384;
+        let workload_size = if cfg!(miri) { 1024 } else { 16384 };
         let tree: TreeIndex<usize, ()> = TreeIndex::default();
         for k in 0..workload_size {
             assert!(tree.insert_sync(k, ()).is_ok());
@@ -2771,6 +2772,60 @@ mod treeindex {
     }
 
     #[test]
+    fn double_ended_range_iter() {
+        let workload_size = if cfg!(miri) { 1024 } else { 16384 };
+        let tree: TreeIndex<usize, ()> = TreeIndex::default();
+        for k in 0..workload_size {
+            assert!(tree.insert_sync(k, ()).is_ok());
+        }
+
+        let guard = Guard::new();
+        let start = workload_size / 4;
+        let end = (workload_size / 4) * 3;
+        let mut de_range = tree.range(start..end, &guard);
+        for k in 0..workload_size / 8 {
+            assert_eq!(de_range.next_back(), Some((&(end - k - 1), &())));
+        }
+        for k in 0..workload_size / 8 {
+            assert_eq!(de_range.next(), Some((&(start + k), &())));
+        }
+        for k in 0..workload_size / 8 {
+            assert_eq!(
+                de_range.next_back(),
+                Some((&(end - k - 1 - workload_size / 8), &()))
+            );
+        }
+        for k in 0..workload_size / 8 {
+            assert_eq!(
+                de_range.next(),
+                Some((&(start + k + workload_size / 8), &()))
+            );
+        }
+        assert!(de_range.next().is_none());
+        assert!(de_range.next_back().is_none());
+
+        // Only one end of the iterator was exhausted.
+        for rev in [true, false] {
+            let mut de_range = tree.range(..usize::MAX, &guard);
+            if rev {
+                let mut prev = usize::MAX;
+                while let Some((key, ())) = de_range.next_back() {
+                    assert!(prev > *key);
+                    prev = *key;
+                }
+                assert!(de_range.next().is_none());
+            } else {
+                let mut prev = 0;
+                for (key, ()) in de_range.by_ref() {
+                    assert!(prev == 0 || prev < *key);
+                    prev = *key;
+                }
+                assert!(de_range.next_back().is_none());
+            }
+        }
+    }
+
+    #[test]
     fn range() {
         let tree: TreeIndex<String, usize> = TreeIndex::default();
         assert!(tree.insert_sync("Ape".to_owned(), 0).is_ok());
@@ -2785,6 +2840,7 @@ mod treeindex {
         );
         assert_eq!(
             tree.range("Apex".to_owned()..="Ball".to_owned(), &Guard::new())
+                .rev()
                 .count(),
             2
         );
@@ -2796,6 +2852,7 @@ mod treeindex {
         assert_eq!(tree.range(..="Z".to_owned(), &Guard::new()).count(), 4);
         assert_eq!(
             tree.range("Ape".to_owned()..="Z".to_owned(), &Guard::new())
+                .rev()
                 .count(),
             4
         );
@@ -2806,6 +2863,7 @@ mod treeindex {
         );
         assert_eq!(
             tree.range("Ace".to_owned()..="Z".to_owned(), &Guard::new())
+                .rev()
                 .count(),
             4
         );
@@ -2817,6 +2875,7 @@ mod treeindex {
         );
         assert_eq!(
             tree.range("Apex".to_owned().."Banana".to_owned(), &Guard::new())
+                .rev()
                 .count(),
             2
         );
@@ -2900,6 +2959,7 @@ mod treeindex {
                             if end_bound % 2 == 0 {
                                 let keys = tree
                                     .range(..end_bound, &Guard::new())
+                                    .rev()
                                     .map(|(k, v)| (*k, *v))
                                     .collect::<Vec<_>>();
                                 for (k, _) in keys {

@@ -8,7 +8,7 @@ use saa::Lock;
 use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
 
 use super::Leaf;
-use super::leaf::{InsertResult, Iter, RemoveResult, RevIter, range_contains};
+use super::leaf::{Array, ArrayIter, InsertResult, Iter, RemoveResult, RevIter, range_contains};
 use super::node::Node;
 use crate::Comparable;
 use crate::async_helper::TryWait;
@@ -18,13 +18,13 @@ use crate::exit_guard::ExitGuard;
 ///
 /// The layout of a leaf node: `|ptr(entry array)/max(child keys)|...|ptr(entry array)|`
 pub struct LeafNode<K, V> {
-    /// Children of the [`LeafNode`].
-    pub(super) children: Leaf<K, AtomicShared<Leaf<K, V>>>,
     /// A child [`Leaf`] that has no upper key bound.
     ///
     /// It stores the maximum key in the node, and key-value pairs are first pushed to this
     /// [`Leaf`] until it splits.
     pub(super) unbounded_child: AtomicShared<Leaf<K, V>>,
+    /// Children of the [`LeafNode`].
+    pub(super) children: Array<K, AtomicShared<Leaf<K, V>>>,
     /// [`Lock`] to protect the [`LeafNode`].
     pub(super) lock: Lock,
 }
@@ -54,8 +54,8 @@ impl<K, V> LeafNode<K, V> {
     #[inline]
     pub(super) fn new() -> LeafNode<K, V> {
         LeafNode {
-            children: Leaf::new(),
             unbounded_child: AtomicShared::null(),
+            children: Array::new(),
             lock: Lock::default(),
         }
     }
@@ -68,9 +68,9 @@ impl<K, V> LeafNode<K, V> {
             .update_tag_if(Tag::First, |_| true, Release, Relaxed);
 
         // Unlink all the children
-        let iter = Iter::new(&self.children);
-        for (_, child) in iter {
-            let child_ptr = child.load(Acquire, guard);
+        let iter = ArrayIter::new(&self.children);
+        for i in iter {
+            let child_ptr = self.children.val(i).load(Acquire, guard);
             if let Some(child) = child_ptr.as_ref() {
                 child.unlink(guard);
             }
@@ -102,7 +102,7 @@ where
     {
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
-            if let Some((_, child)) = child {
+            if let Some(child) = child {
                 if let Some(child) = child.load(Acquire, guard).as_ref() {
                     if self.children.validate(metadata) {
                         // Data race with split.
@@ -144,11 +144,11 @@ where
     {
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
-            if let Some((_, child)) = child {
+            if let Some(child) = child {
                 if let Some(child) = child.load(Acquire, guard).as_ref() {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
-                        return child.search_value(key);
+                        return child.search_val(key);
                     }
                 }
                 // Data race resolution - see `LeafNode::search_entry`.
@@ -156,7 +156,7 @@ where
                 let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
                 if let Some(unbounded) = unbounded_ptr.as_ref() {
                     if self.children.validate(metadata) {
-                        return unbounded.search_value(key);
+                        return unbounded.search_val(key);
                     }
                 } else {
                     return None;
@@ -169,8 +169,8 @@ where
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
         let mut min_leaf = None;
-        for (_, child) in Iter::new(&self.children) {
-            let child_ptr = child.load(Acquire, guard);
+        for i in ArrayIter::new(&self.children) {
+            let child_ptr = self.children.val(i).load(Acquire, guard);
             if let Some(child) = child_ptr.as_ref() {
                 min_leaf.replace(child);
                 break;
@@ -224,7 +224,7 @@ where
         Q: Comparable<K> + ?Sized,
     {
         let leaf = loop {
-            if let (Some((_, child)), _) = self.children.min_greater_equal(key) {
+            if let (Some(child), _) = self.children.min_greater_equal(key) {
                 if let Some(child) = child.load(Acquire, guard).as_ref() {
                     break child;
                 }
@@ -294,7 +294,7 @@ where
     ) -> Result<InsertResult<K, V>, (K, V)> {
         loop {
             let (child, metadata) = self.children.min_greater_equal(&key);
-            if let Some((_, child)) = child {
+            if let Some(child) = child {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child_ref) = child_ptr.as_ref() {
                     if self.children.validate(metadata) {
@@ -397,7 +397,7 @@ where
     {
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
-            if let Some((_, child)) = child {
+            if let Some(child) = child {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if self.children.validate(metadata) {
@@ -463,34 +463,34 @@ where
         let mut num_leaves = 1;
         let mut first_valid_leaf = None;
 
-        let mut iter = Iter::new(&self.children);
-        while let Some((key, leaf)) = iter.next() {
-            current_state = current_state.next(key, range, start_unbounded);
+        for i in ArrayIter::new(&self.children) {
+            current_state = current_state.next(self.children.key(i), range, start_unbounded);
+            let child = self.children.val(i);
             match current_state {
                 RemoveRangeState::Below | RemoveRangeState::MaybeBelow => {
-                    if let Some(leaf) = leaf.load(Acquire, guard).as_ref() {
+                    if let Some(leaf) = child.load(Acquire, guard).as_ref() {
                         leaf.remove_range(range);
                     }
                     num_leaves += 1;
                     if first_valid_leaf.is_none() {
-                        first_valid_leaf.replace(leaf);
+                        first_valid_leaf.replace(child);
                     }
                 }
                 RemoveRangeState::FullyContained => {
-                    if let Some(leaf) = leaf.swap((None, Tag::None), AcqRel).0 {
+                    if let Some(leaf) = child.swap((None, Tag::None), AcqRel).0 {
                         leaf.unlink(guard);
                     }
                     // There can be another thread inserting keys into the leaf, and this may render
                     // those operations completely ineffective.
-                    iter.remove_unchecked();
+                    self.children.remove_unchecked(self.children.metadata(), i);
                 }
                 RemoveRangeState::MaybeAbove => {
-                    if let Some(leaf) = leaf.load(Acquire, guard).as_ref() {
+                    if let Some(leaf) = child.load(Acquire, guard).as_ref() {
                         leaf.remove_range(range);
                     }
                     num_leaves += 1;
                     if first_valid_leaf.is_none() {
-                        first_valid_leaf.replace(leaf);
+                        first_valid_leaf.replace(child);
                     }
                     break;
                 }
@@ -678,9 +678,9 @@ where
         };
 
         let mut prev_valid_leaf = None;
-        let mut iter = Iter::new(&self.children);
-        while let Some(entry) = iter.next() {
-            let leaf_ptr = entry.1.load(Acquire, guard);
+        for i in ArrayIter::new(&self.children) {
+            let child = self.children.val(i);
+            let leaf_ptr = child.load(Acquire, guard);
             let leaf = leaf_ptr.as_ref().unwrap();
             if leaf.is_retired() {
                 leaf.unlink(guard);
@@ -690,12 +690,12 @@ where
                 //
                 // Therefore, when unlinking a leaf, the current snapshot of metadata of neighboring
                 // leaves is stored inside the leaf which will be used by iterators.
-                let result = iter.remove_unchecked();
+                let result = self.children.remove_unchecked(self.children.metadata(), i);
                 debug_assert_ne!(result, RemoveResult::Fail);
 
                 // The pointer is set to null after the metadata of `self.children` is updated
                 // to enable readers to retry when they find it being null.
-                entry.1.swap((None, Tag::None), Release);
+                child.swap((None, Tag::None), Release);
             } else {
                 prev_valid_leaf.replace(leaf);
             }

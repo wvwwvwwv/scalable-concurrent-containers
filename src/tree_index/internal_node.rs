@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use saa::Lock;
 use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
 
-use super::leaf::{InsertResult, Iter, Leaf, RemoveResult, RevIter};
+use super::leaf::{
+    Array, ArrayIter, ArrayRevIter, InsertResult, Iter, Leaf, RemoveResult, RevIter,
+};
 use super::leaf_node::Locker as LeafNodeLocker;
 use super::leaf_node::{LeafNode, RemoveRangeState};
 use super::node::Node;
@@ -17,13 +19,13 @@ use crate::async_helper::TryWait;
 ///
 /// The layout of an internal node: `|ptr(children)/max(child keys)|...|ptr(children)|`.
 pub struct InternalNode<K, V> {
-    /// Children of the [`InternalNode`].
-    pub(super) children: Leaf<K, AtomicShared<Node<K, V>>>,
     /// A child [`Node`] that has no upper key bound.
     ///
     /// It stores the maximum key in the node, and key-value pairs are first pushed to this [`Node`]
     /// until it splits.
     pub(super) unbounded_child: AtomicShared<Node<K, V>>,
+    /// Children of the [`InternalNode`].
+    pub(super) children: Array<K, AtomicShared<Node<K, V>>>,
     /// [`Lock`] to protect the [`InternalNode`].
     pub(super) lock: Lock,
 }
@@ -38,8 +40,8 @@ impl<K, V> InternalNode<K, V> {
     #[inline]
     pub(super) fn new() -> InternalNode<K, V> {
         InternalNode {
-            children: Leaf::new(),
             unbounded_child: AtomicShared::null(),
+            children: Array::new(),
             lock: Lock::default(),
         }
     }
@@ -47,9 +49,8 @@ impl<K, V> InternalNode<K, V> {
     /// Clears the internal node.
     #[inline]
     pub(super) fn clear(&self, guard: &Guard) {
-        let iter = Iter::new(&self.children);
-        for (_, child) in iter {
-            let child_ptr = child.load(Acquire, guard);
+        for i in ArrayIter::new(&self.children) {
+            let child_ptr = self.children.val(i).load(Acquire, guard);
             if let Some(child) = child_ptr.as_ref() {
                 child.clear(guard);
             }
@@ -91,7 +92,7 @@ where
     {
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
-            if let Some((_, child)) = child {
+            if let Some(child) = child {
                 if let Some(child) = child.load(Acquire, guard).as_ref() {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
@@ -120,7 +121,7 @@ where
     {
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
-            if let Some((_, child)) = child {
+            if let Some(child) = child {
                 if let Some(child) = child.load(Acquire, guard).as_ref() {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
@@ -145,9 +146,9 @@ where
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
         let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
         while let Some(unbounded) = unbounded_ptr.as_ref() {
-            let mut iter = Iter::new(&self.children);
-            for (_, child) in iter.by_ref() {
-                let child_ptr = child.load(Acquire, guard);
+            let mut iter = ArrayIter::new(&self.children);
+            for i in iter.by_ref() {
+                let child_ptr = self.children.val(i).load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if let Some(iter) = child.min(guard) {
                         return Some(iter);
@@ -174,13 +175,13 @@ where
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
         let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
         while let Some(unbounded) = unbounded_ptr.as_ref() {
-            let mut rev_iter = RevIter::new(&self.children);
+            let mut rev_iter = ArrayRevIter::new(&self.children);
             if let Some(iter) = unbounded.max(guard) {
                 return Some(iter);
             }
             // `post_remove` may be replacing the retired unbounded child with an existing child.
-            for (_, child) in rev_iter.by_ref() {
-                let child_ptr = child.load(Acquire, guard);
+            for i in rev_iter.by_ref() {
+                let child_ptr = self.children.val(i).load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if let Some(iter) = child.max(guard) {
                         return Some(iter);
@@ -212,7 +213,7 @@ where
         let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
         while let Some(unbounded) = unbounded_ptr.as_ref() {
             // Firstly, try to find a key in the optimal child.
-            if let Some((_, child)) = self.children.min_greater_equal(key).0 {
+            if let Some(child) = self.children.min_greater_equal(key).0 {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if let Some(iter) = child.approximate::<_, LE>(key, guard) {
@@ -227,9 +228,9 @@ where
             }
 
             // Secondly, try to find a key in any child.
-            let mut iter = Iter::new(&self.children);
-            for (_, child) in iter.by_ref() {
-                let child_ptr = child.load(Acquire, guard);
+            let mut iter = ArrayIter::new(&self.children);
+            for i in iter.by_ref() {
+                let child_ptr = self.children.val(i).load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if let Some(iter) = child.approximate::<_, LE>(key, guard) {
                         return Some(iter);
@@ -259,7 +260,7 @@ where
     ) -> Result<InsertResult<K, V>, (K, V)> {
         loop {
             let (child, metadata) = self.children.min_greater_equal(&key);
-            if let Some((_, child)) = child {
+            if let Some(child) = child {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child_ref) = child_ptr.as_ref() {
                     if self.children.validate(metadata) {
@@ -339,7 +340,7 @@ where
     {
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
-            if let Some((_, child)) = child {
+            if let Some(child) = child {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if self.children.validate(metadata) {
@@ -402,7 +403,9 @@ where
         let mut lower_border = None;
         let mut upper_border = None;
 
-        for (key, node) in Iter::new(&self.children) {
+        for i in ArrayIter::new(&self.children) {
+            let key = self.children.key(i);
+            let node = self.children.val(i);
             current_state = current_state.next(key, range, start_unbounded);
             match current_state {
                 RemoveRangeState::Below => {
@@ -734,19 +737,19 @@ where
         };
 
         let mut max_key_entry = None;
-        let mut iter = Iter::new(&self.children);
-        while let Some((key, node)) = iter.next() {
+        for i in ArrayIter::new(&self.children) {
+            let node = self.children.val(i);
             let node_ptr = node.load(Acquire, guard);
             let node_ref = node_ptr.as_ref().unwrap();
             if node_ref.is_retired() {
-                let result = iter.remove_unchecked();
+                let result = self.children.remove_unchecked(self.children.metadata(), i);
                 debug_assert_ne!(result, RemoveResult::Fail);
 
                 // Once the key is removed, it is safe to deallocate the node as the validation
                 // loop ensures the absence of readers.
                 node.swap((None, Tag::None), Release);
             } else {
-                max_key_entry.replace((key, node));
+                max_key_entry.replace((self.children.key(i), node));
             }
         }
 
@@ -831,12 +834,12 @@ mod test {
 
     fn new_level_3_node() -> InternalNode<usize, usize> {
         InternalNode {
-            children: Leaf::new(),
             unbounded_child: AtomicShared::new(Node::Internal(InternalNode {
-                children: Leaf::new(),
                 unbounded_child: AtomicShared::new(Node::new_leaf_node()),
+                children: Array::new(),
                 lock: Lock::default(),
             })),
+            children: Array::new(),
             lock: Lock::default(),
         }
     }
