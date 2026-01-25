@@ -203,15 +203,21 @@ where
         Q: Comparable<K> + ?Sized,
     {
         let leaf = loop {
-            if let (Some(child), _) = self.children.min_greater_equal(key) {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
-                    break child;
+            let (child, metadata) = self.children.min_greater_equal(key);
+            if let Some(child) = child {
+                if self.children.validate(metadata) {
+                    if let Some(child) = child.load(Acquire, guard).as_ref() {
+                        break child;
+                    }
                 }
                 // It is not a hot loop - see `LeafNode::search_entry`.
                 continue;
             }
             if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
-                break unbounded;
+                if self.children.validate(metadata) {
+                    break unbounded;
+                }
+                continue;
             }
             // `unbounded_child` being null means that the leaf was retired of empty.
             return None;
@@ -575,14 +581,14 @@ where
 
         if is_high_key_leaf_empty {
             target.replace_link(
-                |prev, next, _| {
-                    low_key_leaf.prev.store(target.prev.load(Acquire), Relaxed);
-                    low_key_leaf.next.store(target.next.load(Acquire), Relaxed);
-                    if let Some(prev) = prev {
-                        prev.next.store(low_key_leaf.as_ptr().cast_mut(), Release);
+                |prev_next, next_prev, prev_ptr, next_ptr| {
+                    low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
+                    low_key_leaf.next.store(next_ptr.cast_mut(), Relaxed);
+                    if let Some(prev_next) = prev_next {
+                        prev_next.store(low_key_leaf.as_ptr().cast_mut(), Release);
                     }
-                    if let Some(next) = next {
-                        next.prev.store(low_key_leaf.as_ptr().cast_mut(), Release);
+                    if let Some(next_prev) = next_prev {
+                        next_prev.store(low_key_leaf.as_ptr().cast_mut(), Release);
                     }
                     // From here, `Iter` can reach the new leaf.
                 },
@@ -604,14 +610,14 @@ where
                 .store(low_key_leaf.as_ptr().cast_mut(), Relaxed);
 
             target.replace_link(
-                |prev, next, _| {
-                    low_key_leaf.prev.store(target.prev.load(Acquire), Relaxed);
-                    high_key_leaf.next.store(target.next.load(Acquire), Relaxed);
-                    if let Some(prev) = prev {
-                        prev.next.store(low_key_leaf.as_ptr().cast_mut(), Release);
+                |prev_next, next_prev, prev_ptr, next_ptr| {
+                    low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
+                    high_key_leaf.next.store(next_ptr.cast_mut(), Relaxed);
+                    if let Some(prev_next) = prev_next {
+                        prev_next.store(low_key_leaf.as_ptr().cast_mut(), Release);
                     }
-                    if let Some(next) = next {
-                        next.prev.store(high_key_leaf.as_ptr().cast_mut(), Release);
+                    if let Some(next_prev) = next_prev {
+                        next_prev.store(high_key_leaf.as_ptr().cast_mut(), Release);
                     }
                     // From here, `Iter` can reach the new leaf.
                 },
@@ -657,8 +663,8 @@ where
                 // As soon as the leaf is removed from the leaf node, the next leaf can store keys
                 // that are smaller than those that were previously stored in the removed leaf node.
                 //
-                // Therefore, when unlinking a leaf, the current snapshot of metadata of neighboring
-                // leaves is stored inside the leaf which will be used by iterators.
+                // Iterators cope with this by checking the prev/next pointers; right after
+                // `unlink`, the prev/next leaves will not point to this leaf anymore.
                 let result = self.children.remove_unchecked(self.children.metadata(), i);
                 debug_assert_ne!(result, RemoveResult::Fail);
 

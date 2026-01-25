@@ -195,26 +195,42 @@ where
         K: 'g,
         Q: Comparable<K> + ?Sized,
     {
-        let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-        while let Some(unbounded) = unbounded_ptr.as_ref() {
+        loop {
             // Firstly, try to find a key in the optimal child.
-            if let Some(child) = self.children.min_greater_equal(key).0 {
-                let child_ptr = child.load(Acquire, guard);
-                if let Some(child) = child_ptr.as_ref() {
-                    if let Some(iter) = child.approximate::<_, LE>(key, guard) {
-                        return Some(iter);
+            let (child, metadata) = self.children.min_greater_equal(key);
+            if let Some(child) = child {
+                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                    if self.children.validate(metadata) {
+                        if let Some(iter) = child.approximate::<_, LE>(key, guard) {
+                            return Some(iter);
+                        }
+                    } else {
+                        // It is not a hot loop - see `LeafNode::search_entry`.
+                        continue;
                     }
                 } else {
                     // It is not a hot loop - see `LeafNode::search_entry`.
                     continue;
                 }
-            } else if let Some(iter) = unbounded.approximate::<_, LE>(key, guard) {
-                return Some(iter);
             }
 
-            // Secondly, try to find a key in any child.
-            let mut iter = ArrayIter::new(&self.children);
-            for i in iter.by_ref() {
+            // Secondly, check the unbounded child.
+            let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
+            if let Some(unbounded) = unbounded_ptr.as_ref() {
+                if self.children.validate(metadata) {
+                    if let Some(iter) = unbounded.approximate::<_, LE>(key, guard) {
+                        return Some(iter);
+                    }
+                } else {
+                    continue;
+                }
+            } else {
+                // Retired.
+                return None;
+            }
+
+            // Lastly, try to find a key in any child.
+            for i in ArrayIter::new(&self.children) {
                 let child_ptr = self.children.val(i).load(Acquire, guard);
                 if let Some(child) = child_ptr.as_ref() {
                     if let Some(iter) = child.approximate::<_, LE>(key, guard) {
@@ -223,15 +239,13 @@ where
                 }
             }
 
-            let new_ptr = self.unbounded_child.load(Acquire, guard);
-            if unbounded_ptr == new_ptr && self.children.validate(iter.metadata()) {
+            if unbounded_ptr == self.unbounded_child.load(Acquire, guard)
+                && self.children.validate(metadata)
+            {
                 // All the children are empty or retired.
-                break;
+                return None;
             }
-            unbounded_ptr = new_ptr;
         }
-
-        None
     }
 
     /// Inserts a key-value pair.
@@ -737,17 +751,10 @@ where
         let fully_empty = if let Some(unbounded) = unbounded_ptr.as_ref() {
             if unbounded.is_retired() {
                 if let Some((key, max_key_child)) = max_key_entry {
-                    if let Some(obsolete_node) = self
-                        .unbounded_child
-                        .swap(
-                            (max_key_child.get_shared(Relaxed, guard), Tag::None),
-                            Release,
-                        )
-                        .0
-                    {
-                        debug_assert!(obsolete_node.is_retired());
-                        let _: bool = obsolete_node.release();
-                    }
+                    self.unbounded_child.swap(
+                        (max_key_child.get_shared(Relaxed, guard), Tag::None),
+                        Release,
+                    );
                     self.children.remove_if(key, &mut |_| true);
                     max_key_child.swap((None, Tag::None), Release);
                     false

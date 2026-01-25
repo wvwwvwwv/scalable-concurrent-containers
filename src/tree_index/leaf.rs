@@ -21,14 +21,14 @@ use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 /// A constructed key-value pair entry is never dropped until the entire [`Leaf`] instance is
 /// dropped.
 pub struct Leaf<K, V> {
-    /// [`Array`] containing the key-value pairs.
-    array: Array<K, V>,
-    /// Lock to protect the linked list.
-    lock: Lock,
     /// Pointer to the previous [`Leaf`].
     pub(super) prev: AtomicPtr<Leaf<K, V>>,
     /// Pointer to the next [`Leaf`].
     pub(super) next: AtomicPtr<Leaf<K, V>>,
+    /// [`Array`] containing the key-value pairs.
+    array: Array<K, V>,
+    /// Lock to protect the linked list.
+    lock: Lock,
 }
 
 pub struct Array<K, V> {
@@ -149,10 +149,10 @@ impl<K, V> Leaf<K, V> {
     #[cfg(not(feature = "loom"))]
     pub(super) const fn new() -> Leaf<K, V> {
         Leaf {
-            array: Array::new(),
-            lock: Lock::new(),
             prev: AtomicPtr::new(ptr::null_mut()),
             next: AtomicPtr::new(ptr::null_mut()),
+            array: Array::new(),
+            lock: Lock::new(),
         }
     }
 
@@ -161,48 +161,62 @@ impl<K, V> Leaf<K, V> {
     #[cfg(feature = "loom")]
     pub(super) fn new() -> Leaf<K, V> {
         Leaf {
-            array: Array::new(),
-            lock: Lock::new(),
             prev: AtomicPtr::new(ptr::null_mut()),
             next: AtomicPtr::new(ptr::null_mut()),
+            array: Array::new(),
+            lock: Lock::new(),
         }
     }
 
     /// Replaces itself in the linked list with others as defined in the specified closure.
     #[inline]
-    pub(super) fn replace_link<F: FnOnce(Option<&Self>, Option<&Self>, &Guard)>(
+    pub(super) fn replace_link<
+        F: FnOnce(
+            Option<&AtomicPtr<Self>>,
+            Option<&AtomicPtr<Self>>,
+            *const Leaf<K, V>,
+            *const Leaf<K, V>,
+        ),
+    >(
         &self,
         f: F,
-        guard: &Guard,
+        _guard: &Guard,
     ) {
-        let mut prev = self.prev.load(Acquire);
+        let mut prev_ptr = self.prev.load(Acquire);
         loop {
-            if let Some(prev_link) = unsafe { prev.as_ref() } {
-                prev_link.lock.lock_sync();
+            if let Some(prev) = unsafe { prev_ptr.as_ref() } {
+                prev.lock.lock_sync();
             }
             self.lock.lock_sync();
             let prev_check = self.prev.load(Acquire);
-            if prev_check == prev {
+            if prev_check == prev_ptr {
                 break;
             }
-            if let Some(prev_link) = unsafe { prev.as_ref() } {
-                prev_link.lock.release_lock();
+            if let Some(prev) = unsafe { prev_ptr.as_ref() } {
+                prev.lock.release_lock();
             }
             self.lock.release_lock();
-            prev = prev_check;
+            prev_ptr = prev_check;
         }
-        let prev = unsafe { prev.as_ref() };
-        let next = unsafe { self.next.load(Acquire).as_ref() };
+        let prev = unsafe { prev_ptr.as_ref() };
+        let next_ptr = self.next.load(Acquire);
+        let next = unsafe { next_ptr.as_ref() };
         if let Some(next_link) = next {
             next_link.lock.lock_sync();
         }
 
         // Check consistency before modifying the linked list, because this leaf may have been
-        // deleted by `clear` operations and `prev` and `next` may have connected to other leaves.
+        // deleted by `remove_range` operations and `prev` and `next` may have connected to other
+        // leaves.
         if prev.is_none_or(|p| ptr::eq(p.next.load(Relaxed), self))
             && next.is_none_or(|n| ptr::eq(n.prev.load(Relaxed), self))
         {
-            f(prev, next, guard);
+            f(
+                prev.map(|p| &p.next),
+                next.map(|n| &n.prev),
+                prev_ptr,
+                next_ptr,
+            );
         }
 
         if let Some(prev_link) = prev {
@@ -221,12 +235,13 @@ impl<K, V> Leaf<K, V> {
     #[inline]
     pub(super) fn unlink(&self, guard: &Guard) {
         self.replace_link(
-            |prev, next, _| {
-                if let Some(prev_link) = prev {
-                    prev_link.next.store(self.next.load(Acquire), Release);
+            |prev_next, next_prev, prev_ptr, next_ptr| {
+                // `self`, on the other hand, keeps its pointers.
+                if let Some(prev_next) = prev_next {
+                    prev_next.store(next_ptr.cast_mut(), Release);
                 }
-                if let Some(next_link) = next {
-                    next_link.prev.store(self.prev.load(Acquire), Release);
+                if let Some(next_prev) = next_prev {
+                    next_prev.store(prev_ptr.cast_mut(), Release);
                 }
             },
             guard,
@@ -1204,7 +1219,7 @@ impl<'l, K, V> Iter<'l, K, V> {
                 array_iter: ArrayIter::with_metadata(metadata),
             };
 
-            found_unlinked |= !ptr::eq(leaf.prev.load(Acquire), current_leaf);
+            found_unlinked |= !ptr::eq(leaf.prev.load(Relaxed), current_leaf);
             if found_unlinked {
                 // Data race resolution:
                 //  - T1:                remove(L1) -> range(L0) ->              traverse(L1)
@@ -1384,7 +1399,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
                 array_rev_iter: ArrayRevIter::with_metadata(metadata),
             };
 
-            found_unlinked |= !ptr::eq(leaf.next.load(Acquire), current_leaf);
+            found_unlinked |= !ptr::eq(leaf.next.load(Relaxed), current_leaf);
             if found_unlinked {
                 // See `Iter::jump`.
                 while let Some((k, _)) = iter.next() {
