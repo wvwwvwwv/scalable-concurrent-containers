@@ -205,10 +205,6 @@ impl<K, V> Leaf<K, V> {
             f(prev, next, guard);
         }
 
-        // Marking `UNLINKED` is necessary to prevent iterators from traversing in the wrong
-        // direction: see `Iter::jump`.
-        self.array.metadata.fetch_or(Dimension::UNLINKED, Release);
-
         if let Some(prev_link) = prev {
             let released = prev_link.lock.release_lock();
             debug_assert!(released);
@@ -938,25 +934,16 @@ unsafe impl<K: Send, V: Send> Send for Array<K, V> {}
 unsafe impl<K: Send + Sync, V: Send + Sync> Sync for Array<K, V> {}
 
 impl Dimension {
-    /// Flags indicating that the [`Array`] is unlinked from a linked list of [`Leaf`].
-    const UNLINKED: usize = 1_usize << (usize::BITS - 3);
-
     /// Flags indicating that the [`Array`] is frozen.
-    const FROZEN: usize = 1_usize << (usize::BITS - 2);
+    const FROZEN: usize = 1_usize << (usize::BITS - 1);
 
     /// Flags indicating that the [`Array`] is retired.
-    const RETIRED: usize = 1_usize << (usize::BITS - 1);
+    const RETIRED: usize = 1_usize << (usize::BITS - 2);
 
     /// Returns a bit mask for an array state.
     #[inline]
     const fn state_mask() -> usize {
-        Self::RETIRED | Self::FROZEN | Self::UNLINKED
-    }
-
-    /// Returns `true` if the [`Array`] is unlinked.
-    #[inline]
-    const fn is_unlinked(metadata: usize) -> bool {
-        metadata & Self::UNLINKED != 0
+        Self::RETIRED | Self::FROZEN
     }
 
     /// Returns `true` if the [`Array`] is frozen.
@@ -1035,11 +1022,11 @@ impl Dimension {
 /// * `M`: The maximum number of entries.
 /// * `B`: The minimum number of bits to express the state of an entry.
 /// * `2`: The number of special states of an entry: uninitialized, removed.
-/// * `3`: The number of special states of an [`Array`]: frozen, retired, and unlinked.
+/// * `3`: The number of special states of an [`Array`]: frozen, and retired.
 /// * `U`: `usize::BITS`.
 /// * `Eq1 = M + 2 <= 2^B`: `B` bits represent at least `M + 2` states.
-/// * `Eq2 = B * M + 3 <= U`: `M entries + 3` special state.
-/// * `Eq3 = Ceil(Log2(M + 2)) * M + 3 <= U`: derived from `Eq1` and `Eq2`.
+/// * `Eq2 = B * M + 2 <= U`: `M entries + 2` special state.
+/// * `Eq3 = Ceil(Log2(M + 2)) * M + 2 <= U`: derived from `Eq1` and `Eq2`.
 ///
 /// Therefore, when `U = 64 => M = 14 / B = 4`, and `U = 32 => M = 7 / B = 4`.
 pub const DIMENSION: Dimension = match usize::BITS / 8 {
@@ -1217,7 +1204,7 @@ impl<'l, K, V> Iter<'l, K, V> {
                 array_iter: ArrayIter::with_metadata(metadata),
             };
 
-            found_unlinked |= Dimension::is_unlinked(current_leaf.metadata.load(Acquire));
+            found_unlinked |= !ptr::eq(leaf.prev.load(Acquire), current_leaf);
             if found_unlinked {
                 // Data race resolution:
                 //  - T1:                remove(L1) -> range(L0) ->              traverse(L1)
@@ -1232,8 +1219,7 @@ impl<'l, K, V> Iter<'l, K, V> {
                         return Some(iter);
                     }
                 }
-            }
-            if iter.next().is_some() {
+            } else if iter.next().is_some() {
                 return Some(iter);
             }
             // Empty leaf: continue.
@@ -1398,7 +1384,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
                 array_rev_iter: ArrayRevIter::with_metadata(metadata),
             };
 
-            found_unlinked |= Dimension::is_unlinked(current_leaf.metadata.load(Acquire));
+            found_unlinked |= !ptr::eq(leaf.next.load(Acquire), current_leaf);
             if found_unlinked {
                 // See `Iter::jump`.
                 while let Some((k, _)) = iter.next() {
@@ -1406,8 +1392,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
                         return Some(iter);
                     }
                 }
-            }
-            if iter.next().is_some() {
+            } else if iter.next().is_some() {
                 return Some(iter);
             }
             // Empty leaf: continue.
