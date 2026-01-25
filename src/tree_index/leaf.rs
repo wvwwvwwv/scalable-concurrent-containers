@@ -146,6 +146,19 @@ where
 impl<K, V> Leaf<K, V> {
     /// Creates a new empty [`Leaf`].
     #[inline]
+    #[cfg(not(feature = "loom"))]
+    pub(super) const fn new() -> Leaf<K, V> {
+        Leaf {
+            array: Array::new(),
+            lock: Lock::new(),
+            prev: AtomicPtr::new(ptr::null_mut()),
+            next: AtomicPtr::new(ptr::null_mut()),
+        }
+    }
+
+    /// Creates a new empty [`Leaf`].
+    #[inline]
+    #[cfg(feature = "loom")]
     pub(super) fn new() -> Leaf<K, V> {
         Leaf {
             array: Array::new(),
@@ -184,9 +197,18 @@ impl<K, V> Leaf<K, V> {
             next_link.lock.lock_sync();
         }
 
-        f(prev, next, guard);
+        // Check consistency before modifying the linked list, because this leaf may have been
+        // deleted by `clear` operations and `prev` and `next` may have connected to other leaves.
+        if prev.is_none_or(|p| ptr::eq(p.next.load(Relaxed), self))
+            && next.is_none_or(|n| ptr::eq(n.prev.load(Relaxed), self))
+        {
+            f(prev, next, guard);
+        }
 
+        // Marking `UNLINKED` is necessary to prevent iterators from traversing in the wrong
+        // direction: see `Iter::jump`.
         self.array.metadata.fetch_or(Dimension::UNLINKED, Release);
+
         if let Some(prev_link) = prev {
             let released = prev_link.lock.release_lock();
             debug_assert!(released);
@@ -214,6 +236,40 @@ impl<K, V> Leaf<K, V> {
             guard,
         );
     }
+
+    /// Splices another leaf into the linked list.
+    ///
+    /// All the leaves between `self` and `next` are assumed to be `cleared` and bound to be
+    /// unreachable.
+    #[inline]
+    pub(super) fn splice_link(&self, next_ptr: *const Leaf<K, V>, _guard: &Guard) {
+        self.lock.lock_sync();
+        let next = unsafe { next_ptr.as_ref() };
+        let locked = next.is_none_or(|o| o.lock.lock_sync());
+        debug_assert!(locked);
+
+        self.next.store(next_ptr.cast_mut(), Release);
+        if let Some(next) = next {
+            next.prev.store(ptr::from_ref(self).cast_mut(), Release);
+        }
+
+        let released = self.lock.release_lock();
+        debug_assert!(released);
+        let released = next.is_none_or(|o| o.lock.release_lock());
+        debug_assert!(released);
+    }
+
+    /// Cuts the leaves on the left of `self`
+    #[inline]
+    pub(super) fn cut_left(&self, _guard: &Guard) {
+        let locked = self.lock.lock_sync();
+        debug_assert!(locked);
+
+        self.prev.store(ptr::null_mut(), Release);
+
+        let released = self.lock.release_lock();
+        debug_assert!(released);
+    }
 }
 
 impl<K, V> Deref for Leaf<K, V> {
@@ -227,11 +283,13 @@ impl<K, V> Deref for Leaf<K, V> {
 
 impl<K, V> Array<K, V> {
     #[inline]
-    pub(super) fn new() -> Array<K, V> {
-        #[allow(clippy::uninit_assumed_init)]
+    pub(super) const fn new() -> Array<K, V> {
         Array {
             metadata: AtomicUsize::new(0),
-            entry_array: UnsafeCell::new(unsafe { MaybeUninit::uninit().assume_init() }),
+            entry_array: UnsafeCell::new((
+                [const { MaybeUninit::uninit() }; DIMENSION.num_entries as usize],
+                [const { MaybeUninit::uninit() }; DIMENSION.num_entries as usize],
+            )),
         }
     }
 

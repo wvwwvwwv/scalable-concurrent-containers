@@ -60,27 +60,6 @@ impl<K, V> LeafNode<K, V> {
         }
     }
 
-    /// Clears the leaf node by unlinking all the leaves.
-    #[inline]
-    pub(super) fn clear(&self, guard: &Guard) {
-        // Mark the unbounded to prevent any on-going split operation to cleanup itself.
-        self.unbounded_child
-            .update_tag_if(Tag::First, |_| true, Release, Relaxed);
-
-        // Unlink all the children
-        let iter = ArrayIter::new(&self.children);
-        for i in iter {
-            let child_ptr = self.children.val(i).load(Acquire, guard);
-            if let Some(child) = child_ptr.as_ref() {
-                child.unlink(guard);
-            }
-        }
-        let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-        if let Some(unbounded) = unbounded_ptr.as_ref() {
-            unbounded.unlink(guard);
-        }
-    }
-
     /// Returns `true` if the [`LeafNode`] has retired.
     #[inline]
     pub(super) fn is_retired(&self) -> bool {
@@ -502,20 +481,9 @@ where
         }
 
         if let Some(valid_lower_max_leaf) = valid_lower_max_leaf {
-            // Connect the specified leaf with the first valid leaf.
-            if first_valid_leaf.is_none() {
-                first_valid_leaf.replace(&self.unbounded_child);
-            }
-            let first_valid_leaf_ptr =
-                first_valid_leaf.map_or(Ptr::null(), |l| l.load(Acquire, guard));
-            valid_lower_max_leaf
-                .next
-                .store(first_valid_leaf_ptr.as_ptr().cast_mut(), Release);
-            if let Some(first_valid_leaf) = first_valid_leaf_ptr.as_ref() {
-                first_valid_leaf
-                    .prev
-                    .store(ptr::from_ref(valid_lower_max_leaf).cast_mut(), Release);
-            }
+            // Splices the valid lower max leaf with the next leaf.
+            let next = first_valid_leaf.unwrap_or(&self.unbounded_child);
+            valid_lower_max_leaf.splice_link(next.load(Acquire, guard).as_ptr(), guard);
         } else if let Some(valid_upper_min_node) = valid_upper_min_node {
             // Connect the unbounded child with the minimum valid leaf in the node.
             valid_upper_min_node.remove_range(
@@ -526,6 +494,15 @@ where
                 async_wait,
                 guard,
             )?;
+        } else if start_unbounded {
+            // `first_valid_leaf` becomes the first leaf in the entire tree.
+            if let Some(first_leaf) = first_valid_leaf
+                .unwrap_or(&self.unbounded_child)
+                .load(Acquire, guard)
+                .as_ref()
+            {
+                first_leaf.cut_left(guard);
+            }
         }
 
         Ok(num_leaves)
@@ -555,10 +532,8 @@ where
             return Err(());
         };
 
-        if self.unbounded_child.tag(Relaxed) != Tag::None
-            || full_leaf_ptr != full_leaf.load(Relaxed, guard)
-        {
-            // The leaf node is being cleared, or the leaf node was already split.
+        if full_leaf_ptr != full_leaf.load(Relaxed, guard) {
+            // The leaf node was already split.
             return Err(());
         }
 
@@ -659,11 +634,6 @@ where
 
         // The removed leaf stays frozen: ownership of the copied values is transferred.
         exit_guard.forget();
-
-        // If there was a clear operation in the meantime, new leaves will need to be cleaned up.
-        if self.unbounded_child.tag(Acquire) != Tag::None {
-            self.clear(guard);
-        }
 
         Ok(true)
     }

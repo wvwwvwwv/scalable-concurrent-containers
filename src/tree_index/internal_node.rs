@@ -46,21 +46,6 @@ impl<K, V> InternalNode<K, V> {
         }
     }
 
-    /// Clears the internal node.
-    #[inline]
-    pub(super) fn clear(&self, guard: &Guard) {
-        for i in ArrayIter::new(&self.children) {
-            let child_ptr = self.children.val(i).load(Acquire, guard);
-            if let Some(child) = child_ptr.as_ref() {
-                child.clear(guard);
-            }
-        }
-        let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-        if let Some(unbounded) = unbounded_ptr.as_ref() {
-            unbounded.clear(guard);
-        }
-    }
-
     /// Returns the depth of the node.
     #[inline]
     pub(super) fn depth(&self, depth: usize, guard: &Guard) -> usize {
@@ -290,7 +275,6 @@ where
 
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = unbounded_ptr.as_ref() {
-                debug_assert!(unbounded_ptr.tag() == Tag::None);
                 if !self.children.validate(metadata) {
                     continue;
                 }
@@ -358,7 +342,6 @@ where
             }
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = unbounded_ptr.as_ref() {
-                debug_assert!(unbounded_ptr.tag() == Tag::None);
                 if !self.children.validate(metadata) {
                     // Data race resolution - see `LeafNode::search_entry`.
                     continue;
@@ -420,17 +403,13 @@ where
                     // There can be another thread inserting keys into the node, and this may
                     // render those concurrent operations completely ineffective.
                     self.children.remove_if(key, &mut |_| true);
-                    if let Some(node) = node.swap((None, Tag::None), AcqRel).0 {
-                        node.clear(guard);
-                    }
+                    node.swap((None, Tag::None), AcqRel);
                 }
                 RemoveRangeState::MaybeAbove => {
                     if valid_upper_min_node.is_some() {
                         // `valid_upper_min_node` is not in this sub-tree.
                         self.children.remove_if(key, &mut |_| true);
-                        if let Some(node) = node.swap((None, Tag::None), AcqRel).0 {
-                            node.clear(guard);
-                        }
+                        node.swap((None, Tag::None), AcqRel);
                     } else {
                         num_children += 1;
                         upper_border.replace(node);
@@ -786,7 +765,6 @@ where
                 false
             }
         } else {
-            debug_assert!(unbounded_ptr.tag() != Tag::None);
             true
         };
 

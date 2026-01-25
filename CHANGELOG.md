@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.4.16
+
+* Optimize linked list modification during `TreeIndex::remove_range*`.
+
 3.4.15
 
 * Implement `DoubleEndedIterator` for `tree_index::Range`: [#217](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/217).
