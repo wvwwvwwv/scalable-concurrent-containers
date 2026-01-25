@@ -440,7 +440,7 @@ where
 
         let mut current_state = RemoveRangeState::Below;
         let mut num_leaves = 1;
-        let mut first_valid_leaf = None;
+        let mut min_max_leaf = None;
 
         for i in ArrayIter::new(&self.children) {
             current_state = current_state.next(self.children.key(i), range, start_unbounded);
@@ -451,8 +451,8 @@ where
                         leaf.remove_range(range);
                     }
                     num_leaves += 1;
-                    if first_valid_leaf.is_none() {
-                        first_valid_leaf.replace(child);
+                    if min_max_leaf.is_none() {
+                        min_max_leaf.replace(child);
                     }
                 }
                 RemoveRangeState::FullyContained => {
@@ -468,8 +468,8 @@ where
                         leaf.remove_range(range);
                     }
                     num_leaves += 1;
-                    if first_valid_leaf.is_none() {
-                        first_valid_leaf.replace(child);
+                    if min_max_leaf.is_none() {
+                        min_max_leaf.replace(child);
                     }
                     break;
                 }
@@ -481,9 +481,11 @@ where
         }
 
         if let Some(valid_lower_max_leaf) = valid_lower_max_leaf {
-            // Splices the valid lower max leaf with the next leaf.
-            let next = first_valid_leaf.unwrap_or(&self.unbounded_child);
-            valid_lower_max_leaf.splice_link(next.load(Acquire, guard).as_ptr(), guard);
+            // Splices the max min leaf with the min max leaf.
+            let min_max = min_max_leaf
+                .unwrap_or(&self.unbounded_child)
+                .load(Acquire, guard);
+            Leaf::<K, V>::splice_link(Some(valid_lower_max_leaf), min_max.as_ref(), guard);
         } else if let Some(valid_upper_min_node) = valid_upper_min_node {
             // Connect the unbounded child with the minimum valid leaf in the node.
             valid_upper_min_node.remove_range(
@@ -495,14 +497,11 @@ where
                 guard,
             )?;
         } else if start_unbounded {
-            // `first_valid_leaf` becomes the first leaf in the entire tree.
-            if let Some(first_leaf) = first_valid_leaf
+            // `min_max_leaf` becomes the first leaf in the entire tree.
+            let min_max = min_max_leaf
                 .unwrap_or(&self.unbounded_child)
-                .load(Acquire, guard)
-                .as_ref()
-            {
-                first_leaf.cut_left(guard);
-            }
+                .load(Acquire, guard);
+            Leaf::<K, V>::splice_link(None, min_max.as_ref(), guard);
         }
 
         Ok(num_leaves)

@@ -237,37 +237,33 @@ impl<K, V> Leaf<K, V> {
         );
     }
 
-    /// Splices another leaf into the linked list.
+    /// Splices two leaves into the linked list.
     ///
-    /// All the leaves between `self` and `next` are assumed to be `cleared` and bound to be
+    /// All the leaves between `left` and `right` are assumed to be `cleared` and bound to be
     /// unreachable.
     #[inline]
-    pub(super) fn splice_link(&self, next_ptr: *const Leaf<K, V>, _guard: &Guard) {
-        self.lock.lock_sync();
-        let next = unsafe { next_ptr.as_ref() };
-        let locked = next.is_none_or(|o| o.lock.lock_sync());
+    pub(super) fn splice_link(
+        left: Option<&Leaf<K, V>>,
+        right: Option<&Leaf<K, V>>,
+        _guard: &Guard,
+    ) {
+        let locked = left.is_none_or(|o| o.lock.lock_sync());
+        debug_assert!(locked);
+        let locked = right.is_none_or(|o| o.lock.lock_sync());
         debug_assert!(locked);
 
-        self.next.store(next_ptr.cast_mut(), Release);
-        if let Some(next) = next {
-            next.prev.store(ptr::from_ref(self).cast_mut(), Release);
+        if let Some(left) = left {
+            let next = right.map_or(ptr::null(), ptr::from_ref).cast_mut();
+            left.next.store(next, Release);
+        }
+        if let Some(right) = right {
+            let prev = left.map_or(ptr::null(), ptr::from_ref).cast_mut();
+            right.prev.store(prev, Release);
         }
 
-        let released = self.lock.release_lock();
+        let released = left.is_none_or(|o| o.lock.release_lock());
         debug_assert!(released);
-        let released = next.is_none_or(|o| o.lock.release_lock());
-        debug_assert!(released);
-    }
-
-    /// Cuts the leaves on the left of `self`
-    #[inline]
-    pub(super) fn cut_left(&self, _guard: &Guard) {
-        let locked = self.lock.lock_sync();
-        debug_assert!(locked);
-
-        self.prev.store(ptr::null_mut(), Release);
-
-        let released = self.lock.release_lock();
+        let released = right.is_none_or(|o| o.lock.release_lock());
         debug_assert!(released);
     }
 }
@@ -282,8 +278,21 @@ impl<K, V> Deref for Leaf<K, V> {
 }
 
 impl<K, V> Array<K, V> {
+    #[cfg(not(feature = "loom"))]
     #[inline]
     pub(super) const fn new() -> Array<K, V> {
+        Array {
+            metadata: AtomicUsize::new(0),
+            entry_array: UnsafeCell::new((
+                [const { MaybeUninit::uninit() }; DIMENSION.num_entries as usize],
+                [const { MaybeUninit::uninit() }; DIMENSION.num_entries as usize],
+            )),
+        }
+    }
+
+    #[cfg(feature = "loom")]
+    #[inline]
+    pub(super) fn new() -> Array<K, V> {
         Array {
             metadata: AtomicUsize::new(0),
             entry_array: UnsafeCell::new((
@@ -1248,10 +1257,9 @@ impl<'l, K, V> Iterator for Iter<'l, K, V> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(index) = self.array_iter.next() {
-            return Some((self.leaf.key(index), self.leaf.val(index)));
-        }
-        None
+        self.array_iter
+            .next()
+            .map(|i| (self.leaf.key(i), self.leaf.val(i)))
     }
 }
 
@@ -1423,10 +1431,9 @@ impl<'l, K, V> Iterator for RevIter<'l, K, V> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(index) = self.array_rev_iter.next() {
-            return Some((self.leaf.key(index), self.leaf.val(index)));
-        }
-        None
+        self.array_rev_iter
+            .next()
+            .map(|i| (self.leaf.key(i), self.leaf.val(i)))
     }
 }
 
