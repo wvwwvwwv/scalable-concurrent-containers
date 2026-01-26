@@ -1,6 +1,6 @@
 use std::cell::UnsafeCell;
 use std::cmp::Ordering;
-use std::fmt::{self, Debug};
+use std::fmt;
 use std::mem::{MaybeUninit, needs_drop};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::{Deref, RangeBounds};
@@ -28,7 +28,7 @@ pub struct Leaf<K, V> {
     /// [`Array`] containing the key-value pairs.
     array: Array<K, V>,
     /// Lock to protect the linked list.
-    lock: Lock,
+    pub(super) lock: Lock,
 }
 
 pub struct Array<K, V> {
@@ -276,6 +276,23 @@ impl<K, V> Leaf<K, V> {
         debug_assert!(released);
         let released = right.is_none_or(|o| o.lock.release_lock());
         debug_assert!(released);
+    }
+}
+
+impl<K, V> fmt::Debug for Leaf<K, V>
+where
+    K: 'static + Clone + fmt::Debug + Ord,
+    V: 'static + fmt::Debug,
+{
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Leaf { ")?;
+        let ptr: *const Self = ptr::addr_of!(*self);
+        write!(f, "addr: {ptr:?}")?;
+        write!(f, ", array: {:?}", &self.array)?;
+        write!(f, ", prev: {:?}", self.prev.load(Relaxed))?;
+        write!(f, ", next: {:?}", self.next.load(Relaxed))?;
+        f.write_str(" }")
     }
 }
 
@@ -799,6 +816,33 @@ where
         (None, metadata)
     }
 
+    /// Iterates over initialized entries.
+    pub(crate) fn for_each<E, F: FnMut(u8, u8, Option<(&K, &V)>, bool) -> Result<(), E>>(
+        &self,
+        mut f: F,
+    ) -> Result<usize, E> {
+        let metadata = self.metadata.load(Acquire);
+        let mut mutable_metadata = metadata;
+        for i in 0..DIMENSION.num_entries {
+            if mutable_metadata == 0 {
+                break;
+            }
+            let rank = DIMENSION.rank_first(mutable_metadata);
+            if rank == Dimension::uninit_rank() {
+                f(i, rank, None, false)?;
+            } else {
+                let entry = (self.key(i), self.val(i));
+                if rank == DIMENSION.removed_rank() {
+                    f(i, rank, Some(entry), true)?;
+                } else {
+                    f(i, rank, Some(entry), false)?;
+                }
+            }
+            mutable_metadata >>= DIMENSION.num_bits_per_entry;
+        }
+        Ok(metadata)
+    }
+
     /// Post-processing after reserving a free slot.
     fn post_insert(&self, free_slot_index: u8, mut prev_metadata: usize) -> InsertResult<K, V> {
         let key = self.key(free_slot_index);
@@ -906,6 +950,28 @@ where
         Q: Comparable<K> + ?Sized,
     {
         key.compare(self.key(index)).reverse()
+    }
+}
+
+impl<K, V> fmt::Debug for Array<K, V>
+where
+    K: 'static + Clone + fmt::Debug + Ord,
+    V: 'static + fmt::Debug,
+{
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Array { ")?;
+        let metadata = self.for_each(|i, rank, entry, removed| {
+            if let Some(entry) = entry {
+                write!(f, "{i}: ({rank}, removed: {removed}, {entry:?}), ")?;
+            } else {
+                write!(f, "{i}: (none), ")?;
+            }
+            Ok(())
+        })?;
+        write!(f, "frozen: {}, ", Dimension::is_frozen(metadata))?;
+        write!(f, "retired: {}", Dimension::is_retired(metadata))?;
+        f.write_str(" }")
     }
 }
 
@@ -1244,10 +1310,13 @@ impl<'l, K, V> Iter<'l, K, V> {
     }
 }
 
-impl<K, V> Debug for Iter<'_, K, V> {
+impl<K, V> fmt::Debug for Iter<'_, K, V> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Iter")
+            .field("leaf", &ptr::addr_of!(*self.leaf))
+            .field("prev", &self.leaf.prev.load(Relaxed))
+            .field("next", &self.leaf.next.load(Relaxed))
             .field("array_iter", &self.array_iter)
             .finish()
     }
@@ -1417,10 +1486,13 @@ impl<'l, K, V> RevIter<'l, K, V> {
     }
 }
 
-impl<K, V> Debug for RevIter<'_, K, V> {
+impl<K, V> fmt::Debug for RevIter<'_, K, V> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RevIter")
+            .field("leaf", &ptr::addr_of!(*self.leaf))
+            .field("prev", &self.leaf.prev.load(Relaxed))
+            .field("next", &self.leaf.next.load(Relaxed))
             .field("array_rev_iter", &self.array_rev_iter)
             .finish()
     }

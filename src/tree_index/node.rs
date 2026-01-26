@@ -1,4 +1,4 @@
-use std::fmt::{self, Debug};
+use std::fmt;
 use std::ops::RangeBounds;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 
@@ -281,12 +281,16 @@ where
     }
 }
 
-impl<K, V> Debug for Node<K, V> {
+impl<K, V> fmt::Debug for Node<K, V>
+where
+    K: 'static + Clone + fmt::Debug + Ord,
+    V: 'static + fmt::Debug,
+{
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Internal(_) => f.debug_tuple("Internal").finish(),
-            Self::Leaf(_) => f.debug_tuple("Leaf").finish(),
+            Self::Internal(internal_node) => internal_node.fmt(f),
+            Self::Leaf(leaf_node) => leaf_node.fmt(f),
         }
     }
 }

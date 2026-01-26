@@ -5,7 +5,7 @@ mod leaf;
 mod leaf_node;
 mod node;
 
-use std::fmt::{self, Debug};
+use std::fmt;
 use std::iter::FusedIterator;
 use std::marker::PhantomData;
 use std::ops::Bound::{Excluded, Included, Unbounded};
@@ -783,15 +783,20 @@ where
     }
 }
 
-impl<K, V> Debug for TreeIndex<K, V>
+impl<K, V> fmt::Debug for TreeIndex<K, V>
 where
-    K: 'static + Clone + Debug + Ord,
-    V: 'static + Debug,
+    K: 'static + Clone + fmt::Debug + Ord,
+    V: 'static + fmt::Debug,
 {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let guard = Guard::new();
-        f.debug_map().entries(self.iter(&guard)).finish()
+        f.write_str("TreeIndex { ")?;
+        if let Some(root_ref) = self.root.load(Acquire, &guard).as_ref() {
+            f.write_str(" root: ")?;
+            root_ref.fmt(f)?;
+        }
+        f.write_str(" }")
     }
 }
 
@@ -863,10 +868,9 @@ where
     }
 }
 
-impl<K, V> Debug for Iter<'_, '_, K, V> {
+impl<K, V> fmt::Debug for Iter<'_, '_, K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Iter")
-            .field("root", &self.root)
             .field("forward_iter", &self.forward)
             .field("backward_iter", &self.backward)
             .finish()
@@ -1162,11 +1166,10 @@ where
     }
 }
 
-impl<K, V, Q: ?Sized, R: RangeBounds<Q>> Debug for Range<'_, '_, K, V, Q, R> {
+impl<K, V, Q: ?Sized, R: RangeBounds<Q>> fmt::Debug for Range<'_, '_, K, V, Q, R> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Range")
-            .field("root", &self.root)
             .field("forward_iter", &self.forward)
             .field("backward_iter", &self.backward)
             .field("check_upper_bound", &self.check_upper_bound)

@@ -3066,14 +3066,6 @@ mod treeindex {
 
     #[test]
     fn insert_peek_remove_range_sync() {
-        /* TODO!
-            for i in 0..4096 {
-                insert_peek_remove_range_sync_x();
-                println!("Iteration {}", i); // TODO!
-            }
-        }
-        fn insert_peek_remove_range_sync_x() {
-            */
         let (num_threads, range) = if cfg!(miri) { (2, 8) } else { (8, 4096) };
         let tree: Arc<TreeIndex<usize, usize>> = Arc::new(TreeIndex::new());
         for t in 0..num_threads {

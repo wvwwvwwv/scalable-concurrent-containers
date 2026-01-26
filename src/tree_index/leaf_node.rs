@@ -1,8 +1,8 @@
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::mem::forget;
 use std::ops::{Bound, RangeBounds};
-use std::ptr;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
+use std::{fmt, ptr};
 
 use saa::Lock;
 use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
@@ -579,6 +579,16 @@ where
             return Ok(false);
         }
 
+        // Data race with iterators if the following code is executed without new leaves locked.
+        // - T1 and T2 both observe, L1 -> L2.
+        // - T2 splits L1 into L1_1 and L1_2: L1_1 <-> L1_2 (not reachable via tree) <-> L2.
+        // - T1 splits L2 into L2_1 and L2_2: L1_1 <-> L1_2 <-> L2_1 <-> L2_2.
+        // - T1 inserts entries into L2_1.
+        // - T1 range queries get L1, instead of L1_2.
+        // - T1 iterates over entries from L1 and L2, and cannot see entries in L2_1.
+        low_key_leaf.lock.lock_sync();
+        let low_key_leaf_lock = &low_key_leaf.get_guarded_ref(guard).lock;
+
         if is_high_key_leaf_empty {
             target.replace_link(
                 |prev_next, next_prev, prev_ptr, next_ptr| {
@@ -598,7 +608,10 @@ where
             // Unfreeze the leaves; the leaf now takes ownership of the copied values.
             let unfrozen_low = low_key_leaf.unfreeze();
             debug_assert!(unfrozen_low);
+
             full_leaf.swap((Some(low_key_leaf), Tag::None), Release);
+            let released = low_key_leaf_lock.release_lock();
+            debug_assert!(released);
         } else {
             let low_key_max = low_key_leaf.max_key().unwrap().clone();
             let high_key_leaf = Shared::new(high_key_leaf);
@@ -608,6 +621,8 @@ where
             high_key_leaf
                 .prev
                 .store(low_key_leaf.as_ptr().cast_mut(), Relaxed);
+            let high_key_leaf_lock = &high_key_leaf.get_guarded_ref(guard).lock;
+            high_key_leaf_lock.lock_sync();
 
             target.replace_link(
                 |prev_next, next_prev, prev_ptr, next_ptr| {
@@ -624,17 +639,22 @@ where
                 guard,
             );
 
-            // Take the max key value stored in the low key leaf as the leaf key.
-            let result = self
-                .children
-                .insert(low_key_max, AtomicShared::from(low_key_leaf.clone()));
-            debug_assert!(matches!(result, InsertResult::Success));
-
             // Unfreeze the leaves; those leaves now take ownership of the copied values.
             let unfrozen_low = low_key_leaf.unfreeze();
             let unfrozen_high = high_key_leaf.unfreeze();
             debug_assert!(unfrozen_low && unfrozen_high);
+
+            // Take the max key value stored in the low key leaf as the leaf key.
+            let result = self
+                .children
+                .insert(low_key_max, AtomicShared::from(low_key_leaf));
+            debug_assert!(matches!(result, InsertResult::Success));
+            let released = low_key_leaf_lock.release_lock();
+            debug_assert!(released);
+
             full_leaf.swap((Some(high_key_leaf), Tag::None), Release);
+            let released = high_key_leaf_lock.release_lock();
+            debug_assert!(released);
         }
 
         // The removed leaf stays frozen: ownership of the copied values is transferred.
@@ -702,6 +722,34 @@ where
         } else {
             RemoveResult::Success
         }
+    }
+}
+
+impl<K, V> fmt::Debug for LeafNode<K, V>
+where
+    K: 'static + Clone + fmt::Debug + Ord,
+    V: 'static + fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let guard = Guard::new();
+        f.write_str("LeafNode { ")?;
+        write!(f, "retired: {}, ", self.is_retired())?;
+        self.children.for_each(|i, rank, entry, removed| {
+            if let Some((k, l)) = entry {
+                if let Some(l) = l.load(Acquire, &guard).as_ref() {
+                    write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, {l:?}), ")?;
+                } else {
+                    write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, null), ")?;
+                }
+            }
+            Ok(())
+        })?;
+        if let Some(unbounded) = self.unbounded_child.load(Acquire, &guard).as_ref() {
+            write!(f, "unbounded: {unbounded:?}")?;
+        } else {
+            write!(f, "unbounded: null")?;
+        }
+        f.write_str(" }")
     }
 }
 

@@ -1,7 +1,7 @@
 use std::mem::forget;
 use std::ops::RangeBounds;
-use std::ptr;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
+use std::{fmt, ptr};
 
 use saa::Lock;
 use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
@@ -781,6 +781,34 @@ where
         } else {
             RemoveResult::Success
         }
+    }
+}
+
+impl<K, V> fmt::Debug for InternalNode<K, V>
+where
+    K: 'static + Clone + fmt::Debug + Ord,
+    V: 'static + fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let guard = Guard::new();
+        f.write_str("InternalNode { ")?;
+        write!(f, "retired: {}, ", self.is_retired())?;
+        self.children.for_each(|i, rank, entry, removed| {
+            if let Some((k, l)) = entry {
+                if let Some(l) = l.load(Acquire, &guard).as_ref() {
+                    write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, {l:?}), ")?;
+                } else {
+                    write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, null), ")?;
+                }
+            }
+            Ok(())
+        })?;
+        if let Some(unbounded) = self.unbounded_child.load(Acquire, &guard).as_ref() {
+            write!(f, "unbounded: {unbounded:?}")?;
+        } else {
+            write!(f, "unbounded: null")?;
+        }
+        f.write_str(" }")
     }
 }
 
