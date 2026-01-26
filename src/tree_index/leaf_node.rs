@@ -586,10 +586,16 @@ where
         // - T1 inserts entries into L2_1.
         // - T1 range queries get L1, instead of L1_2.
         // - T1 iterates over entries from L1 and L2, and cannot see entries in L2_1.
+        //
+        // The locking prevents T1 from splitting L2 until L1_2 becomes reachable via tree.
         low_key_leaf.lock.lock_sync();
         let low_key_leaf_lock = &low_key_leaf.get_guarded_ref(guard).lock;
 
         if is_high_key_leaf_empty {
+            // Unfreeze the leaf; it now takes ownership of the copied values.
+            let unfrozen_low = low_key_leaf.unfreeze();
+            debug_assert!(unfrozen_low);
+
             target.replace_link(
                 |prev_next, next_prev, prev_ptr, next_ptr| {
                     low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
@@ -605,16 +611,18 @@ where
                 guard,
             );
 
-            // Unfreeze the leaves; the leaf now takes ownership of the copied values.
-            let unfrozen_low = low_key_leaf.unfreeze();
-            debug_assert!(unfrozen_low);
-
             full_leaf.swap((Some(low_key_leaf), Tag::None), Release);
             let released = low_key_leaf_lock.release_lock();
             debug_assert!(released);
         } else {
             let low_key_max = low_key_leaf.max_key().unwrap().clone();
             let high_key_leaf = Shared::new(high_key_leaf);
+
+            // Unfreeze the leaves; those leaves now take ownership of the copied values.
+            let unfrozen_low = low_key_leaf.unfreeze();
+            let unfrozen_high = high_key_leaf.unfreeze();
+            debug_assert!(unfrozen_low && unfrozen_high);
+
             low_key_leaf
                 .next
                 .store(high_key_leaf.as_ptr().cast_mut(), Relaxed);
@@ -638,11 +646,6 @@ where
                 },
                 guard,
             );
-
-            // Unfreeze the leaves; those leaves now take ownership of the copied values.
-            let unfrozen_low = low_key_leaf.unfreeze();
-            let unfrozen_high = high_key_leaf.unfreeze();
-            debug_assert!(unfrozen_low && unfrozen_high);
 
             // Take the max key value stored in the low key leaf as the leaf key.
             let result = self

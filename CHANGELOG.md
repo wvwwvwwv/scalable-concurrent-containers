@@ -6,7 +6,7 @@
 3.4.16
 
 * Optimize linked list modification during `TreeIndex::remove_range*`.
-* Fix correctness issues in the `TreeIndex` range iterator.
+* Fix data race issues in the `TreeIndex` range iterator.
 
 3.4.15 (yanked)
 
