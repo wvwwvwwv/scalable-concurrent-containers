@@ -1444,7 +1444,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
         None
     }
 
-    /// Jumps to the max entry of the next non-empty leaf.
+    /// Jumps to the max entry of the prev non-empty leaf.
     #[inline]
     pub(super) fn jump(&mut self, _guard: &'l Guard) -> Option<(&'l K, &'l V)>
     where
@@ -1458,7 +1458,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
                 break;
             };
             let metadata = leaf.metadata.load(Acquire);
-            found_unlinked |= !ptr::eq(leaf.prev.load(Relaxed), self.leaf);
+            found_unlinked |= !ptr::eq(leaf.next.load(Relaxed), self.leaf);
 
             self.leaf = leaf;
             self.array_rev_iter = ArrayRevIter::with_metadata(metadata);
