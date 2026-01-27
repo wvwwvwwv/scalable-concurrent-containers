@@ -144,7 +144,7 @@ where
         }
     }
 
-    /// Returns the minimum key entry in the entire tree.
+    /// Returns an [`Iter`] pointing to the left-most leaf in the entire tree.
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
         let mut min_leaf = None;
@@ -168,23 +168,19 @@ where
         };
 
         let mut rev_iter = RevIter::new(min_leaf);
-        while let Some(next_rev_iter) = rev_iter.jump(guard) {
-            rev_iter = next_rev_iter;
-        }
+        while rev_iter.jump(guard).is_some() {}
         rev_iter.rewind();
         Some(rev_iter.rev())
     }
 
-    /// Returns the maximum key entry in the entire tree.
+    /// Returns a [`RevIter`] pointing to the right-most leaf in the entire tree.
     #[inline]
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
         let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
         if let Some(unbounded) = unbounded_ptr.as_ref() {
             let mut iter = Iter::new(unbounded);
-            while let Some(next_iter) = iter.jump(guard) {
-                iter = next_iter;
-                iter.rewind();
-            }
+            while iter.jump(guard).is_some() {}
+            iter.rewind();
             return Some(iter.rev());
         }
         // `unbounded_child` being null means that the leaf was retired of empty.
@@ -226,11 +222,10 @@ where
         // Tries to find "any" leaf that contains a reachable entry.
         let origin = Iter::new(leaf);
         let mut iter = origin.clone();
-        if iter.next().is_none() {
-            if let Some(next) = iter.jump(guard) {
-                iter = next;
-            } else if let Some(prev) = origin.rev().jump(guard) {
-                iter = prev.rev();
+        if iter.next().is_none() && iter.jump(guard).is_none() {
+            let mut rev_iter = origin.rev();
+            if rev_iter.jump(guard).is_some() {
+                iter = rev_iter.rev();
             } else {
                 return None;
             }
@@ -243,7 +238,9 @@ where
                     return Some(iter);
                 }
                 // Go to the prev leaf node that shall contain smaller keys.
-                iter = iter.rev().jump(guard)?.rev();
+                let mut rev_iter = iter.rev();
+                rev_iter.jump(guard)?;
+                iter = rev_iter.rev();
                 // Rewind the iterator to point to the smallest key in the leaf.
                 iter.rewind();
             }
@@ -254,7 +251,9 @@ where
                     return Some(rev_iter.rev());
                 }
                 // Go to the next leaf node that shall contain larger keys.
-                rev_iter = rev_iter.rev().jump(guard)?.rev();
+                iter = rev_iter.rev();
+                iter.jump(guard)?;
+                rev_iter = iter.rev();
                 // Rewind the iterator to point to the largest key in the leaf.
                 rev_iter.rewind();
             }
@@ -1077,8 +1076,7 @@ mod test {
                                     assert_eq!(*k_ref, *v_ref);
                                     assert!(*k_ref <= k);
                                 } else {
-                                    let (k_ref, v_ref) =
-                                        min_iter.jump(&guard).unwrap().get().unwrap();
+                                    let (k_ref, v_ref) = min_iter.jump(&guard).unwrap();
                                     assert_eq!(*k_ref, *v_ref);
                                     assert!(*k_ref <= k);
                                 }

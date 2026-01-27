@@ -905,14 +905,11 @@ where
                 return self.check_collision::<false>(entry);
             }
             // Go to the prev leaf node.
-            if let Some(new_rev_iter) = rev_iter.jump(self.guard) {
-                if let Some(entry) = new_rev_iter.get() {
-                    self.backward.replace(new_rev_iter);
-                    if self.forward.is_none() {
-                        return Some(entry);
-                    }
-                    return self.check_collision::<false>(entry);
+            if let Some(entry) = rev_iter.jump(self.guard) {
+                if self.forward.is_none() {
+                    return Some(entry);
                 }
+                return self.check_collision::<false>(entry);
             }
         }
 
@@ -950,14 +947,11 @@ where
                 return self.check_collision::<true>(entry);
             }
             // Go to the next leaf node.
-            if let Some(new_iter) = iter.jump(self.guard) {
-                if let Some(entry) = new_iter.get() {
-                    self.forward.replace(new_iter);
-                    if self.backward.is_none() {
-                        return Some(entry);
-                    }
-                    return self.check_collision::<true>(entry);
+            if let Some(entry) = iter.jump(self.guard) {
+                if self.backward.is_none() {
+                    return Some(entry);
                 }
+                return self.check_collision::<true>(entry);
             }
         }
 
@@ -1024,12 +1018,13 @@ where
                     };
                     if check_failed {
                         if leaf_iter.next().is_none() {
-                            leaf_iter = leaf_iter.jump(self.guard)?;
+                            leaf_iter.jump(self.guard)?;
                         }
                         continue;
                     }
 
-                    self.set_check_upper_bound(&leaf_iter);
+                    let max_key = leaf_iter.max_key();
+                    self.set_check_upper_bound(max_key);
                     self.forward.replace(leaf_iter);
                     return Some((k, v));
                 }
@@ -1063,12 +1058,12 @@ where
                     };
                     if check_failed {
                         if leaf_iter.next().is_none() {
-                            leaf_iter = leaf_iter.jump(self.guard)?;
+                            leaf_iter.jump(self.guard)?;
                         }
                         continue;
                     }
-
-                    self.set_check_lower_bound(&leaf_iter);
+                    let min_key = leaf_iter.min_key();
+                    self.set_check_lower_bound(min_key);
                     self.backward.replace(leaf_iter);
                     return Some((k, v));
                 }
@@ -1089,12 +1084,10 @@ where
                 return Some(result);
             }
             // Go to the next leaf node.
-            if let Some(new_iter) = leaf_iter.jump(self.guard) {
-                if let Some(entry) = new_iter.get() {
-                    self.set_check_upper_bound(&new_iter);
-                    self.forward.replace(new_iter);
-                    return Some(entry);
-                }
+            if let Some(entry) = leaf_iter.jump(self.guard) {
+                let max_key = leaf_iter.max_key();
+                self.set_check_upper_bound(max_key);
+                return Some(entry);
             }
         }
 
@@ -1113,12 +1106,10 @@ where
                 return Some(result);
             }
             // Go to the next leaf node.
-            if let Some(new_iter) = leaf_iter.jump(self.guard) {
-                if let Some(entry) = new_iter.get() {
-                    self.set_check_lower_bound(&new_iter);
-                    self.backward.replace(new_iter);
-                    return Some(entry);
-                }
+            if let Some(entry) = leaf_iter.jump(self.guard) {
+                let min_key = leaf_iter.min_key();
+                self.set_check_lower_bound(min_key);
+                return Some(entry);
             }
         }
 
@@ -1127,20 +1118,20 @@ where
 
     /// Sets whether to check the upper bound.
     #[inline]
-    fn set_check_upper_bound(&mut self, leaf_iter: &LeafIter<K, V>) {
+    fn set_check_upper_bound(&mut self, max_key: Option<&'g K>) {
         self.check_upper_bound = match self.bounds.end_bound() {
-            Excluded(key) => leaf_iter.max_key().is_some_and(|k| key.compare(k).is_le()),
-            Included(key) => leaf_iter.max_key().is_some_and(|k| key.compare(k).is_lt()),
+            Excluded(key) => max_key.is_some_and(|k| key.compare(k).is_le()),
+            Included(key) => max_key.is_some_and(|k| key.compare(k).is_lt()),
             Unbounded => false,
         };
     }
 
     /// Sets whether to check the upper bound.
     #[inline]
-    fn set_check_lower_bound(&mut self, leaf_iter: &LeafRevIter<K, V>) {
+    fn set_check_lower_bound(&mut self, min_key: Option<&'g K>) {
         self.check_lower_bound = match self.bounds.start_bound() {
-            Excluded(key) => leaf_iter.min_key().is_some_and(|k| key.compare(k).is_ge()),
-            Included(key) => leaf_iter.min_key().is_some_and(|k| key.compare(k).is_gt()),
+            Excluded(key) => min_key.is_some_and(|k| key.compare(k).is_ge()),
+            Included(key) => min_key.is_some_and(|k| key.compare(k).is_gt()),
             Unbounded => false,
         };
     }

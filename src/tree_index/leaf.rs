@@ -1265,27 +1265,25 @@ impl<'l, K, V> Iter<'l, K, V> {
         None
     }
 
-    /// Jumps to the next non-empty leaf.
+    /// Jumps to the min entry of the next non-empty leaf.
     #[inline]
-    pub(super) fn jump(&self, _guard: &'l Guard) -> Option<Iter<'l, K, V>>
+    pub(super) fn jump(&mut self, _guard: &'l Guard) -> Option<(&'l K, &'l V)>
     where
         K: Ord,
     {
         let max_key = self.max_key();
         let mut found_unlinked = false;
-        let mut next_leaf = Some(self.leaf);
-        while let Some(current_leaf) = next_leaf.take() {
-            let next_leaf_ptr = current_leaf.next.load(Acquire);
+        loop {
+            let next_leaf_ptr = self.leaf.next.load(Acquire);
             let Some(leaf) = (unsafe { next_leaf_ptr.as_ref() }) else {
                 break;
             };
             let metadata = leaf.metadata.load(Acquire);
-            let mut iter = Iter {
-                leaf,
-                array_iter: ArrayIter::with_metadata(metadata),
-            };
+            found_unlinked |= !ptr::eq(leaf.prev.load(Relaxed), self.leaf);
 
-            found_unlinked |= !ptr::eq(leaf.prev.load(Relaxed), current_leaf);
+            self.leaf = leaf;
+            self.array_iter = ArrayIter::with_metadata(metadata);
+
             if found_unlinked {
                 // Data race resolution:
                 //  - T1:                remove(L1) -> range(L0) ->              traverse(L1)
@@ -1295,16 +1293,14 @@ impl<'l, K, V> Iter<'l, K, V> {
                 // T1 must not see T3's insertion while it still needs to observe its own deletion.
                 // Therefore, keys that are smaller than the max key in the current leaf should be
                 // filtered out here.
-                while let Some((k, _)) = iter.next() {
+                for (k, v) in self.by_ref() {
                     if max_key.is_none_or(|max| max < k) {
-                        return Some(iter);
+                        return Some((k, v));
                     }
                 }
-            } else if iter.next().is_some() {
-                return Some(iter);
+            } else if let Some((k, v)) = self.next() {
+                return Some((k, v));
             }
-            // Empty leaf: continue.
-            next_leaf = Some(leaf);
         }
         None
     }
@@ -1448,39 +1444,35 @@ impl<'l, K, V> RevIter<'l, K, V> {
         None
     }
 
-    /// Jumps to the prev non-empty leaf.
+    /// Jumps to the max entry of the next non-empty leaf.
     #[inline]
-    pub(super) fn jump(&self, _guard: &'l Guard) -> Option<RevIter<'l, K, V>>
+    pub(super) fn jump(&mut self, _guard: &'l Guard) -> Option<(&'l K, &'l V)>
     where
         K: Ord,
     {
         let min_key = self.min_key();
-        let mut prev_leaf = Some(self.leaf);
         let mut found_unlinked = false;
-        while let Some(current_leaf) = prev_leaf.take() {
-            let prev_leaf_ptr = current_leaf.prev.load(Acquire);
+        loop {
+            let prev_leaf_ptr = self.leaf.prev.load(Acquire);
             let Some(leaf) = (unsafe { prev_leaf_ptr.as_ref() }) else {
                 break;
             };
             let metadata = leaf.metadata.load(Acquire);
-            let mut iter = RevIter {
-                leaf,
-                array_rev_iter: ArrayRevIter::with_metadata(metadata),
-            };
+            found_unlinked |= !ptr::eq(leaf.prev.load(Relaxed), self.leaf);
 
-            found_unlinked |= !ptr::eq(leaf.next.load(Relaxed), current_leaf);
+            self.leaf = leaf;
+            self.array_rev_iter = ArrayRevIter::with_metadata(metadata);
+
             if found_unlinked {
                 // See `Iter::jump`.
-                while let Some((k, _)) = iter.next() {
+                for (k, v) in self.by_ref() {
                     if min_key.is_none_or(|min| min > k) {
-                        return Some(iter);
+                        return Some((k, v));
                     }
                 }
-            } else if iter.next().is_some() {
-                return Some(iter);
+            } else if let Some((k, v)) = self.next() {
+                return Some((k, v));
             }
-            // Empty leaf: continue.
-            prev_leaf = Some(leaf);
         }
         None
     }

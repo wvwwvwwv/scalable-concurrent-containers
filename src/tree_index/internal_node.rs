@@ -155,7 +155,7 @@ where
         None
     }
 
-    /// Returns the maximum key entry in the entire tree.
+    /// Returns a [`RevIter`] pointing to the right-most leaf in the entire tree.
     #[inline]
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
         let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
@@ -1062,7 +1062,7 @@ mod test {
                                     assert_eq!(*f, *v);
                                     assert!(*f <= fixed_point);
                                 } else {
-                                    let (f, v) = min_iter.jump(&guard).unwrap().get().unwrap();
+                                    let (f, v) = min_iter.jump(&guard).unwrap();
                                     assert_eq!(*f, *v);
                                     assert!(*f <= fixed_point);
                                 }

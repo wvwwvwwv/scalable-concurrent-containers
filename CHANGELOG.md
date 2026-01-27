@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.4.17
+
+* Minor `TreeIndex::{Iter, Range}` performance improvements.
+
 3.4.16
 
 * Optimize linked list modification during `TreeIndex::remove_range*`.
