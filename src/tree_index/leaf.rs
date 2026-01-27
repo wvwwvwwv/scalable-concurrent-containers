@@ -1337,6 +1337,16 @@ impl ArrayRevIter {
         Self::with_metadata(metadata)
     }
 
+    /// Clones the iterator.
+    #[inline]
+    pub(super) const fn clone(&self) -> ArrayRevIter {
+        ArrayRevIter {
+            index: self.index,
+            metadata: self.metadata,
+            rev_rank: self.rev_rank,
+        }
+    }
+
     /// Rewinds the iterator to the beginning.
     #[inline]
     pub(super) const fn rewind(&mut self) {
@@ -1402,6 +1412,15 @@ impl<'l, K, V> RevIter<'l, K, V> {
         Self {
             leaf,
             array_rev_iter: ArrayRevIter::new(&leaf.array),
+        }
+    }
+
+    /// Clones the iterator.
+    #[inline]
+    pub(super) const fn clone(&self) -> RevIter<'l, K, V> {
+        RevIter {
+            leaf: self.leaf,
+            array_rev_iter: self.array_rev_iter.clone(),
         }
     }
 

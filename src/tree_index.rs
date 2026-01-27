@@ -91,6 +91,31 @@ pub struct Range<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> {
     query: PhantomData<fn() -> Q>,
 }
 
+/// Proximity of the [`Iter`] to the key passed to [`TreeIndex::locate`].
+pub enum Proximity<'t, 'g, K, V> {
+    /// [`Iter`] that points to the exact key.
+    ///
+    /// [`Iter::get`] returns the exact key.
+    Exact(Iter<'t, 'g, K, V>),
+    /// [`Iter`] that points to the closest smaller key and the closest larger key.
+    ///
+    /// [`Iter::get`] returns the closest smaller key, and [`Iter::get_back`] returns the closest
+    /// larger key.
+    Between(Iter<'t, 'g, K, V>),
+    /// [`Iter`] that points to the closest smaller key.
+    ///
+    /// The [`TreeIndex`] does not contain any larger keys than the specified key, and
+    /// [`Iter::get_back`] returns the closest smaller key.
+    Smaller(Iter<'t, 'g, K, V>),
+    /// [`Iter`] that points to the closest larger key.
+    ///
+    /// The [`TreeIndex`] does not contain any smaller keys than the specified key, and
+    /// [`Iter::get`] returns the closest larger key.
+    Larger(Iter<'t, 'g, K, V>),
+    /// The [`TreeIndex`] is empty.
+    Empty,
+}
+
 impl<K, V> TreeIndex<K, V> {
     /// Creates an empty [`TreeIndex`].
     ///
@@ -154,7 +179,7 @@ impl<K, V> TreeIndex<K, V> {
         self.root
             .load(Acquire, &guard)
             .as_ref()
-            .map_or(0, |root_ref| root_ref.depth(1, &guard))
+            .map_or(0, |root| root.depth(1, &guard))
     }
 }
 
@@ -184,8 +209,8 @@ where
             {
                 let guard = Guard::new();
                 let root_ptr = self.root.load(Acquire, &guard);
-                if let Some(root_ref) = root_ptr.as_ref() {
-                    match root_ref.insert(key, val, &mut pinned_async_wait, &guard) {
+                if let Some(root) = root_ptr.as_ref() {
+                    match root.insert(key, val, &mut pinned_async_wait, &guard) {
                         Ok(r) => match r {
                             InsertResult::Success => return Ok(()),
                             InsertResult::Duplicate(k, v) | InsertResult::Frozen(k, v) => {
@@ -242,8 +267,8 @@ where
         loop {
             let guard = Guard::new();
             let root_ptr = self.root.load(Acquire, &guard);
-            if let Some(root_ref) = root_ptr.as_ref() {
-                match root_ref.insert(key, val, &mut (), &guard) {
+            if let Some(root) = root_ptr.as_ref() {
+                match root.insert(key, val, &mut (), &guard) {
                     Ok(r) => match r {
                         InsertResult::Success => return Ok(()),
                         InsertResult::Duplicate(k, v) | InsertResult::Frozen(k, v) => {
@@ -345,8 +370,8 @@ where
         loop {
             {
                 let guard = Guard::new();
-                if let Some(root_ref) = self.root.load(Acquire, &guard).as_ref() {
-                    if let Ok(result) = root_ref.remove_if::<_, _, _>(
+                if let Some(root) = self.root.load(Acquire, &guard).as_ref() {
+                    if let Ok(result) = root.remove_if::<_, _, _>(
                         key,
                         &mut condition,
                         &mut pinned_async_wait,
@@ -410,9 +435,8 @@ where
         let mut removed = false;
         loop {
             let guard = Guard::new();
-            if let Some(root_ref) = self.root.load(Acquire, &guard).as_ref() {
-                if let Ok(result) =
-                    root_ref.remove_if::<_, _, _>(key, &mut condition, &mut (), &guard)
+            if let Some(root) = self.root.load(Acquire, &guard).as_ref() {
+                if let Ok(result) = root.remove_if::<_, _, _>(key, &mut condition, &mut (), &guard)
                 {
                     match result {
                         RemoveResult::Success => return true,
@@ -478,8 +502,8 @@ where
                 // Remove internal nodes, and individual entries in affected leaves.
                 //
                 // It takes O(N) to traverse sub-trees on the range border.
-                if let Some(root_ref) = self.root.load(Acquire, &guard).as_ref() {
-                    if let Ok(num_children) = root_ref.remove_range(
+                if let Some(root) = self.root.load(Acquire, &guard).as_ref() {
+                    if let Ok(num_children) = root.remove_range(
                         &range,
                         start_unbounded,
                         None,
@@ -540,9 +564,9 @@ where
         // Remove internal nodes, and individual entries in affected leaves.
         //
         // It takes O(N) to traverse sub-trees on the range border.
-        while let Some(root_ref) = self.root.load(Acquire, &guard).as_ref() {
+        while let Some(root) = self.root.load(Acquire, &guard).as_ref() {
             if let Ok(num_children) =
-                root_ref.remove_range(&range, start_unbounded, None, None, &mut (), &guard)
+                root.remove_range(&range, start_unbounded, None, None, &mut (), &guard)
             {
                 if num_children < 2 && !Node::cleanup_root(&self.root, &mut (), &guard) {
                     continue;
@@ -578,8 +602,8 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        if let Some(root_ref) = self.root.load(Acquire, guard).as_ref() {
-            return root_ref.search_value(key, guard);
+        if let Some(root) = self.root.load(Acquire, guard).as_ref() {
+            return root.search_value(key, guard);
         }
         None
     }
@@ -644,8 +668,8 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        if let Some(root_ref) = self.root.load(Acquire, guard).as_ref() {
-            return root_ref.search_entry(key, guard);
+        if let Some(root) = self.root.load(Acquire, guard).as_ref() {
+            return root.search_entry(key, guard);
         }
         None
     }
@@ -766,6 +790,139 @@ where
     {
         Range::new(&self.root, range, guard)
     }
+
+    /// Returns a [`Proximity`] optionally containing an [`Iter`] that points to the entry with the
+    /// specified key or the closest one if the [`TreeIndex`] is not empty.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    /// use scc::tree_index::Proximity;
+    ///
+    /// use sdd::Guard;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///
+    /// assert!(treeindex.insert_sync(1, 1).is_ok());
+    /// assert!(treeindex.insert_sync(3, 2).is_ok());
+    /// assert!(treeindex.insert_sync(5, 3).is_ok());
+    /// assert!(treeindex.insert_sync(7, 4).is_ok());
+    ///
+    /// let guard = Guard::new();
+    ///
+    /// let Proximity::Exact(iter) = treeindex.locate(&5, &guard) else {
+    ///     unreachable!();
+    /// };
+    /// assert_eq!(iter.get(), Some((&5, &3)));
+    ///
+    /// let Proximity::Between(mut iter) = treeindex.locate(&2, &guard) else {
+    ///     unreachable!();
+    /// };
+    /// assert_eq!(iter.get(), Some((&1, &1)));
+    /// assert_eq!(iter.get_back(), Some((&3, &2)));
+    /// assert!(iter.next().is_none());
+    /// assert!(iter.next_back().is_none());
+    ///
+    /// let Proximity::Smaller(iter) = treeindex.locate(&8, &guard) else {
+    ///     unreachable!();
+    /// };
+    /// assert_eq!(iter.get_back(), Some((&7, &4)));
+    ///
+    /// let Proximity::Larger(iter) = treeindex.locate(&0, &guard) else {
+    ///     unreachable!();
+    /// };
+    /// assert_eq!(iter.get(), Some((&1, &1)));
+    ///
+    /// treeindex.clear();
+    ///
+    /// let Proximity::Empty = treeindex.locate(&3, &guard) else {
+    ///     unreachable!();
+    /// };
+    /// ```
+    pub fn locate<'t, 'g, Q>(&'t self, key: &Q, guard: &'g Guard) -> Proximity<'t, 'g, K, V>
+    where
+        Q: Comparable<K> + ?Sized,
+    {
+        if let Some(root) = self.root.load(Acquire, guard).as_ref() {
+            if let Some(mut iter) = root.approximate::<_, true>(key, guard) {
+                // Found a key that exactly matches the specified one or smaller.
+                let mut prev_iter = iter.clone();
+                while let Some((k, _)) = iter.get() {
+                    let comparison = key.compare(k);
+                    if comparison.is_eq() {
+                        // Exact match found.
+                        return Proximity::Exact(Iter {
+                            root: &self.root,
+                            forward: Some(iter),
+                            backward: None,
+                            guard,
+                        });
+                    } else if comparison.is_lt() {
+                        // Just passed the key.
+                        return Proximity::Between(Iter {
+                            root: &self.root,
+                            forward: Some(prev_iter),
+                            backward: Some(iter.rev()),
+                            guard,
+                        });
+                    }
+                    prev_iter = iter.clone();
+                    if iter.next().is_none() {
+                        iter.jump(guard);
+                    }
+                }
+                // No keys larger than or equal to the specified one found.
+                if prev_iter.get().is_some() {
+                    return Proximity::Smaller(Iter {
+                        root: &self.root,
+                        forward: None,
+                        backward: Some(prev_iter.rev()),
+                        guard,
+                    });
+                }
+            }
+            if let Some(iter) = root.approximate::<_, false>(key, guard) {
+                // Found a key that exactly matches the specified one or greater.
+                let mut rev_iter = iter.rev();
+                let mut prev_rev_iter = rev_iter.clone();
+                while let Some((k, _)) = rev_iter.get() {
+                    let comparison = key.compare(k);
+                    if comparison.is_eq() {
+                        // Exact match found.
+                        return Proximity::Exact(Iter {
+                            root: &self.root,
+                            forward: Some(rev_iter.rev()),
+                            backward: None,
+                            guard,
+                        });
+                    } else if comparison.is_gt() {
+                        // Just passed the key.
+                        return Proximity::Between(Iter {
+                            root: &self.root,
+                            forward: Some(rev_iter.rev()),
+                            backward: Some(prev_rev_iter),
+                            guard,
+                        });
+                    }
+                    prev_rev_iter = rev_iter.clone();
+                    if rev_iter.next().is_none() {
+                        rev_iter.jump(guard);
+                    }
+                }
+                // No keys smaller than or equal to the specified one found.
+                if prev_rev_iter.get().is_some() {
+                    return Proximity::Larger(Iter {
+                        root: &self.root,
+                        forward: Some(prev_rev_iter.rev()),
+                        backward: None,
+                        guard,
+                    });
+                }
+            }
+        }
+        Proximity::Empty
+    }
 }
 
 impl<K, V> Clone for TreeIndex<K, V>
@@ -788,13 +945,12 @@ where
     K: 'static + Clone + fmt::Debug + Ord,
     V: 'static + fmt::Debug,
 {
-    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let guard = Guard::new();
         f.write_str("TreeIndex { ")?;
-        if let Some(root_ref) = self.root.load(Acquire, &guard).as_ref() {
+        if let Some(root) = self.root.load(Acquire, &guard).as_ref() {
             f.write_str(" root: ")?;
-            root_ref.fmt(f)?;
+            root.fmt(f)?;
         }
         f.write_str(" }")
     }
@@ -832,6 +988,56 @@ where
 impl<K, V> UnwindSafe for TreeIndex<K, V> {}
 
 impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
+    /// Returns the entry that the forward iterator points to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// use sdd::Guard;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///
+    /// assert!(treeindex.insert_sync(1, 2).is_ok());
+    ///
+    /// let guard = Guard::new();
+    /// let mut iter = treeindex.iter(&guard);
+    /// assert_eq!(iter.next(), Some((&1, &2)));
+    /// assert_eq!(iter.get(), Some((&1, &2)));
+    /// assert_eq!(iter.next(), None);
+    /// assert_eq!(iter.get(), None);
+    /// ```
+    #[inline]
+    pub fn get(&self) -> Option<(&'g K, &'g V)> {
+        self.forward.as_ref().and_then(LeafIter::get)
+    }
+
+    /// Returns the entry that the backward iterator points to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// use sdd::Guard;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///
+    /// assert!(treeindex.insert_sync(1, 2).is_ok());
+    ///
+    /// let guard = Guard::new();
+    /// let mut iter = treeindex.iter(&guard);
+    /// assert_eq!(iter.next_back(), Some((&1, &2)));
+    /// assert_eq!(iter.get_back(), Some((&1, &2)));
+    /// assert_eq!(iter.next_back(), None);
+    /// assert_eq!(iter.get_back(), None);
+    /// ```
+    #[inline]
+    pub fn get_back(&self) -> Option<(&'g K, &'g V)> {
+        self.backward.as_ref().and_then(LeafRevIter::get)
+    }
+
     #[inline]
     const fn new(root: &'t AtomicShared<Node<K, V>>, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
         Iter::<'t, 'g, K, V> {
@@ -887,8 +1093,8 @@ where
         // Start iteration.
         if self.backward.is_none() {
             let root_ptr = self.root.load(Acquire, self.guard);
-            if let Some(root_ref) = root_ptr.as_ref() {
-                if let Some(rev_iter) = root_ref.max(self.guard) {
+            if let Some(root) = root_ptr.as_ref() {
+                if let Some(rev_iter) = root.max(self.guard) {
                     self.backward.replace(rev_iter);
                 }
             } else {
@@ -929,8 +1135,8 @@ where
         // Start iteration.
         if self.forward.is_none() {
             let root_ptr = self.root.load(Acquire, self.guard);
-            if let Some(root_ref) = root_ptr.as_ref() {
-                if let Some(iter) = root_ref.min(self.guard) {
+            if let Some(root) = root_ptr.as_ref() {
+                if let Some(iter) = root.min(self.guard) {
                     self.forward.replace(iter);
                 }
             } else {
@@ -969,6 +1175,16 @@ where
 impl<K, V> UnwindSafe for Iter<'_, '_, K, V> {}
 
 impl<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, 'g, K, V, Q, R> {
+    /// Returns the entry that the forward iterator points to.
+    pub fn get(&self) -> Option<(&'g K, &'g V)> {
+        self.forward.as_ref().and_then(LeafIter::get)
+    }
+
+    /// Returns the entry that the backward iterator points to.
+    pub fn get_back(&self) -> Option<(&'g K, &'g V)> {
+        self.backward.as_ref().and_then(LeafRevIter::get)
+    }
+
     #[inline]
     const fn new(
         root: &'t AtomicShared<Node<K, V>>,
@@ -1158,7 +1374,6 @@ where
 }
 
 impl<K, V, Q: ?Sized, R: RangeBounds<Q>> fmt::Debug for Range<'_, '_, K, V, Q, R> {
-    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Range")
             .field("forward_iter", &self.forward)
@@ -1242,4 +1457,16 @@ where
     Q: ?Sized,
     R: RangeBounds<Q> + UnwindSafe,
 {
+}
+
+impl<K, V> fmt::Debug for Proximity<'_, '_, K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exact(iter) => f.debug_tuple("Exact").field(iter).finish(),
+            Self::Between(iter) => f.debug_tuple("Between").field(iter).finish(),
+            Self::Smaller(iter) => f.debug_tuple("Smaller").field(iter).finish(),
+            Self::Larger(iter) => f.debug_tuple("Larger").field(iter).finish(),
+            Self::Empty => write!(f, "Empty"),
+        }
+    }
 }

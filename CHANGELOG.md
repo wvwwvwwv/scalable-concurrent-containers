@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.5.1
+
+* Implement `TreeIndex::locate` to locate the nearest key if the key is absent: [#203](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/203).
+
 3.5.0
 
 * Stabilize `DoubleEndedIterator` for `TreeIndex::{Iter, Range}`: [#217](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/217).

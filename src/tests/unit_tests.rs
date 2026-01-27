@@ -2404,7 +2404,7 @@ mod treeindex {
     use tokio::task;
 
     use super::common::R;
-    use crate::tree_index::{Iter, Range};
+    use crate::tree_index::{Iter, Proximity, Range};
     use crate::{Comparable, Equivalent, TreeIndex};
 
     static_assertions::assert_not_impl_any!(TreeIndex<Rc<String>, Rc<String>>: Send, Sync);
@@ -3285,6 +3285,69 @@ mod treeindex {
             for thread in threads {
                 assert!(thread.join().is_ok());
             }
+        }
+    }
+
+    #[test]
+    fn insert_locate_remove_sync() {
+        let (num_threads, range) = if cfg!(miri) { (2, 8) } else { (8, 1024) };
+        let repeat = if cfg!(miri) { 4 } else { 512 };
+        let offset = 7;
+        let tree: Arc<TreeIndex<usize, usize>> = Arc::new(TreeIndex::new());
+
+        for t in 0..num_threads {
+            // Fixed points.
+            assert!(
+                tree.insert_sync(offset + t * range, offset + t * range)
+                    .is_ok()
+            );
+        }
+
+        let barrier = Arc::new(Barrier::new(num_threads));
+        let mut threads = Vec::with_capacity(num_threads);
+        for t in 0..num_threads {
+            let (tree, barrier) = (tree.clone(), barrier.clone());
+            threads.push(thread::spawn(move || {
+                let first = offset + t * range;
+                barrier.wait();
+                for _ in 0..repeat {
+                    let guard = Guard::new();
+                    for k in (first + 1)..(first + range) {
+                        assert!(tree.insert_sync(k, k).is_ok());
+                    }
+                    let Proximity::Exact(iter) = tree.locate(&first, &guard) else {
+                        unreachable!("{:?}", tree.locate(&first, &guard));
+                    };
+                    assert_eq!(iter.get(), Some((&first, &first)));
+
+                    for key in (first + 1)..(first + range) {
+                        assert!(tree.remove_sync(&key));
+                        assert!(!tree.remove_sync(&key));
+                        assert!(tree.peek_with(&(first + 1), |_, _| ()).is_none());
+                        assert!(tree.peek_with(&key, |_, _| ()).is_none());
+
+                        if key != first + range - 1 {
+                            let Proximity::Between(iter) = tree.locate(&key, &guard) else {
+                                unreachable!();
+                            };
+                            assert_eq!(iter.get(), Some((&first, &first)));
+                            assert_eq!(iter.get_back(), Some((&(key + 1), &(key + 1))));
+                        }
+                    }
+                    let Proximity::Smaller(iter) = tree.locate(&usize::MAX, &guard) else {
+                        unreachable!();
+                    };
+                    assert!(*iter.get_back().unwrap().0 <= offset + num_threads * range);
+
+                    let Proximity::Larger(iter) = tree.locate(&0, &guard) else {
+                        unreachable!();
+                    };
+                    assert_eq!(*iter.get().unwrap().0, offset);
+                }
+            }));
+        }
+        for thread in threads {
+            assert!(thread.join().is_ok());
         }
     }
 
