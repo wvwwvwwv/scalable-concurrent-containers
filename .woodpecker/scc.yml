@@ -6,6 +6,8 @@ steps:
   test:
     when:
       event: [push, pull_request]
+      matrix:
+        RUST: stable
     image: rust
     environment:
       CARGO_TERM_COLOR: always
@@ -20,7 +22,7 @@ steps:
     when:
       event: [push, pull_request]
       matrix:
-        RUST: nightly
+        RUST: stable
         platform: linux/amd64
     image: rust
     environment:

@@ -3,9 +3,10 @@
 
 ## Version 3
 
-3.4.17
+3.5.0
 
-* Minor `TreeIndex::{Iter, Range}` performance improvements.
+* Stabilize `DoubleEndedIterator` for `TreeIndex::{Iter, Range}`: [#217](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/217).
+* `TreeIndex::{Iter, Range}` performance improvements.
 
 3.4.16
 
