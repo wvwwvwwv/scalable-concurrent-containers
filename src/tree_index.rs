@@ -1009,8 +1009,13 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     /// assert_eq!(iter.get(), None);
     /// ```
     #[inline]
-    pub fn get(&self) -> Option<(&'g K, &'g V)> {
-        self.forward.as_ref().and_then(LeafIter::get)
+    #[must_use]
+    pub const fn get(&self) -> Option<(&'g K, &'g V)> {
+        if let Some(iter) = self.forward.as_ref() {
+            iter.get()
+        } else {
+            None
+        }
     }
 
     /// Returns the entry that the backward iterator points to.
@@ -1034,8 +1039,58 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     /// assert_eq!(iter.get_back(), None);
     /// ```
     #[inline]
-    pub fn get_back(&self) -> Option<(&'g K, &'g V)> {
-        self.backward.as_ref().and_then(LeafRevIter::get)
+    #[must_use]
+    pub const fn get_back(&self) -> Option<(&'g K, &'g V)> {
+        if let Some(rev_iter) = self.backward.as_ref() {
+            rev_iter.get()
+        } else {
+            None
+        }
+    }
+
+    /// Changes the direction of the iterator if only one end of the iterator is open.
+    ///
+    /// Returns `false` if the iterator is already bidirectional.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// use sdd::Guard;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///
+    /// assert!(treeindex.insert_sync(1, 2).is_ok());
+    /// assert!(treeindex.insert_sync(2, 2).is_ok());
+    /// assert!(treeindex.insert_sync(3, 2).is_ok());
+    ///
+    /// let guard = Guard::new();
+    /// let mut iter = treeindex.iter(&guard);
+    /// assert_eq!(iter.next_back(), Some((&3, &2)));
+    /// assert_eq!(iter.next_back(), Some((&2, &2)));
+    /// assert!(iter.flip());
+    /// assert_eq!(iter.next(), Some((&3, &2)));
+    /// assert!(iter.flip());
+    /// assert_eq!(iter.next_back(), Some((&2, &2)));
+    /// assert_eq!(iter.next(), Some((&1, &2)));
+    /// assert!(!iter.flip());
+    /// ```
+    #[inline]
+    pub const fn flip(&mut self) -> bool {
+        if self.backward.is_none()
+            && let Some(forward) = self.forward.take()
+        {
+            self.backward = Some(forward.rev());
+            return true;
+        }
+        if self.forward.is_none()
+            && let Some(backward) = self.backward.take()
+        {
+            self.forward = Some(backward.rev());
+            return true;
+        }
+        self.forward.is_none() && self.backward.is_none()
     }
 
     #[inline]
@@ -1165,6 +1220,22 @@ where
     }
 }
 
+impl<'t, 'g, K, V, Q, R> From<Range<'t, 'g, K, V, Q, R>> for Iter<'t, 'g, K, V>
+where
+    Q: Comparable<K> + ?Sized,
+    R: RangeBounds<Q>,
+{
+    #[inline]
+    fn from(range: Range<'t, 'g, K, V, Q, R>) -> Self {
+        Self {
+            root: range.root,
+            forward: range.forward,
+            backward: range.backward,
+            guard: range.guard,
+        }
+    }
+}
+
 impl<K, V> FusedIterator for Iter<'_, '_, K, V>
 where
     K: 'static + Clone + Ord,
@@ -1175,16 +1246,6 @@ where
 impl<K, V> UnwindSafe for Iter<'_, '_, K, V> {}
 
 impl<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, 'g, K, V, Q, R> {
-    /// Returns the entry that the forward iterator points to.
-    pub fn get(&self) -> Option<(&'g K, &'g V)> {
-        self.forward.as_ref().and_then(LeafIter::get)
-    }
-
-    /// Returns the entry that the backward iterator points to.
-    pub fn get_back(&self) -> Option<(&'g K, &'g V)> {
-        self.backward.as_ref().and_then(LeafRevIter::get)
-    }
-
     #[inline]
     const fn new(
         root: &'t AtomicShared<Node<K, V>>,
@@ -1211,8 +1272,132 @@ where
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
+    /// Changes the direction of the range iterator if only one end of the iterator is open.
+    ///
+    /// Returns `false` if the range iterator is already bidirectional.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// use sdd::Guard;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///
+    /// assert!(treeindex.insert_sync(1, 2).is_ok());
+    /// assert!(treeindex.insert_sync(2, 2).is_ok());
+    /// assert!(treeindex.insert_sync(3, 2).is_ok());
+    /// assert!(treeindex.insert_sync(4, 2).is_ok());
+    ///
+    /// let guard = Guard::new();
+    /// let mut range = treeindex.range(1..4, &guard);
+    /// assert_eq!(range.next_back(), Some((&3, &2)));
+    /// assert_eq!(range.next_back(), Some((&2, &2)));
+    /// assert!(range.flip());
+    /// assert_eq!(range.next(), Some((&3, &2)));
+    /// assert!(range.flip());
+    /// assert_eq!(range.next_back(), Some((&2, &2)));
+    /// assert_eq!(range.next(), Some((&1, &2)));
+    /// assert!(!range.flip());
+    /// ```
+    #[inline]
+    pub fn flip(&mut self) -> bool {
+        if self.backward.is_none()
+            && let Some(forward) = self.forward.take()
+        {
+            let backward = forward.rev();
+            let min_key = backward.min_key();
+            self.backward = Some(backward);
+            self.check_upper_bound = false;
+            self.set_check_lower_bound(min_key);
+            return true;
+        }
+        if self.forward.is_none()
+            && let Some(backward) = self.backward.take()
+        {
+            let forward = backward.rev();
+            let max_key = forward.max_key();
+            self.forward = Some(forward);
+            self.check_lower_bound = false;
+            self.set_check_upper_bound(max_key);
+            return true;
+        }
+        self.forward.is_none() && self.backward.is_none()
+    }
+
+    /// Returns the entry that the forward iterator points to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// use sdd::Guard;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///
+    /// assert!(treeindex.insert_sync(1, 2).is_ok());
+    /// assert!(treeindex.insert_sync(2, 3).is_ok());
+    /// assert!(treeindex.insert_sync(4, 6).is_ok());
+    /// assert!(treeindex.insert_sync(8, 12).is_ok());
+    ///
+    /// let guard = Guard::new();
+    /// let mut range = treeindex.range(3..=4, &guard);
+    /// assert_eq!(range.next(), Some((&4, &6)));
+    /// assert_eq!(range.get(), Some((&4, &6)));
+    /// assert_eq!(range.next(), None);
+    /// assert_eq!(range.get(), None);
+    /// ```
+    #[inline]
+    pub fn get(&self) -> Option<(&'g K, &'g V)> {
+        self.forward.as_ref().and_then(|iter| {
+            if let Some(entry) = iter.get() {
+                if !self.check_upper_bound || self.check_upper_bound(entry.0) {
+                    return Some(entry);
+                }
+            }
+            None
+        })
+    }
+
+    /// Returns the entry that the backward iterator points to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// use sdd::Guard;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///
+    /// assert!(treeindex.insert_sync(1, 2).is_ok());
+    /// assert!(treeindex.insert_sync(2, 3).is_ok());
+    /// assert!(treeindex.insert_sync(4, 6).is_ok());
+    /// assert!(treeindex.insert_sync(8, 12).is_ok());
+    ///
+    /// let guard = Guard::new();
+    /// let mut range = treeindex.range(3..=4, &guard);
+    /// assert_eq!(range.next_back(), Some((&4, &6)));
+    /// assert_eq!(range.get_back(), Some((&4, &6)));
+    /// assert_eq!(range.next_back(), None);
+    /// assert_eq!(range.get_back(), None);
+    /// ```
+    #[inline]
+    pub fn get_back(&self) -> Option<(&'g K, &'g V)> {
+        self.backward.as_ref().and_then(|rev_iter| {
+            if let Some(entry) = rev_iter.get() {
+                if !self.check_lower_bound || self.check_lower_bound(entry.0) {
+                    return Some(entry);
+                }
+            }
+            None
+        })
+    }
+
+    /// Starts forward iteration.
     fn start_forward(&mut self) -> Option<(&'g K, &'g V)> {
-        // Start iteration.
         let root_ptr = self.root.load(Acquire, self.guard);
         if let Some(root) = root_ptr.as_ref() {
             let mut leaf_iter = match self.bounds.start_bound() {
@@ -1249,8 +1434,8 @@ where
         None
     }
 
+    /// Starts backward iteration.
     fn start_backward(&mut self) -> Option<(&'g K, &'g V)> {
-        // Start iteration.
         let root_ptr = self.root.load(Acquire, self.guard);
         if let Some(root) = root_ptr.as_ref() {
             let mut leaf_iter = match self.bounds.end_bound() {
@@ -1288,6 +1473,7 @@ where
         None
     }
 
+    /// Moves to the next entry without checking the bounds.
     #[inline]
     fn forward_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
         if self.forward.is_none() {
@@ -1310,6 +1496,7 @@ where
         None
     }
 
+    /// Moves to the prev entry without checking the bounds.
     #[inline]
     fn backward_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
         if self.backward.is_none() {
@@ -1371,6 +1558,24 @@ where
         }
         None
     }
+
+    /// Checks the lower bound.
+    fn check_lower_bound(&self, k: &K) -> bool {
+        match self.bounds.start_bound() {
+            Excluded(key) => key.compare(k).is_lt(),
+            Included(key) => key.compare(k).is_le(),
+            Unbounded => true,
+        }
+    }
+
+    /// Checks the upper bound.
+    fn check_upper_bound(&self, k: &K) -> bool {
+        match self.bounds.end_bound() {
+            Excluded(key) => key.compare(k).is_gt(),
+            Included(key) => key.compare(k).is_ge(),
+            Unbounded => true,
+        }
+    }
 }
 
 impl<K, V, Q: ?Sized, R: RangeBounds<Q>> fmt::Debug for Range<'_, '_, K, V, Q, R> {
@@ -1394,15 +1599,8 @@ where
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         if let Some(entry) = self.backward_unbounded() {
-            if self.check_lower_bound {
-                let result = match self.bounds.start_bound() {
-                    Excluded(key) => key.compare(entry.0).is_lt(),
-                    Included(key) => key.compare(entry.0).is_le(),
-                    Unbounded => true,
-                };
-                if !result {
-                    return None;
-                }
+            if self.check_lower_bound && !self.check_lower_bound(entry.0) {
+                return None;
             }
             if self.forward.is_none() {
                 return Some(entry);
@@ -1424,15 +1622,8 @@ where
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         if let Some(entry) = self.forward_unbounded() {
-            if self.check_upper_bound {
-                let result = match self.bounds.end_bound() {
-                    Excluded(key) => key.compare(entry.0).is_gt(),
-                    Included(key) => key.compare(entry.0).is_ge(),
-                    Unbounded => true,
-                };
-                if !result {
-                    return None;
-                }
+            if self.check_upper_bound && !self.check_upper_bound(entry.0) {
+                return None;
             }
             if self.backward.is_none() {
                 return Some(entry);
