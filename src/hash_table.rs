@@ -2,6 +2,7 @@ pub mod bucket;
 pub mod bucket_array;
 
 use std::hash::{BuildHasher, Hash};
+use std::hint::spin_loop;
 use std::mem::forget;
 use std::ops::Deref;
 use std::ptr::{self, NonNull, from_ref};
@@ -1323,6 +1324,7 @@ where
             return;
         } else if self.minimum_capacity_var().load(Relaxed) >= RESIZING {
             // The table is being resized.
+            spin_loop();
             return;
         }
 
@@ -1377,6 +1379,7 @@ where
             .is_err()
         {
             // The bucket array is being replaced with a new one.
+            spin_loop();
             return;
         }
         let _lock_guard = ExitGuard::new((), |()| {
