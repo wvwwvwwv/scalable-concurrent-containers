@@ -1050,7 +1050,7 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
 
     /// Changes the direction of the iterator if only one end of the iterator is open.
     ///
-    /// Returns `false` if the iterator is already bidirectional.
+    /// Returns `false` if the iterator is already bidirectional or was exhausted.
     ///
     /// # Examples
     ///
@@ -1072,19 +1072,23 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     /// assert!(iter.flip());
     /// assert_eq!(iter.next(), Some((&3, &2)));
     /// assert!(iter.flip());
+    ///
     /// assert_eq!(iter.next_back(), Some((&2, &2)));
     /// assert_eq!(iter.next(), Some((&1, &2)));
+    /// assert!(iter.next().is_none());
     /// assert!(!iter.flip());
     /// ```
     #[inline]
     pub const fn flip(&mut self) -> bool {
         if self.backward.is_none()
+            && self.get().is_some()
             && let Some(forward) = self.forward.take()
         {
             self.backward = Some(forward.rev());
             return true;
         }
         if self.forward.is_none()
+            && self.get_back().is_some()
             && let Some(backward) = self.backward.take()
         {
             self.forward = Some(backward.rev());
@@ -1272,60 +1276,6 @@ where
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
-    /// Changes the direction of the range iterator if only one end of the iterator is open.
-    ///
-    /// Returns `false` if the range iterator is already bidirectional.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
-    ///
-    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
-    ///
-    /// assert!(treeindex.insert_sync(1, 2).is_ok());
-    /// assert!(treeindex.insert_sync(2, 2).is_ok());
-    /// assert!(treeindex.insert_sync(3, 2).is_ok());
-    /// assert!(treeindex.insert_sync(4, 2).is_ok());
-    ///
-    /// let guard = Guard::new();
-    /// let mut range = treeindex.range(1..4, &guard);
-    /// assert_eq!(range.next_back(), Some((&3, &2)));
-    /// assert_eq!(range.next_back(), Some((&2, &2)));
-    /// assert!(range.flip());
-    /// assert_eq!(range.next(), Some((&3, &2)));
-    /// assert!(range.flip());
-    /// assert_eq!(range.next_back(), Some((&2, &2)));
-    /// assert_eq!(range.next(), Some((&1, &2)));
-    /// assert!(!range.flip());
-    /// ```
-    #[inline]
-    pub fn flip(&mut self) -> bool {
-        if self.backward.is_none()
-            && let Some(forward) = self.forward.take()
-        {
-            let backward = forward.rev();
-            let min_key = backward.min_key();
-            self.backward = Some(backward);
-            self.check_upper_bound = false;
-            self.set_check_lower_bound(min_key);
-            return true;
-        }
-        if self.forward.is_none()
-            && let Some(backward) = self.backward.take()
-        {
-            let forward = backward.rev();
-            let max_key = forward.max_key();
-            self.forward = Some(forward);
-            self.check_lower_bound = false;
-            self.set_check_upper_bound(max_key);
-            return true;
-        }
-        self.forward.is_none() && self.backward.is_none()
-    }
-
     /// Returns the entry that the forward iterator points to.
     ///
     /// # Examples
@@ -1394,6 +1344,64 @@ where
             }
             None
         })
+    }
+
+    /// Changes the direction of the range iterator if only one end of the iterator is open.
+    ///
+    /// Returns `false` if the range iterator is already bidirectional or was exhausted.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// use sdd::Guard;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///
+    /// assert!(treeindex.insert_sync(1, 2).is_ok());
+    /// assert!(treeindex.insert_sync(2, 2).is_ok());
+    /// assert!(treeindex.insert_sync(3, 2).is_ok());
+    /// assert!(treeindex.insert_sync(4, 2).is_ok());
+    ///
+    /// let guard = Guard::new();
+    /// let mut range = treeindex.range(1..4, &guard);
+    /// assert_eq!(range.next_back(), Some((&3, &2)));
+    /// assert_eq!(range.next_back(), Some((&2, &2)));
+    /// assert!(range.flip());
+    /// assert_eq!(range.next(), Some((&3, &2)));
+    /// assert!(range.flip());
+    ///
+    /// assert_eq!(range.next_back(), Some((&2, &2)));
+    /// assert_eq!(range.next(), Some((&1, &2)));
+    /// assert!(range.next().is_none());
+    /// assert!(!range.flip());
+    /// ```
+    #[inline]
+    pub fn flip(&mut self) -> bool {
+        if self.backward.is_none()
+            && self.get().is_some()
+            && let Some(forward) = self.forward.take()
+        {
+            let backward = forward.rev();
+            let min_key = backward.min_key();
+            self.backward = Some(backward);
+            self.check_upper_bound = false;
+            self.set_check_lower_bound(min_key);
+            return true;
+        }
+        if self.forward.is_none()
+            && self.get_back().is_some()
+            && let Some(backward) = self.backward.take()
+        {
+            let forward = backward.rev();
+            let max_key = forward.max_key();
+            self.forward = Some(forward);
+            self.check_lower_bound = false;
+            self.set_check_upper_bound(max_key);
+            return true;
+        }
+        self.forward.is_none() && self.backward.is_none()
     }
 
     /// Starts forward iteration.

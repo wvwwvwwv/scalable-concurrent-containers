@@ -2760,6 +2760,7 @@ mod treeindex {
                     prev = *key;
                 }
                 assert!(de_iter.next().is_none());
+                assert!(!de_iter.flip());
             } else {
                 let mut prev = 0;
                 for (key, ()) in de_iter.by_ref() {
@@ -2767,6 +2768,7 @@ mod treeindex {
                     prev = *key;
                 }
                 assert!(de_iter.next_back().is_none());
+                assert!(!de_iter.flip());
             }
         }
     }
@@ -2814,6 +2816,7 @@ mod treeindex {
                     prev = *key;
                 }
                 assert!(de_range.next().is_none());
+                assert!(!de_range.flip());
             } else {
                 let mut prev = 0;
                 for (key, ()) in de_range.by_ref() {
@@ -2821,6 +2824,7 @@ mod treeindex {
                     prev = *key;
                 }
                 assert!(de_range.next_back().is_none());
+                assert!(!de_range.flip());
             }
         }
     }
