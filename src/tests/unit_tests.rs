@@ -2749,6 +2749,8 @@ mod treeindex {
         }
         assert!(de_iter.next().is_none());
         assert!(de_iter.next_back().is_none());
+        assert_eq!(tree.iter(&guard).rev().count(), workload_size);
+        assert_eq!(tree.iter(&guard).rev().rev().count(), workload_size);
 
         // Only one end of the iterator was exhausted.
         for rev in [true, false] {
@@ -2805,6 +2807,14 @@ mod treeindex {
         }
         assert!(de_range.next().is_none());
         assert!(de_range.next_back().is_none());
+        assert_eq!(
+            tree.range(0..=usize::MAX, &guard).rev().count(),
+            workload_size
+        );
+        assert_eq!(
+            tree.range(..usize::MAX, &guard).rev().rev().count(),
+            workload_size
+        );
 
         // Only one end of the iterator was exhausted.
         for rev in [true, false] {

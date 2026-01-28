@@ -24,7 +24,7 @@ use super::hash_table::{HashTable, LockedBucket};
 /// Scalable asynchronous/concurrent hash index.
 ///
 /// [`HashIndex`] is an asynchronous/concurrent hash map data structure optimized for parallel read
-/// operations. The key characteristics of [`HashIndex`] are similar to that of
+/// operations. The key characteristics of [`HashIndex`] are similar to those of
 /// [`HashMap`](super::HashMap) except its read operations are lock-free.
 ///
 /// ## The key differences between [`HashIndex`] and [`HashMap`](crate::HashMap).
@@ -39,7 +39,7 @@ use super::hash_table::{HashTable, LockedBucket};
 /// * The expected number of atomic write operations required for an operation on a single key: 2.
 /// * The expected number of atomic variables accessed during a single key operation: 2.
 /// * The number of entries managed by a single bucket without a linked list: 32.
-/// * The expected maximum linked list length when resize is triggered: log(capacity) / 8.
+/// * The expected maximum linked list length when a resize is triggered: log(capacity) / 8.
 ///
 /// ## Unwind safety
 ///

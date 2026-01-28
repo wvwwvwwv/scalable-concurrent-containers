@@ -25,7 +25,7 @@ use node::Node;
 
 /// Scalable asynchronous/concurrent B-plus tree.
 ///
-/// [`TreeIndex`] is a asynchronous/concurrent B-plus tree variant optimized for read operations.
+/// [`TreeIndex`] is an asynchronous/concurrent B-plus tree variant optimized for read operations.
 /// Read operations, such as read iteration over entries, are neither blocked nor interrupted by
 /// other threads or tasks. Write operations, such as insert and remove, do not block if structural
 /// changes are not required.
@@ -1067,6 +1067,7 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     ///
     /// let guard = Guard::new();
     /// let mut iter = treeindex.iter(&guard);
+    ///
     /// assert_eq!(iter.next_back(), Some((&3, &2)));
     /// assert_eq!(iter.next_back(), Some((&2, &2)));
     /// assert!(iter.flip());
@@ -1366,6 +1367,7 @@ where
     ///
     /// let guard = Guard::new();
     /// let mut range = treeindex.range(1..4, &guard);
+    ///
     /// assert_eq!(range.next_back(), Some((&3, &2)));
     /// assert_eq!(range.next_back(), Some((&2, &2)));
     /// assert!(range.flip());
