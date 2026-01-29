@@ -1134,6 +1134,22 @@ where
     }
 }
 
+impl<K, V> Clone for Iter<'_, '_, K, V>
+where
+    K: 'static + Clone + Ord,
+    V: 'static,
+{
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            root: self.root,
+            forward: self.forward.as_ref().map(LeafIter::clone),
+            backward: self.backward.as_ref().map(LeafRevIter::clone),
+            guard: self.guard,
+        }
+    }
+}
+
 impl<K, V> fmt::Debug for Iter<'_, '_, K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Iter")
@@ -1584,6 +1600,28 @@ where
             Excluded(key) => key.compare(k).is_gt(),
             Included(key) => key.compare(k).is_ge(),
             Unbounded => true,
+        }
+    }
+}
+
+impl<K, V, Q, R> Clone for Range<'_, '_, K, V, Q, R>
+where
+    K: 'static + Clone + Ord,
+    V: 'static,
+    Q: Comparable<K> + ?Sized,
+    R: Clone + RangeBounds<Q>,
+{
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            root: self.root,
+            forward: self.forward.as_ref().map(LeafIter::clone),
+            backward: self.backward.as_ref().map(LeafRevIter::clone),
+            bounds: self.bounds.clone(),
+            check_upper_bound: self.check_upper_bound,
+            check_lower_bound: self.check_lower_bound,
+            guard: self.guard,
+            query: PhantomData,
         }
     }
 }

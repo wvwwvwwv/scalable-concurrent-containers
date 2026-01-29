@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.5.3
+
+* Implement `Clone` for `HashIndex::Iter` and `TreeIndex::{Iter, Range}`.
+
 3.5.2
 
 * Add `TreeIndex::{Iter, Range}::{get, get_back, flip}`.

@@ -2075,6 +2075,24 @@ where
     }
 }
 
+impl<K, V, H> Clone for Iter<'_, K, V, H>
+where
+    K: Eq + Hash,
+    H: BuildHasher,
+{
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            hashindex: self.hashindex,
+            bucket_array: self.bucket_array,
+            index: self.index,
+            bucket: self.bucket,
+            entry_ptr: self.entry_ptr.clone(),
+            guard: self.guard,
+        }
+    }
+}
+
 impl<K, V, H> Debug for Iter<'_, K, V, H>
 where
     K: Eq + Hash,
