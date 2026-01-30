@@ -50,6 +50,13 @@ fn sample() {
             b * BUCKET_LEN,
             (to_f64(estimation) / to_f64(b * BUCKET_LEN)) * 100.0
         );
+        let fc = b.min(256);
+        let estimation: usize = buckets.iter().take(fc).sum::<usize>() * (b / fc);
+        println!(
+            "(max(C, 256)) Num buckets: {b}, sample size: {fc}, entries: {}, estimation: {estimation}, accuracy: {:.4}%",
+            b * BUCKET_LEN,
+            (to_f64(estimation) / to_f64(b * BUCKET_LEN)) * 100.0
+        );
     }
 }
 

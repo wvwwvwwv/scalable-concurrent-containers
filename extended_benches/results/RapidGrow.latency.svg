@@ -1,7 +1,7 @@
 <svg width="640" height="480" viewBox="0 0 640 480" xmlns="http://www.w3.org/2000/svg">
 <rect x="0" y="0" width="640" height="480" opacity="1" fill="#FFFFFF" stroke="none"/>
 <text x="320" y="15" dy="0.76em" text-anchor="middle" font-family="Fira Code" font-size="16.129032258064516" opacity="1" fill="#000000">
-RapidGrow.std: Latency
+RapidGrow: Latency
 </text>
 <line opacity="0.1" stroke="#000000" stroke-width="1" x1="80" y1="429" x2="80" y2="36"/>
 <line opacity="0.1" stroke="#000000" stroke-width="1" x1="90" y1="429" x2="90" y2="36"/>
@@ -276,9 +276,9 @@ Latency
 2000 ns
 </text>
 <polyline fill="none" opacity="1" stroke="#000000" stroke-width="1" points="560,36 565,36 "/>
-<polyline fill="none" opacity="1" stroke="#0000FF" stroke-width="1" points="80,392 110,353 151,368 192,357 232,367 273,348 314,349 355,361 395,349 436,327 477,331 518,311 559,328 "/>
-<polyline fill="none" opacity="1" stroke="#FF0000" stroke-width="1" points="80,392 110,382 151,373 192,363 232,366 273,363 314,359 355,362 395,349 436,331 477,312 518,326 559,299 "/>
-<polyline fill="none" opacity="1" stroke="#00FF00" stroke-width="1" points="80,168 110,71 151,59 192,58 232,39 273,42 314,36 355,36 395,36 436,36 477,36 518,36 559,36 "/>
+<polyline fill="none" opacity="1" stroke="#0000FF" stroke-width="1" points="80,399 110,399 151,380 192,379 232,377 273,376 314,373 355,374 395,366 436,351 477,343 518,336 559,368 "/>
+<polyline fill="none" opacity="1" stroke="#FF0000" stroke-width="1" points="80,400 110,380 151,380 192,379 232,379 273,378 314,376 355,376 395,374 436,359 477,355 518,339 559,344 "/>
+<polyline fill="none" opacity="1" stroke="#00FF00" stroke-width="1" points="80,179 110,65 151,57 192,44 232,36 273,37 314,36 355,36 395,36 436,36 477,36 518,36 559,36 "/>
 <rect x="85" y="41" width="118" height="63" opacity="0.8" fill="#FFFFFF" stroke="none"/>
 <rect x="85" y="41" width="118" height="63" opacity="1" fill="none" stroke="#000000"/>
 <text x="125" y="51" dy="0.76em" text-anchor="start" font-family="Fira Code" font-size="10.483870967741936" opacity="1" fill="#000000">
