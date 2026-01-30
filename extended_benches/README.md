@@ -1,4 +1,6 @@
-# Extended Benchmarks for SCC: a fork of [`conc-map-bench`](https://github.com/xacrimon/conc-map-bench)
+# Multi-threaded Throughput Tests for SCC
+
+The benchmark tests are based on [`conc-map-bench`](https://github.com/xacrimon/conc-map-bench).
 
 ```
 Rust: 1.93 (RUSTFLAGS='-C target_feature=+avx2')
@@ -15,7 +17,7 @@ read  insert remove update
 
 | | |
 :-------------------------:|:-------------------------:
-![](results/ReadHeavy.throughput.svg) | ![](results/ReadHeavy.latency.svg)
+![](results_intel/ReadHeavy.throughput.svg) | ![](results_intel/ReadHeavy.latency.svg)
 
 ### Exchange
 
@@ -26,7 +28,7 @@ read  insert remove update
 
 | | |
 :-------------------------:|:-------------------------:
-![](results/Exchange.throughput.svg) | ![](results/Exchange.latency.svg)
+![](results_intel/Exchange.throughput.svg) | ![](results_intel/Exchange.latency.svg)
 
 ### Rapid Grow
 
@@ -37,4 +39,4 @@ read  insert remove update
 
 | | |
 :-------------------------:|:-------------------------:
-![](results/RapidGrow.throughput.svg) | ![](results/RapidGrow.latency.svg)
+![](results_intel/RapidGrow.throughput.svg) | ![](results_intel/RapidGrow.latency.svg)
