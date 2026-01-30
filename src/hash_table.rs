@@ -353,12 +353,7 @@ where
                 && bucket.len() >= BUCKET_LEN - 1
                 && current_array.initiate_sampling(hash)
             {
-                self.try_enlarge(
-                    current_array,
-                    bucket_index,
-                    bucket.len(),
-                    async_guard.guard(),
-                );
+                self.try_enlarge(current_array, bucket_index, async_guard.guard());
             }
             if let Some(writer) = Writer::lock_async(bucket, &async_guard).await {
                 return LockedBucket {
@@ -390,7 +385,7 @@ where
                 && bucket.len() >= BUCKET_LEN - 1
                 && current_array.initiate_sampling(hash)
             {
-                self.try_enlarge(current_array, bucket_index, bucket.len(), &guard);
+                self.try_enlarge(current_array, bucket_index, &guard);
             }
 
             if let Some(writer) = Writer::lock_sync(bucket) {
@@ -771,7 +766,7 @@ where
                 && bucket.len() >= BUCKET_LEN - 1
                 && current_array.initiate_sampling(hash)
             {
-                self.try_enlarge(current_array, bucket_index, bucket.len(), guard);
+                self.try_enlarge(current_array, bucket_index, guard);
                 bucket = current_array.bucket(bucket_index);
             }
 
@@ -1248,51 +1243,38 @@ where
         }
     }
 
-    /// Tries to enlarge [`HashTable`] if the estimated load factor is greater than `13/16`.
-    fn try_enlarge(
-        &self,
-        current_array: &BucketArray<K, V, L, TYPE>,
-        index: usize,
-        mut num_entries: usize,
-        guard: &Guard,
-    ) {
+    /// Tries to enlarge [`HashTable`].
+    fn try_enlarge(&self, current_array: &BucketArray<K, V, L, TYPE>, index: usize, guard: &Guard) {
         if !current_array.has_linked_array() {
-            // Try to grow if the estimated load factor is greater than `13/16`.
-            let threshold = current_array.small_sample_size() * (BUCKET_LEN / 16) * 13;
-            if num_entries > threshold
-                || (1..current_array.small_sample_size()).any(|i| {
-                    num_entries += current_array
-                        .bucket((index + i) % current_array.len())
-                        .len();
-                    num_entries > threshold
-                })
-            {
-                self.try_resize(current_array, guard);
+            let sample_size = current_array.small_sample_size();
+            let sample_capacity = sample_size * BUCKET_LEN;
+            let mut num_entries = 0;
+            for i in 0..sample_size {
+                let bucket = current_array.bucket((index + i) % current_array.len());
+                num_entries += bucket.len();
+                if BucketArray::<K, V, L, TYPE>::need_enlarge(sample_capacity, num_entries) {
+                    self.try_resize(current_array, guard);
+                    break;
+                }
             }
         }
     }
 
-    /// Tries to shrink the [`HashTable`] to fit the estimated number of entries it to optimize the
-    /// storage.
+    /// Tries to shrink the [`HashTable`] to fit.
     fn try_shrink(&self, current_array: &BucketArray<K, V, L, TYPE>, index: usize, guard: &Guard) {
-        if !current_array.has_linked_array() {
-            let minimum_capacity = self.minimum_capacity();
-            if current_array.num_slots() > minimum_capacity {
-                // Try to shrink if the estimated load factor is less than `1/8`.
-                let shrink_threshold = current_array.small_sample_size() * BUCKET_LEN / 8;
-                let mut num_entries = 0;
-                for i in 0..current_array.small_sample_size() {
-                    let bucket = current_array.bucket((index + i) % current_array.len());
-                    num_entries += bucket.len();
-                    if num_entries >= shrink_threshold {
-                        // Early exit.
-                        return;
-                    }
-                }
-                if num_entries <= shrink_threshold {
-                    self.try_resize(current_array, guard);
+        if !current_array.has_linked_array() && current_array.num_slots() > self.minimum_capacity()
+        {
+            let sample_size = current_array.small_sample_size();
+            let sample_capacity = sample_size * BUCKET_LEN;
+            let mut num_entries = 0;
+            for i in 0..sample_size {
+                let bucket = current_array.bucket((index + i) % current_array.len());
+                num_entries += bucket.len();
+                if !BucketArray::<K, V, L, TYPE>::need_shrink(sample_capacity, num_entries) {
+                    return;
                 }
             }
+            self.try_resize(current_array, guard);
         }
     }
 
@@ -1316,17 +1298,12 @@ where
 
         let minimum_capacity = self.minimum_capacity();
         let maximum_capacity = self.maximum_capacity();
+        let estimation = Self::sample(current_array, current_array.large_sample_size());
         let capacity = current_array.num_slots();
-        let estimated_num_entries = Self::sample(current_array, current_array.large_sample_size());
-        let new_capacity = BucketArray::<K, V, L, TYPE>::optimal_capacity(
-            capacity,
-            estimated_num_entries,
-            minimum_capacity,
-            maximum_capacity,
-        );
 
-        let try_resize = new_capacity != capacity;
-        let try_drop_table = estimated_num_entries == 0 && minimum_capacity == 0;
+        let try_resize = BucketArray::<K, V, L, TYPE>::need_enlarge(capacity, estimation)
+            || BucketArray::<K, V, L, TYPE>::need_shrink(capacity, estimation);
+        let try_drop_table = estimation == 0 && minimum_capacity == 0;
         if !try_resize && !try_drop_table {
             // Nothing to do.
             return;
@@ -1388,11 +1365,10 @@ where
             }
         } else if try_resize {
             // Recheck the sampling result before allocating a new bucket array.
-            let estimated_num_entries =
-                Self::sample(current_array, current_array.full_sample_size());
+            let estimation = Self::sample(current_array, current_array.full_sample_size());
             let new_capacity = BucketArray::<K, V, L, TYPE>::optimal_capacity(
                 capacity,
-                estimated_num_entries,
+                estimation,
                 minimum_capacity,
                 maximum_capacity,
             );

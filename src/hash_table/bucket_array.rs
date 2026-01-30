@@ -121,6 +121,19 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         BUCKET_LEN << 1
     }
 
+    /// Returns `true` if the bucket array needs to be enlarged.
+    pub(crate) const fn need_enlarge(capacity: usize, num_entries: usize) -> bool {
+        // When the load factor is greater than `13/16`; `~10%` of buckets are expected to have
+        // overflow buckets.
+        num_entries > (capacity / 16) * 13
+    }
+
+    /// Returns `true` if the bucket array needs to be shrunk.
+    pub(crate) const fn need_shrink(capacity: usize, num_entries: usize) -> bool {
+        // When the load factor is less than `1/8`.
+        num_entries < capacity / 8
+    }
+
     /// Returns the optimal capacity.
     #[inline]
     pub(crate) fn optimal_capacity(
@@ -129,14 +142,10 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         minimum_capacity: usize,
         maximum_capacity: usize,
     ) -> usize {
-        if capacity < minimum_capacity || num_entries >= (capacity / 16) * 13 {
-            // Double the capacity if the estimated load factor is equal to or greater than
-            // `13/16`; `~10%` of buckets are expected to have overflow buckets.
+        if capacity < minimum_capacity || Self::need_enlarge(capacity, num_entries) {
             if capacity == maximum_capacity {
-                // Do not resize if the capacity cannot be increased.
                 capacity
             } else {
-                // Double `new_capacity` until the expected load factor becomes `~0.4`.
                 let mut new_capacity = minimum_capacity.next_power_of_two().max(capacity);
                 while new_capacity / 2 < num_entries {
                     if new_capacity >= maximum_capacity {
@@ -146,8 +155,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 }
                 new_capacity
             }
-        } else if num_entries <= capacity / 8 {
-            // Shrink to fit if the estimated load factor is equal to or less than `1/8`.
+        } else if Self::need_shrink(capacity, num_entries) {
             (num_entries * 2)
                 .max(minimum_capacity)
                 .max(Self::minimum_capacity())
