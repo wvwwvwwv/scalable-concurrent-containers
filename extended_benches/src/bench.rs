@@ -1,5 +1,4 @@
 use std::collections::hash_map::RandomState;
-use std::hash::BuildHasher;
 use std::iter;
 use std::{fmt::Debug, io};
 
@@ -7,20 +6,6 @@ use bustle::*;
 use structopt::StructOpt;
 
 use crate::{adapters::*, record::Record, workloads};
-
-#[derive(Debug)]
-pub enum HasherKind {
-    Std,
-    AHash,
-}
-
-fn parse_hasher_kind(hasher: &str) -> Result<HasherKind, &str> {
-    match hasher {
-        "std" => Ok(HasherKind::Std),
-        "ahash" => Ok(HasherKind::AHash),
-        _ => Err("invalid hasher, must be one of 'std' or 'ahash'"),
-    }
-}
 
 #[derive(Debug, StructOpt)]
 pub struct Options {
@@ -30,8 +15,6 @@ pub struct Options {
     pub operations: f64,
     #[structopt(long)]
     pub threads: Option<Vec<u32>>,
-    #[structopt(short, long, parse(try_from_str = parse_hasher_kind))]
-    pub hasher: HasherKind,
     #[structopt(long)]
     pub skip: Option<Vec<String>>, // TODO: use just `Vec<String>`.
     #[structopt(long)]
@@ -87,18 +70,8 @@ where
 }
 
 fn run(options: &Options, h: &mut Handler) {
-    match options.hasher {
-        HasherKind::Std => run_hasher_variant::<RandomState>(options, h),
-        HasherKind::AHash => run_hasher_variant::<ahash::RandomState>(options, h),
-    }
-}
-
-fn run_hasher_variant<H>(options: &Options, h: &mut Handler)
-where
-    H: Default + Clone + Send + Sync + BuildHasher + 'static,
-{
-    case::<SccHashIndex<u64, H>>("SccHashIndex", options, h);
-    case::<SccHashMap<u64, H>>("SccHashMap", options, h);
+    case::<SccHashIndex<u64, RandomState>>("SccHashIndex", options, h);
+    case::<SccHashMap<u64, RandomState>>("SccHashMap", options, h);
     case::<SccTreeIndex<u64>>("SccTreeIndex", options, h);
 }
 

@@ -35,38 +35,20 @@ update 10%
 
 Rust: 1.93 (RUSTFLAGS='-C target_feature=+avx2') / OS: SLES 15 SP7 / CPU: Intel(R) Xeon(R) Gold 6448H (24 cores, 48 threads)
 
-## Read Heavy (std hasher)
+## Read Heavy
 
 | | |
 :-------------------------:|:-------------------------:
-![](results/ReadHeavy.std.throughput.svg) | ![](results/ReadHeavy.std.latency.svg)
+![](results/ReadHeavy.throughput.svg) | ![](results/ReadHeavy.latency.svg)
 
-### Exchange (std hasher)
-
-| | |
-:-------------------------:|:-------------------------:
-![](results/Exchange.std.throughput.svg) | ![](results/Exchange.std.latency.svg)
-
-### Rapid Grow (std hasher)
+### Exchange
 
 | | |
 :-------------------------:|:-------------------------:
-![](results/RapidGrow.std.throughput.svg) | ![](results/RapidGrow.std.latency.svg)
+![](results/Exchange.throughput.svg) | ![](results/Exchange.latency.svg)
 
-### Read Heavy (ahash)
-
-| | |
-:-------------------------:|:-------------------------:
-![](results/ReadHeavy.ahash.throughput.svg) | ![](results/ReadHeavy.ahash.latency.svg)
-
-### Exchange (ahash)
+### Rapid Grow
 
 | | |
 :-------------------------:|:-------------------------:
-![](results/Exchange.ahash.throughput.svg) | ![](results/Exchange.ahash.latency.svg)
-
-### Rapid Grow (ahash)
-
-| | |
-:-------------------------:|:-------------------------:
-![](results/RapidGrow.ahash.throughput.svg) | ![](results/RapidGrow.ahash.latency.svg)
+![](results/RapidGrow.throughput.svg) | ![](results/RapidGrow.latency.svg)
