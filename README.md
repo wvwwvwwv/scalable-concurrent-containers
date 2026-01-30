@@ -332,6 +332,6 @@ The expected tail latency of a distribution of latencies of 1048576 insertion op
 
 ### [`HashMap`](#hashmap), [`HashIndex`](#hashindex), and [`TreeIndex`](#treeindex) Throughput
 
-- [Results on Intel Xeon (48 cores, avx2)](https://codeberg.org/wvwwvwwv/conc-map-bench).
+- [Results on Intel Xeon (48 cores, avx2)](extended_benches/README.md).
 
 ## [Changelog](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/src/branch/main/CHANGELOG.md)

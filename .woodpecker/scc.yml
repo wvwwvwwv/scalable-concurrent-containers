@@ -15,6 +15,7 @@ steps:
       - rustup default $RUST
       - cargo test
       - cargo test -p examples
+      - cargo test -p extended_benches
       - cargo test -p extended_tests
       - cargo test --release
       - cargo test --release -p examples
