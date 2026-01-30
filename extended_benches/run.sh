@@ -1,8 +1,6 @@
-#!/usr/bin/env bash
-
 set -x
 
-BIN=./target/release/conc-map-bench
+BIN=../target/release/extended_benches
 OUT=./results
 
 RUSTFLAGS='-C target_feature=+avx2' cargo build --release
@@ -25,8 +23,15 @@ function bench {
     fi
 }
 
+function plot {
+    cat "$OUT/$1.csv" | "$BIN" plot "$OUT" "$1"
+}
+
 bench ReadHeavy
+plot ReadHeavy
 bench Exchange
+plot Exchange
 bench RapidGrow
+plot RapidGrow
 
 date
