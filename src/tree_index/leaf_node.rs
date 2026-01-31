@@ -550,15 +550,13 @@ where
         });
 
         let low_key_leaf = Shared::new(Leaf::new());
-        let high_key_leaf = Leaf::new();
+        let mut high_key_leaf = None;
         let is_full = self.children.is_full();
 
         // Need to freeze new leaves before making them reachable.
-        let frozen_low = low_key_leaf.freeze();
-        let frozen_high = high_key_leaf.freeze();
-        debug_assert!(frozen_low && frozen_high);
+        let frozen = low_key_leaf.freeze();
+        debug_assert!(frozen);
 
-        let mut is_high_key_leaf_empty = true;
         if !target.distribute(|k, v, i, b, l| {
             if b < l && is_full {
                 // E.g., `b == 2, l == 2`, then `i` can be as large as `1`: `high_key_leaf` is not
@@ -570,8 +568,13 @@ where
             if i < b {
                 low_key_leaf.insert_unchecked(k.clone(), v, i);
             } else {
+                let high_key_leaf = high_key_leaf.get_or_insert_with(|| {
+                    let new_leaf = Shared::new(Leaf::new());
+                    let frozen = new_leaf.freeze();
+                    debug_assert!(frozen);
+                    new_leaf
+                });
                 high_key_leaf.insert_unchecked(k.clone(), v, i - b);
-                is_high_key_leaf_empty = false;
             }
             true
         }) {
@@ -590,32 +593,8 @@ where
         low_key_leaf.lock.lock_sync();
         let low_key_leaf_lock = &low_key_leaf.get_guarded_ref(guard).lock;
 
-        if is_high_key_leaf_empty {
-            // Unfreeze the leaf; it now takes ownership of the copied values.
-            let unfrozen_low = low_key_leaf.unfreeze();
-            debug_assert!(unfrozen_low);
-
-            target.replace_link(
-                |prev_next, next_prev, prev_ptr, next_ptr| {
-                    low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
-                    low_key_leaf.next.store(next_ptr.cast_mut(), Relaxed);
-                    if let Some(prev_next) = prev_next {
-                        prev_next.store(low_key_leaf.as_ptr().cast_mut(), Release);
-                    }
-                    if let Some(next_prev) = next_prev {
-                        next_prev.store(low_key_leaf.as_ptr().cast_mut(), Release);
-                    }
-                    // From here, `Iter` can reach the new leaf.
-                },
-                guard,
-            );
-
-            full_leaf.swap((Some(low_key_leaf), Tag::None), Release);
-            let released = low_key_leaf_lock.release_lock();
-            debug_assert!(released);
-        } else {
+        if let Some(high_key_leaf) = high_key_leaf {
             let low_key_max = low_key_leaf.max_key().unwrap().clone();
-            let high_key_leaf = Shared::new(high_key_leaf);
 
             // Unfreeze the leaves; those leaves now take ownership of the copied values.
             let unfrozen_low = low_key_leaf.unfreeze();
@@ -656,6 +635,29 @@ where
 
             full_leaf.swap((Some(high_key_leaf), Tag::None), Release);
             let released = high_key_leaf_lock.release_lock();
+            debug_assert!(released);
+        } else {
+            // Unfreeze the leaf; it now takes ownership of the copied values.
+            let unfrozen_low = low_key_leaf.unfreeze();
+            debug_assert!(unfrozen_low);
+
+            target.replace_link(
+                |prev_next, next_prev, prev_ptr, next_ptr| {
+                    low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
+                    low_key_leaf.next.store(next_ptr.cast_mut(), Relaxed);
+                    if let Some(prev_next) = prev_next {
+                        prev_next.store(low_key_leaf.as_ptr().cast_mut(), Release);
+                    }
+                    if let Some(next_prev) = next_prev {
+                        next_prev.store(low_key_leaf.as_ptr().cast_mut(), Release);
+                    }
+                    // From here, `Iter` can reach the new leaf.
+                },
+                guard,
+            );
+
+            full_leaf.swap((Some(low_key_leaf), Tag::None), Release);
+            let released = low_key_leaf_lock.release_lock();
             debug_assert!(released);
         }
 

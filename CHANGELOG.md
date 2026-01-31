@@ -3,9 +3,13 @@
 
 ## Version 3
 
+3.5.5
+
+* Minor `TreeIndex::insert*` performance improvements: reduce the number of `memcpy`.
+
 3.5.4
 
-* Optimize the `Hash*` resizing strategy.
+* Optimize the `Hash*` resizing strategy: reduce performance fluctuations by more accurately estimating the number of entries.
 
 3.5.3
 

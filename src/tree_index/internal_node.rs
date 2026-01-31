@@ -10,7 +10,7 @@ use super::leaf::{
     Array, ArrayIter, ArrayRevIter, InsertResult, Iter, Leaf, RemoveResult, RevIter,
 };
 use super::leaf_node::Locker as LeafNodeLocker;
-use super::leaf_node::{LeafNode, RemoveRangeState};
+use super::leaf_node::RemoveRangeState;
 use super::node::Node;
 use crate::Comparable;
 use crate::async_helper::TryWait;
@@ -559,8 +559,11 @@ where
                     async_wait.try_wait(&target.lock);
                     return Err(());
                 };
-                let low_key_node = InternalNode::new();
-                let high_key_node = InternalNode::new();
+                let low_key_node = Shared::new(Node::new_internal_node());
+                let Node::Internal(low_key_internal_node) = low_key_node.as_ref() else {
+                    return Ok(false);
+                };
+                let mut high_key_node = None;
                 let mut low_i = 0;
                 let mut boundary_key = None;
                 let mut high_i = 0;
@@ -573,12 +576,12 @@ where
                     }
                     if low_i < boundary {
                         if low_i == boundary - 1 {
-                            low_key_node
+                            low_key_internal_node
                                 .unbounded_child
                                 .swap((Some(child), Tag::None), Relaxed);
                             boundary_key.replace(k.clone());
                         } else {
-                            low_key_node.children.insert_unchecked(
+                            low_key_internal_node.children.insert_unchecked(
                                 k.clone(),
                                 AtomicShared::from(child),
                                 low_i,
@@ -588,7 +591,12 @@ where
                     } else if is_full {
                         return false;
                     } else {
-                        high_key_node.children.insert_unchecked(
+                        let high_key_node = high_key_node
+                            .get_or_insert_with(|| Shared::new(Node::new_internal_node()));
+                        let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
+                            return false;
+                        };
+                        high_key_internal_node.children.insert_unchecked(
                             k.clone(),
                             AtomicShared::from(child),
                             high_i,
@@ -600,38 +608,34 @@ where
                     return Ok(false);
                 }
 
-                let high_key_node_empty =
-                    if high_i == 0 && low_key_node.unbounded_child.is_null(Relaxed) {
-                        low_key_node.unbounded_child.swap(
-                            (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
-                            Relaxed,
-                        );
-                        true
-                    } else if is_full {
-                        return Ok(false);
-                    } else {
-                        high_key_node.unbounded_child.swap(
-                            (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
-                            Relaxed,
-                        );
-                        false
-                    };
-
-                debug_assert!(!low_key_node.unbounded_child.is_null(Relaxed));
-                if high_key_node_empty {
-                    full_node.swap(
-                        (Some(Shared::new(Node::Internal(low_key_node))), Tag::None),
-                        AcqRel,
+                if high_i == 0 && low_key_internal_node.unbounded_child.is_null(Relaxed) {
+                    low_key_internal_node.unbounded_child.swap(
+                        (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
+                        Relaxed,
                     );
-                } else if let Some(key) = boundary_key {
-                    let high_key_node = Shared::new(Node::Internal(high_key_node));
-                    let result = self
-                        .children
-                        .insert(key, AtomicShared::new(Node::Internal(low_key_node)));
+                } else if is_full {
+                    return Ok(false);
+                } else {
+                    let high_key_node =
+                        high_key_node.get_or_insert_with(|| Shared::new(Node::new_internal_node()));
+                    let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
+                        return Err(());
+                    };
+                    high_key_internal_node.unbounded_child.swap(
+                        (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
+                        Relaxed,
+                    );
+                }
+
+                debug_assert!(!low_key_internal_node.unbounded_child.is_null(Relaxed));
+                if let Some(key) = boundary_key
+                    && let Some(high_key_node) = high_key_node
+                {
+                    let result = self.children.insert(key, AtomicShared::from(low_key_node));
                     debug_assert!(matches!(result, InsertResult::Success));
                     full_node.swap((Some(high_key_node), Tag::None), Release);
                 } else {
-                    return Ok(false);
+                    full_node.swap((Some(low_key_node), Tag::None), AcqRel);
                 }
 
                 locker.unlock_retire();
@@ -641,8 +645,11 @@ where
                     async_wait.try_wait(&target.lock);
                     return Err(());
                 };
-                let low_key_node = LeafNode::new();
-                let high_key_node = LeafNode::new();
+                let low_key_node = Shared::new(Node::new_leaf_node());
+                let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
+                    return Ok(false);
+                };
+                let mut high_key_node = None;
                 let mut low_i = 0;
                 let mut boundary_key = None;
                 let mut high_i = 0;
@@ -652,12 +659,12 @@ where
                     };
                     if low_i < boundary {
                         if low_i == boundary - 1 {
-                            low_key_node
+                            low_key_leaf_node
                                 .unbounded_child
                                 .swap((Some(child), Tag::None), Relaxed);
                             boundary_key.replace(k.clone());
                         } else {
-                            low_key_node.children.insert_unchecked(
+                            low_key_leaf_node.children.insert_unchecked(
                                 k.clone(),
                                 AtomicShared::from(child),
                                 low_i,
@@ -667,7 +674,12 @@ where
                     } else if is_full {
                         return false;
                     } else {
-                        high_key_node.children.insert_unchecked(
+                        let high_key_node =
+                            high_key_node.get_or_insert_with(|| Shared::new(Node::new_leaf_node()));
+                        let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
+                            return false;
+                        };
+                        high_key_leaf_node.children.insert_unchecked(
                             k.clone(),
                             AtomicShared::from(child),
                             high_i,
@@ -679,38 +691,36 @@ where
                     return Ok(false);
                 }
 
-                let high_key_node_empty =
-                    if high_i == 0 && low_key_node.unbounded_child.is_null(Relaxed) {
-                        low_key_node.unbounded_child.swap(
-                            (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
-                            Relaxed,
-                        );
-                        true
-                    } else if is_full {
-                        return Ok(false);
-                    } else {
-                        high_key_node.unbounded_child.swap(
-                            (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
-                            Relaxed,
-                        );
-                        false
-                    };
-
-                debug_assert!(!low_key_node.unbounded_child.is_null(Relaxed));
-                if high_key_node_empty {
-                    full_node.swap(
-                        (Some(Shared::new(Node::Leaf(low_key_node))), Tag::None),
-                        AcqRel,
+                if high_i == 0 && low_key_leaf_node.unbounded_child.is_null(Relaxed) {
+                    low_key_leaf_node.unbounded_child.swap(
+                        (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
+                        Relaxed,
                     );
-                } else if let Some(key) = boundary_key {
-                    let high_key_node = Shared::new(Node::Leaf(high_key_node));
-                    let result = self
-                        .children
-                        .insert(key, AtomicShared::new(Node::Leaf(low_key_node)));
+                    true
+                } else if is_full {
+                    return Ok(false);
+                } else {
+                    let high_key_node =
+                        high_key_node.get_or_insert_with(|| Shared::new(Node::new_leaf_node()));
+                    let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
+                        return Err(());
+                    };
+                    high_key_leaf_node.unbounded_child.swap(
+                        (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
+                        Relaxed,
+                    );
+                    false
+                };
+
+                debug_assert!(!low_key_leaf_node.unbounded_child.is_null(Relaxed));
+                if let Some(key) = boundary_key
+                    && let Some(high_key_node) = high_key_node
+                {
+                    let result = self.children.insert(key, AtomicShared::from(low_key_node));
                     debug_assert!(matches!(result, InsertResult::Success));
                     full_node.swap((Some(high_key_node), Tag::None), Release);
                 } else {
-                    return Ok(false);
+                    full_node.swap((Some(low_key_node), Tag::None), AcqRel);
                 }
 
                 locker.unlock_retire();
