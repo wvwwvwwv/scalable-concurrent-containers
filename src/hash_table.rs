@@ -134,7 +134,8 @@ where
     fn allocate_bucket_array<'g>(&self, guard: &'g Guard) -> &'g BucketArray<K, V, L, TYPE> {
         unsafe {
             let capacity = self.minimum_capacity();
-            let allocated = Shared::new_unchecked(BucketArray::new(capacity, AtomicShared::null()));
+            let allocated =
+                Shared::new_with_unchecked(|| BucketArray::new(capacity, AtomicShared::null()));
             match self.bucket_array_var().compare_exchange(
                 Ptr::null(),
                 (Some(allocated), Tag::None),
@@ -1374,10 +1375,12 @@ where
             );
             if new_capacity != capacity {
                 let new_bucket_array = unsafe {
-                    Shared::new_unchecked(BucketArray::<K, V, L, TYPE>::new(
-                        new_capacity,
-                        (*self.bucket_array_var()).clone(Relaxed, guard),
-                    ))
+                    Shared::new_with_unchecked(|| {
+                        BucketArray::<K, V, L, TYPE>::new(
+                            new_capacity,
+                            (*self.bucket_array_var()).clone(Relaxed, guard),
+                        )
+                    })
                 };
                 self.bucket_array_var()
                     .swap((Some(new_bucket_array), Tag::None), Release);

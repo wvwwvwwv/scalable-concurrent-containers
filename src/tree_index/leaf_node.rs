@@ -27,6 +27,8 @@ pub struct LeafNode<K, V> {
     pub(super) children: Array<K, AtomicShared<Leaf<K, V>>>,
     /// [`Lock`] to protect the [`LeafNode`].
     pub(super) lock: Lock,
+    /// Reserved [`Leaf`] for future use.
+    pub(super) reserved_leaf: AtomicShared<Leaf<K, V>>,
 }
 
 /// [`Locker`] holds exclusive ownership of a [`LeafNode`].
@@ -57,6 +59,7 @@ impl<K, V> LeafNode<K, V> {
             unbounded_child: AtomicShared::null(),
             children: Array::new(),
             lock: Lock::default(),
+            reserved_leaf: AtomicShared::null(),
         }
     }
 
@@ -315,7 +318,7 @@ where
             if unbounded_ptr.is_null() {
                 match self.unbounded_child.compare_exchange(
                     Ptr::null(),
-                    (Some(Shared::new(Leaf::new())), Tag::None),
+                    (Some(Shared::new_with(Leaf::new)), Tag::None),
                     AcqRel,
                     Acquire,
                     guard,
@@ -519,6 +522,7 @@ where
     /// # Errors
     ///
     /// Returns an error if locking failed or the full leaf node was changed.
+    #[allow(clippy::too_many_lines)]
     fn split_leaf<W: TryWait>(
         &self,
         full_leaf_ptr: Ptr<Leaf<K, V>>,
@@ -549,7 +553,14 @@ where
             target.unfreeze();
         });
 
-        let low_key_leaf = Shared::new(Leaf::new());
+        // Try to get a leaf instance from the reserved leaf slot.
+        let low_key_leaf = self
+            .reserved_leaf
+            .swap((None, Tag::None), Acquire)
+            .0
+            .unwrap_or_else(|| Shared::new_with(Leaf::new));
+        debug_assert!(low_key_leaf.is_empty());
+
         let mut high_key_leaf = None;
         let is_full = self.children.is_full();
 
@@ -568,7 +579,7 @@ where
                 low_key_leaf.insert_unchecked(k, unsafe { ptr::from_ref(v).read() }, i);
             } else {
                 let high_key_leaf = high_key_leaf.get_or_insert_with(|| {
-                    let new_leaf = Shared::new(Leaf::new());
+                    let new_leaf = Shared::new_with(Leaf::new);
                     new_leaf.freeze();
                     new_leaf
                 });
@@ -576,6 +587,9 @@ where
             }
             true
         }) {
+            low_key_leaf.force_clear();
+            self.reserved_leaf
+                .swap((Some(low_key_leaf), Tag::None), Release);
             return Ok(false);
         }
 
@@ -636,8 +650,8 @@ where
             debug_assert!(released);
         } else {
             // Unfreeze the leaf; it now takes ownership of the copied values.
-            let unfrozen_low = low_key_leaf.unfreeze();
-            debug_assert!(unfrozen_low);
+            let unfrozen = low_key_leaf.unfreeze();
+            debug_assert!(unfrozen);
 
             target.replace_link(
                 |prev_next, next_prev, prev_ptr, next_ptr| {

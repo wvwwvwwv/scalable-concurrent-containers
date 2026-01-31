@@ -230,7 +230,7 @@ where
                     }
                 } else if let Err((Some(new_node), _)) = self.root.compare_exchange(
                     Ptr::null(),
-                    (Some(Shared::new(Node::new_leaf_node())), Tag::None),
+                    (Some(Shared::new_with(Node::new_leaf_node)), Tag::None),
                     AcqRel,
                     Acquire,
                     &Guard::new(),
@@ -287,7 +287,7 @@ where
                 }
             } else if let Err((Some(new_node), _)) = self.root.compare_exchange(
                 Ptr::null(),
-                (Some(Shared::new(Node::new_leaf_node())), Tag::None),
+                (Some(Shared::new_with(Node::new_leaf_node)), Tag::None),
                 AcqRel,
                 Acquire,
                 &Guard::new(),

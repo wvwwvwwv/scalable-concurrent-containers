@@ -5,7 +5,7 @@
 
 3.5.5
 
-* Minor `TreeIndex::insert*` performance improvements: reduce the number of `memcpy`.
+* Minor `memcpy` optimizations.
 
 3.5.4
 

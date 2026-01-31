@@ -203,15 +203,15 @@ where
     ) {
         if let Some(old_root) = root_ptr.get_shared() {
             let new_root = if old_root.is_retired() {
-                Some(Shared::new(Node::new_leaf_node()))
+                Some(Shared::new_with(Node::new_leaf_node))
             } else {
-                let mut internal_node = Node::new_internal_node();
-                let Node::Internal(node) = &mut internal_node else {
+                let internal_node = Shared::new_with(Node::new_internal_node);
+                let Node::Internal(node) = internal_node.as_ref() else {
                     return;
                 };
                 node.unbounded_child
                     .swap((Some(old_root), Tag::None), Relaxed);
-                Some(Shared::new(internal_node))
+                Some(internal_node)
             };
             // Updates the pointer before unlocking the root.
             if let Err((Some(new_root), _)) =

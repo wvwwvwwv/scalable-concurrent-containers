@@ -28,6 +28,8 @@ pub struct InternalNode<K, V> {
     pub(super) children: Array<K, AtomicShared<Node<K, V>>>,
     /// [`Lock`] to protect the [`InternalNode`].
     pub(super) lock: Lock,
+    /// Reserved [`Node`] for future use.
+    pub(super) reserved_node: AtomicShared<Node<K, V>>,
 }
 
 /// [`Locker`] holds exclusive ownership of an [`InternalNode`].
@@ -43,6 +45,7 @@ impl<K, V> InternalNode<K, V> {
             unbounded_child: AtomicShared::null(),
             children: Array::new(),
             lock: Lock::default(),
+            reserved_node: AtomicShared::null(),
         }
     }
 
@@ -555,19 +558,26 @@ where
         let is_full = self.children.is_full();
         match target {
             Node::Internal(target) => {
-                let Some(locker) = Locker::try_lock(target) else {
+                let Some(target_locker) = Locker::try_lock(target) else {
                     async_wait.try_wait(&target.lock);
                     return Err(());
                 };
-                let low_key_node = Shared::new(Node::new_internal_node());
+
+                // Try to get a node instance from the reserved node slot.
+                let low_key_node = self
+                    .reserved_node
+                    .swap((None, Tag::None), Acquire)
+                    .0
+                    .unwrap_or_else(|| Shared::new_with(Node::new_internal_node));
                 let Node::Internal(low_key_internal_node) = low_key_node.as_ref() else {
+                    // Technically, unreachable.
                     return Ok(false);
                 };
                 let mut high_key_node = None;
                 let mut low_i = 0;
                 let mut boundary_key = None;
                 let mut high_i = 0;
-                if !target.children.distribute(|k, v, _, boundary, _| {
+                let distributed = target.children.distribute(|k, v, _, boundary, _| {
                     let Some(child) = v.get_shared(Acquire, guard) else {
                         return true;
                     };
@@ -592,7 +602,7 @@ where
                         return false;
                     } else {
                         let high_key_node = high_key_node
-                            .get_or_insert_with(|| Shared::new(Node::new_internal_node()));
+                            .get_or_insert_with(|| Shared::new_with(Node::new_internal_node));
                         let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
                             return false;
                         };
@@ -604,20 +614,30 @@ where
                         high_i += 1;
                     }
                     true
-                }) {
-                    return Ok(false);
-                }
+                });
 
-                if high_i == 0 && low_key_internal_node.unbounded_child.is_null(Relaxed) {
+                if !distributed
+                    || (is_full
+                        && (high_i != 0 || !low_key_internal_node.unbounded_child.is_null(Relaxed)))
+                {
+                    // No space for an additional child node.
+                    drop(target_locker);
+                    low_key_internal_node.children.force_clear();
+                    low_key_internal_node
+                        .unbounded_child
+                        .swap((None, Tag::None), Release);
+                    self.reserved_node
+                        .swap((Some(low_key_node), Tag::None), Release);
+                    return Ok(false);
+                } else if high_i == 0 && low_key_internal_node.unbounded_child.is_null(Relaxed) {
+                    // The target will be replaced with `low_key_node`.
                     low_key_internal_node.unbounded_child.swap(
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
-                } else if is_full {
-                    return Ok(false);
                 } else {
-                    let high_key_node =
-                        high_key_node.get_or_insert_with(|| Shared::new(Node::new_internal_node()));
+                    let high_key_node = high_key_node
+                        .get_or_insert_with(|| Shared::new_with(Node::new_internal_node));
                     let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
                         return Err(());
                     };
@@ -626,6 +646,12 @@ where
                         Relaxed,
                     );
                 }
+
+                // `low_key_internal_node` inherits the reserved leaf.
+                low_key_internal_node.reserved_node.swap(
+                    target.reserved_node.swap((None, Tag::None), Acquire),
+                    Release,
+                );
 
                 debug_assert!(!low_key_internal_node.unbounded_child.is_null(Relaxed));
                 if let Some(key) = boundary_key
@@ -638,22 +664,29 @@ where
                     full_node.swap((Some(low_key_node), Tag::None), AcqRel);
                 }
 
-                locker.unlock_retire();
+                target_locker.unlock_retire();
             }
             Node::Leaf(target) => {
-                let Some(locker) = LeafNodeLocker::try_lock(target) else {
+                let Some(target_locker) = LeafNodeLocker::try_lock(target) else {
                     async_wait.try_wait(&target.lock);
                     return Err(());
                 };
-                let low_key_node = Shared::new(Node::new_leaf_node());
+
+                // Try to get a node instance from the reserved node slot.
+                let low_key_node = self
+                    .reserved_node
+                    .swap((None, Tag::None), Acquire)
+                    .0
+                    .unwrap_or_else(|| Shared::new_with(Node::new_leaf_node));
                 let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
+                    // Technically, unreachable.
                     return Ok(false);
                 };
                 let mut high_key_node = None;
                 let mut low_i = 0;
                 let mut boundary_key = None;
                 let mut high_i = 0;
-                if !target.children.distribute(|k, v, _, boundary, _| {
+                let distributed = target.children.distribute(|k, v, _, boundary, _| {
                     let Some(child) = v.get_shared(Acquire, guard) else {
                         return true;
                     };
@@ -674,8 +707,8 @@ where
                     } else if is_full {
                         return false;
                     } else {
-                        let high_key_node =
-                            high_key_node.get_or_insert_with(|| Shared::new(Node::new_leaf_node()));
+                        let high_key_node = high_key_node
+                            .get_or_insert_with(|| Shared::new_with(Node::new_leaf_node));
                         let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
                             return false;
                         };
@@ -687,21 +720,30 @@ where
                         high_i += 1;
                     }
                     true
-                }) {
-                    return Ok(false);
-                }
+                });
 
-                if high_i == 0 && low_key_leaf_node.unbounded_child.is_null(Relaxed) {
+                if !distributed
+                    || (is_full
+                        && (high_i != 0 || !low_key_leaf_node.unbounded_child.is_null(Relaxed)))
+                {
+                    // No space for an additional child node.
+                    drop(target_locker);
+                    low_key_leaf_node.children.force_clear();
+                    low_key_leaf_node
+                        .unbounded_child
+                        .swap((None, Tag::None), Release);
+                    self.reserved_node
+                        .swap((Some(low_key_node), Tag::None), Release);
+                    return Ok(false);
+                } else if high_i == 0 && low_key_leaf_node.unbounded_child.is_null(Relaxed) {
+                    // The target will be replaced with `low_key_node`.
                     low_key_leaf_node.unbounded_child.swap(
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
-                    true
-                } else if is_full {
-                    return Ok(false);
                 } else {
                     let high_key_node =
-                        high_key_node.get_or_insert_with(|| Shared::new(Node::new_leaf_node()));
+                        high_key_node.get_or_insert_with(|| Shared::new_with(Node::new_leaf_node));
                     let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
                         return Err(());
                     };
@@ -709,8 +751,13 @@ where
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
-                    false
-                };
+                }
+
+                // `low_key_leaf_node` inherits the reserved leaf.
+                low_key_leaf_node.reserved_leaf.swap(
+                    target.reserved_leaf.swap((None, Tag::None), Acquire),
+                    Release,
+                );
 
                 debug_assert!(!low_key_leaf_node.unbounded_child.is_null(Relaxed));
                 if let Some(key) = boundary_key
@@ -723,7 +770,7 @@ where
                     full_node.swap((Some(low_key_node), Tag::None), AcqRel);
                 }
 
-                locker.unlock_retire();
+                target_locker.unlock_retire();
             }
         }
 
@@ -861,9 +908,11 @@ mod test {
                 unbounded_child: AtomicShared::new(Node::new_leaf_node()),
                 children: Array::new(),
                 lock: Lock::default(),
+                reserved_node: AtomicShared::null(),
             })),
             children: Array::new(),
             lock: Lock::default(),
+            reserved_node: AtomicShared::null(),
         }
     }
 

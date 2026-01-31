@@ -1229,20 +1229,24 @@ impl<K, V> LinkedBucket<K, V> {
     /// Creates an empty [`LinkedBucket`].
     #[inline]
     fn new(next: Option<Shared<LinkedBucket<K, V>>>) -> Shared<Self> {
-        let mut bucket = Self {
-            metadata: Metadata {
-                occupied_bitmap: AtomicU32::default(),
-                removed_bitmap: AtomicU32::default(),
-                partial_hash_array: UnsafeCell::new(Default::default()),
-                link: AtomicShared::default(),
-            },
-            prev_link: AtomicPtr::default(),
-            data_block: DataBlock::new(),
-        };
-        if let Some(next) = next {
-            bucket.metadata.link = AtomicShared::from(next);
+        unsafe {
+            Shared::new_with_unchecked(|| {
+                let mut bucket = Self {
+                    metadata: Metadata {
+                        occupied_bitmap: AtomicU32::default(),
+                        removed_bitmap: AtomicU32::default(),
+                        partial_hash_array: UnsafeCell::new(Default::default()),
+                        link: AtomicShared::default(),
+                    },
+                    prev_link: AtomicPtr::default(),
+                    data_block: DataBlock::new(),
+                };
+                if let Some(next) = next {
+                    bucket.metadata.link = AtomicShared::from(next);
+                }
+                bucket
+            })
         }
-        unsafe { Shared::new_unchecked(bucket) }
     }
 }
 
