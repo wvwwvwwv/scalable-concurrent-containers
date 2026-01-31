@@ -554,8 +554,7 @@ where
         let is_full = self.children.is_full();
 
         // Need to freeze new leaves before making them reachable.
-        let frozen = low_key_leaf.freeze();
-        debug_assert!(frozen);
+        low_key_leaf.freeze();
 
         if !target.distribute(|k, v, i, b, l| {
             if b < l && is_full {
@@ -563,19 +562,17 @@ where
                 // needed.
                 return false;
             }
-            // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
+            let k = k.clone();
             if i < b {
-                let v = unsafe { ptr::from_ref(v).read() };
-                low_key_leaf.insert_unchecked(k.clone(), v, i);
+                // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
+                low_key_leaf.insert_unchecked(k, unsafe { ptr::from_ref(v).read() }, i);
             } else {
                 let high_key_leaf = high_key_leaf.get_or_insert_with(|| {
                     let new_leaf = Shared::new(Leaf::new());
-                    let frozen = new_leaf.freeze();
-                    debug_assert!(frozen);
+                    new_leaf.freeze();
                     new_leaf
                 });
-                let v = unsafe { ptr::from_ref(v).read() };
-                high_key_leaf.insert_unchecked(k.clone(), v, i - b);
+                high_key_leaf.insert_unchecked(k, unsafe { ptr::from_ref(v).read() }, i - b);
             }
             true
         }) {
