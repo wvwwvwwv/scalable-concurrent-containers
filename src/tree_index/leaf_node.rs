@@ -564,8 +564,8 @@ where
                 return false;
             }
             // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
-            let v = unsafe { ptr::from_ref(v).read() };
             if i < b {
+                let v = unsafe { ptr::from_ref(v).read() };
                 low_key_leaf.insert_unchecked(k.clone(), v, i);
             } else {
                 let high_key_leaf = high_key_leaf.get_or_insert_with(|| {
@@ -574,6 +574,7 @@ where
                     debug_assert!(frozen);
                     new_leaf
                 });
+                let v = unsafe { ptr::from_ref(v).read() };
                 high_key_leaf.insert_unchecked(k.clone(), v, i - b);
             }
             true
