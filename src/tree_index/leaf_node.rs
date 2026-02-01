@@ -515,6 +515,14 @@ where
         Ok(num_leaves)
     }
 
+    /// Takes the reserved leaf.
+    pub(super) fn take_reserved_leaf(&self) -> Option<Shared<Leaf<K, V>>> {
+        if self.reserved_leaf.is_null(Relaxed) {
+            return None;
+        }
+        self.reserved_leaf.swap((None, Tag::None), Acquire).0
+    }
+
     /// Splits a full leaf.
     ///
     /// Returns `false` if the parent node needs to be split.
@@ -555,9 +563,7 @@ where
 
         // Try to get a leaf instance from the reserved leaf slot.
         let low_key_leaf = self
-            .reserved_leaf
-            .swap((None, Tag::None), Acquire)
-            .0
+            .take_reserved_leaf()
             .unwrap_or_else(|| Shared::new_with(Leaf::new));
         debug_assert!(low_key_leaf.is_empty());
 

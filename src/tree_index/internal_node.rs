@@ -519,6 +519,14 @@ where
         Ok(num_children)
     }
 
+    /// Takes the reserved node.
+    pub(super) fn take_reserved_node(&self) -> Option<Shared<Node<K, V>>> {
+        if self.reserved_node.is_null(Relaxed) {
+            return None;
+        }
+        self.reserved_node.swap((None, Tag::None), Acquire).0
+    }
+
     /// Splits a full node.
     ///
     /// Returns `false` if the parent node needs to be split.
@@ -565,9 +573,7 @@ where
 
                 // Try to get a node instance from the reserved node slot.
                 let low_key_node = self
-                    .reserved_node
-                    .swap((None, Tag::None), Acquire)
-                    .0
+                    .take_reserved_node()
                     .unwrap_or_else(|| Shared::new_with(Node::new_internal_node));
                 let Node::Internal(low_key_internal_node) = low_key_node.as_ref() else {
                     // Technically, unreachable.
@@ -680,9 +686,7 @@ where
 
                 // Try to get a node instance from the reserved node slot.
                 let low_key_node = self
-                    .reserved_node
-                    .swap((None, Tag::None), Acquire)
-                    .0
+                    .take_reserved_node()
                     .unwrap_or_else(|| Shared::new_with(Node::new_leaf_node));
                 let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
                     // Technically, unreachable.

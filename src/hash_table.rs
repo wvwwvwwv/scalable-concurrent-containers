@@ -204,18 +204,17 @@ where
     }
 
     /// Estimates the number of entries by sampling buckets at the end of the bucket array.
-    ///
-    /// By sampling buckets at the end of the bucket array, the effect of mutable iterators on
-    /// sampling is minimized.
     #[inline]
-    fn sample(current_array: &BucketArray<K, V, L, TYPE>, sample_size: usize) -> usize {
+    fn sample(
+        current_array: &BucketArray<K, V, L, TYPE>,
+        start_index: usize,
+        sample_size: usize,
+    ) -> usize {
         let mut num_entries = 0;
-        let array_len = current_array.len();
-        let start_index = array_len - sample_size;
-        for i in start_index..array_len {
+        for i in start_index..start_index + sample_size {
             num_entries += current_array.bucket(i).len();
         }
-        num_entries * (array_len / sample_size)
+        num_entries * (current_array.len() / sample_size)
     }
 
     /// Peeks an entry from the [`HashTable`].
@@ -1310,7 +1309,7 @@ where
 
         let minimum_capacity = self.minimum_capacity();
         let maximum_capacity = self.maximum_capacity();
-        let estimation = Self::sample(current_array, current_array.large_sample_size());
+        let estimation = Self::sample(current_array, 0, current_array.large_sample_size());
         let capacity = current_array.num_slots();
 
         let try_resize = BucketArray::<K, V, L, TYPE>::need_enlarge(capacity, estimation)
@@ -1377,7 +1376,15 @@ where
             }
         } else if try_resize {
             // Recheck the sampling result before allocating a new bucket array.
-            let estimation = Self::sample(current_array, current_array.full_sample_size());
+            //
+            // By sampling buckets at the end of the bucket array, the effect of mutable iterators
+            // on sampling is minimized.
+            let sample_size = current_array.full_sample_size();
+            let estimation = Self::sample(
+                current_array,
+                current_array.len() - sample_size,
+                sample_size,
+            );
             let new_capacity = BucketArray::<K, V, L, TYPE>::optimal_capacity(
                 capacity,
                 estimation,
