@@ -635,6 +635,12 @@ where
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
+
+                    // `low_key_internal_node` inherits the reserved node.
+                    low_key_internal_node.reserved_node.swap(
+                        target.reserved_node.swap((None, Tag::None), Acquire),
+                        Release,
+                    );
                 } else {
                     let high_key_node = high_key_node
                         .get_or_insert_with(|| Shared::new_with(Node::new_internal_node));
@@ -645,13 +651,13 @@ where
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
-                }
 
-                // `low_key_internal_node` inherits the reserved leaf.
-                low_key_internal_node.reserved_node.swap(
-                    target.reserved_node.swap((None, Tag::None), Acquire),
-                    Release,
-                );
+                    // `high_key_internal_node` inherits the reserved node.
+                    high_key_internal_node.reserved_node.swap(
+                        target.reserved_node.swap((None, Tag::None), Acquire),
+                        Release,
+                    );
+                }
 
                 debug_assert!(!low_key_internal_node.unbounded_child.is_null(Relaxed));
                 if let Some(key) = boundary_key
@@ -741,6 +747,12 @@ where
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
+
+                    // `low_key_leaf_node` inherits the reserved leaf.
+                    low_key_leaf_node.reserved_leaf.swap(
+                        target.reserved_leaf.swap((None, Tag::None), Acquire),
+                        Release,
+                    );
                 } else {
                     let high_key_node =
                         high_key_node.get_or_insert_with(|| Shared::new_with(Node::new_leaf_node));
@@ -751,13 +763,13 @@ where
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
-                }
 
-                // `low_key_leaf_node` inherits the reserved leaf.
-                low_key_leaf_node.reserved_leaf.swap(
-                    target.reserved_leaf.swap((None, Tag::None), Acquire),
-                    Release,
-                );
+                    // `high_key_leaf_node` inherits the reserved leaf.
+                    high_key_leaf_node.reserved_leaf.swap(
+                        target.reserved_leaf.swap((None, Tag::None), Acquire),
+                        Release,
+                    );
+                }
 
                 debug_assert!(!low_key_leaf_node.unbounded_child.is_null(Relaxed));
                 if let Some(key) = boundary_key
