@@ -5,7 +5,8 @@
 
 3.5.5
 
-* Minor `memcpy` optimizations.
+* Better `Hash*` resizing strategy: minimize any effect of mutable iterators on sampling.
+* Reduce the number of `memcpy` operations during `TreeIndex::insert*`.
 
 3.5.4
 

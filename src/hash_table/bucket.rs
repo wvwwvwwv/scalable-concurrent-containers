@@ -683,10 +683,9 @@ unsafe impl<K: Eq + Send + Sync, V: Send + Sync, L: LruList, const TYPE: char> S
 
 impl<K, V, const LEN: usize> DataBlock<K, V, LEN> {
     /// Creates a new [`DataBlock`].
-    #[allow(clippy::uninit_assumed_init)]
     #[inline]
     const fn new() -> DataBlock<K, V, LEN> {
-        DataBlock(unsafe { MaybeUninit::uninit().assume_init() })
+        DataBlock([const { UnsafeCell::new(MaybeUninit::uninit()) }; LEN])
     }
 
     /// Returns a pointer to the entry at the given index.
