@@ -579,21 +579,28 @@ where
                 // needed.
                 return false;
             }
-            let k = k.clone();
             if i < b {
                 // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
-                low_key_leaf.insert_unchecked(k, unsafe { ptr::from_ref(v).read() }, i);
+                low_key_leaf.insert_unchecked(
+                    unsafe { ptr::from_ref(k).read() },
+                    unsafe { ptr::from_ref(v).read() },
+                    i,
+                );
             } else {
                 let high_key_leaf = high_key_leaf.get_or_insert_with(|| {
                     let new_leaf = Shared::new_with(Leaf::new);
                     new_leaf.freeze();
                     new_leaf
                 });
-                high_key_leaf.insert_unchecked(k, unsafe { ptr::from_ref(v).read() }, i - b);
+                high_key_leaf.insert_unchecked(
+                    unsafe { ptr::from_ref(k).read() },
+                    unsafe { ptr::from_ref(v).read() },
+                    i - b,
+                );
             }
             true
         }) {
-            low_key_leaf.force_clear();
+            low_key_leaf.clear_all();
             self.reserved_leaf
                 .swap((Some(low_key_leaf), Tag::None), Release);
             return Ok(false);

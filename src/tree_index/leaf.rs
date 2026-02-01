@@ -580,8 +580,8 @@ impl<K, V> Array<K, V> {
         true
     }
 
-    /// Force-clears all the entries and its state.
-    pub(crate) fn force_clear(&self) {
+    /// Clears all the entries and its state.
+    pub(crate) fn clear_all(&self) {
         if needs_drop::<K>() || needs_drop::<V>() {
             let metadata = self.metadata.load(Acquire);
             let is_frozen = Dimension::is_frozen(metadata);
@@ -591,7 +591,9 @@ impl<K, V> Array<K, V> {
                     break;
                 }
                 let rank = DIMENSION.rank_first(mutable_metadata);
-                if rank != Dimension::uninit_rank() {
+                if rank != Dimension::uninit_rank()
+                    && (!is_frozen || rank == DIMENSION.removed_rank())
+                {
                     if needs_drop::<K>() {
                         unsafe {
                             (*self.entry_array.get()).0[i as usize]
@@ -599,7 +601,7 @@ impl<K, V> Array<K, V> {
                                 .drop_in_place();
                         }
                     }
-                    if needs_drop::<V>() && (!is_frozen || rank == DIMENSION.removed_rank()) {
+                    if needs_drop::<V>() {
                         // `self` being frozen means that reachable values have copied to another
                         // array, and they should not be dropped here.
                         unsafe {
@@ -1014,7 +1016,7 @@ impl<K, V> Drop for Array<K, V> {
     #[inline]
     fn drop(&mut self) {
         if needs_drop::<K>() || needs_drop::<V>() {
-            self.force_clear();
+            self.clear_all();
         }
     }
 }

@@ -628,7 +628,7 @@ where
                 {
                     // No space for an additional child node.
                     drop(target_locker);
-                    low_key_internal_node.children.force_clear();
+                    low_key_internal_node.children.clear_all();
                     low_key_internal_node
                         .unbounded_child
                         .swap((None, Tag::None), Release);
@@ -738,7 +738,7 @@ where
                 {
                     // No space for an additional child node.
                     drop(target_locker);
-                    low_key_leaf_node.children.force_clear();
+                    low_key_leaf_node.children.clear_all();
                     low_key_leaf_node
                         .unbounded_child
                         .swap((None, Tag::None), Release);
