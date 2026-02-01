@@ -432,10 +432,10 @@ impl<K, V> Array<K, V> {
     #[inline]
     pub(super) fn insert_unchecked(&self, key: K, val: V, index: usize) {
         debug_assert!(index < DIMENSION.num_entries as usize);
-        let metadata = self.metadata.load(Relaxed);
-        let new_metadata = DIMENSION.augment(metadata, index, index + 1);
         #[allow(clippy::cast_possible_truncation)]
         self.write(index as u8, key, val);
+        let metadata = self.metadata.load(Relaxed);
+        let new_metadata = DIMENSION.augment(metadata, index, index + 1);
         self.metadata.store(new_metadata, Release);
     }
 
