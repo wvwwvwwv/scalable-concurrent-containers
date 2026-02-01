@@ -49,6 +49,15 @@ impl<K, V> Node<K, V> {
             Self::Leaf(leaf_node) => leaf_node.is_retired(),
         }
     }
+
+    /// Freezes children nodes or leaves.
+    #[inline]
+    pub(super) fn freeze(&self) -> bool {
+        match &self {
+            Self::Internal(internal_node) => internal_node.children.freeze(),
+            Self::Leaf(leaf_node) => leaf_node.children.freeze(),
+        }
+    }
 }
 
 impl<K, V> Node<K, V>

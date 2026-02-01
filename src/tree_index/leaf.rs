@@ -426,15 +426,20 @@ impl<K, V> Array<K, V> {
         None
     }
 
-    /// Inserts a key value pair at the specified position without checking the metadata.
+    /// Inserts a key value pair at the specified position without checking the metadata when the
+    /// leaf is frozen.
     ///
     /// `rank` is calculated as `index + 1`.
     #[inline]
     pub(super) fn insert_unchecked(&self, key: K, val: V, index: usize) {
         debug_assert!(index < DIMENSION.num_entries as usize);
+
         #[allow(clippy::cast_possible_truncation)]
         self.write(index as u8, key, val);
+
         let metadata = self.metadata.load(Relaxed);
+        debug_assert!(Dimension::is_frozen(metadata));
+
         let new_metadata = DIMENSION.augment(metadata, index, index + 1);
         self.metadata.store(new_metadata, Release);
     }
@@ -1714,7 +1719,9 @@ mod test {
         assert!(matches!(leaf.insert(17, 11), InsertResult::Success));
 
         let leaf1 = Leaf::new();
+        leaf1.freeze();
         let leaf2 = Leaf::new();
+        leaf2.freeze();
         assert!(leaf.freeze());
         leaf.distribute(|k, v, i, b, _| {
             if i < b {
@@ -1724,6 +1731,8 @@ mod test {
             }
             true
         });
+        leaf1.unfreeze();
+        leaf2.unfreeze();
         assert_eq!(leaf1.search_entry(&11), Some((&11, &17)));
         assert_eq!(leaf1.search_entry(&17), Some((&17, &11)));
         assert!(leaf2.is_empty());

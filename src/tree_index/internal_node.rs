@@ -579,27 +579,37 @@ where
                     // Technically, unreachable.
                     return Ok(false);
                 };
+
+                // Need to freeze new nodes before making them reachable.
+                let frozen = low_key_internal_node.children.freeze();
+                debug_assert!(frozen);
+
                 let mut high_key_node = None;
                 let mut low_i = 0;
                 let mut boundary_key = None;
                 let mut high_i = 0;
                 let distributed = target.children.distribute(|k, v, _, boundary, _| {
-                    let Some(child) = v.get_shared(Acquire, guard) else {
-                        return true;
-                    };
-                    if child.is_retired() {
+                    if v.load(Acquire, guard)
+                        .as_ref()
+                        .is_some_and(Node::is_retired)
+                    {
+                        // See `post_remove` for this operation ordering.
+                        let result = target.children.remove_if(k, &mut |_| true);
+                        debug_assert_ne!(result, RemoveResult::Fail);
+                        v.swap((None, Tag::None), Release);
                         return true;
                     }
                     if low_i < boundary {
                         if low_i == boundary - 1 {
+                            // Need to adjust the reference count of  `v` before `target` is frozen.
                             low_key_internal_node
                                 .unbounded_child
-                                .swap((Some(child), Tag::None), Relaxed);
+                                .swap((v.get_shared(Acquire, guard), Tag::None), Relaxed);
                             boundary_key.replace(k.clone());
                         } else {
                             low_key_internal_node.children.insert_unchecked(
-                                k.clone(),
-                                AtomicShared::from(child),
+                                unsafe { ptr::from_ref(k).read() },
+                                unsafe { ptr::from_ref(v).read() },
                                 low_i,
                             );
                         }
@@ -607,14 +617,18 @@ where
                     } else if is_full {
                         return false;
                     } else {
-                        let high_key_node = high_key_node
-                            .get_or_insert_with(|| Shared::new_with(Node::new_internal_node));
+                        let high_key_node = high_key_node.get_or_insert_with(|| {
+                            let node = Shared::new_with(Node::new_internal_node);
+                            let frozen = node.freeze();
+                            debug_assert!(frozen);
+                            node
+                        });
                         let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
                             return false;
                         };
                         high_key_internal_node.children.insert_unchecked(
-                            k.clone(),
-                            AtomicShared::from(child),
+                            unsafe { ptr::from_ref(k).read() },
+                            unsafe { ptr::from_ref(v).read() },
                             high_i,
                         );
                         high_i += 1;
@@ -636,6 +650,11 @@ where
                         .swap((Some(low_key_node), Tag::None), Release);
                     return Ok(false);
                 } else if high_i == 0 && low_key_internal_node.unbounded_child.is_null(Relaxed) {
+                    // `low_key_internal_node` now owns the children.
+                    let unfrozen = low_key_internal_node.children.unfreeze();
+                    debug_assert!(unfrozen);
+                    debug_assert!(high_key_node.is_none());
+
                     // The target will be replaced with `low_key_node`.
                     low_key_internal_node.unbounded_child.swap(
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
@@ -643,26 +662,39 @@ where
                     );
 
                     // `low_key_internal_node` inherits the reserved node.
-                    low_key_internal_node.reserved_node.swap(
-                        target.reserved_node.swap((None, Tag::None), Acquire),
-                        Release,
-                    );
+                    low_key_internal_node
+                        .reserved_node
+                        .swap((target.take_reserved_node(), Tag::None), Release);
                 } else {
-                    let high_key_node = high_key_node
-                        .get_or_insert_with(|| Shared::new_with(Node::new_internal_node));
+                    let high_key_node = high_key_node.get_or_insert_with(|| {
+                        let node = Shared::new_with(Node::new_internal_node);
+                        let frozen = node.freeze();
+                        debug_assert!(frozen);
+                        node
+                    });
                     let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
                         return Err(());
                     };
+
+                    // New nodes now own the children.
+                    let unfrozen_low = low_key_internal_node.children.unfreeze();
+                    let unfrozen_high = high_key_internal_node.children.unfreeze();
+                    debug_assert!(unfrozen_low && unfrozen_high);
+
                     high_key_internal_node.unbounded_child.swap(
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
 
                     // `high_key_internal_node` inherits the reserved node.
-                    high_key_internal_node.reserved_node.swap(
-                        target.reserved_node.swap((None, Tag::None), Acquire),
-                        Release,
-                    );
+                    high_key_internal_node
+                        .reserved_node
+                        .swap((target.take_reserved_node(), Tag::None), Release);
+
+                    // Adjust the reference count of `low_key_internal_node.unbounded_child`.
+                    let unbounded_child =
+                        unsafe { ptr::from_ref(&low_key_internal_node.unbounded_child).read() };
+                    drop(unbounded_child);
                 }
 
                 debug_assert!(!low_key_internal_node.unbounded_child.is_null(Relaxed));
@@ -675,6 +707,10 @@ where
                 } else {
                     full_node.swap((Some(low_key_node), Tag::None), AcqRel);
                 }
+
+                // Ownership of entries has been transferred to the new internal nodes.
+                let frozen = target.children.freeze();
+                debug_assert!(frozen);
 
                 target_locker.unlock_retire();
             }
@@ -692,24 +728,27 @@ where
                     // Technically, unreachable.
                     return Ok(false);
                 };
+
+                // Need to freeze new nodes before making them reachable.
+                let frozen = low_key_leaf_node.children.freeze();
+                debug_assert!(frozen);
+
                 let mut high_key_node = None;
                 let mut low_i = 0;
                 let mut boundary_key = None;
                 let mut high_i = 0;
                 let distributed = target.children.distribute(|k, v, _, boundary, _| {
-                    let Some(child) = v.get_shared(Acquire, guard) else {
-                        return true;
-                    };
                     if low_i < boundary {
                         if low_i == boundary - 1 {
+                            // Need to adjust the reference count of  `v` before `target` is frozen.
                             low_key_leaf_node
                                 .unbounded_child
-                                .swap((Some(child), Tag::None), Relaxed);
+                                .swap((v.get_shared(Acquire, guard), Tag::None), Relaxed);
                             boundary_key.replace(k.clone());
                         } else {
                             low_key_leaf_node.children.insert_unchecked(
-                                k.clone(),
-                                AtomicShared::from(child),
+                                unsafe { ptr::from_ref(k).read() },
+                                unsafe { ptr::from_ref(v).read() },
                                 low_i,
                             );
                         }
@@ -717,14 +756,18 @@ where
                     } else if is_full {
                         return false;
                     } else {
-                        let high_key_node = high_key_node
-                            .get_or_insert_with(|| Shared::new_with(Node::new_leaf_node));
+                        let high_key_node = high_key_node.get_or_insert_with(|| {
+                            let node = Shared::new_with(Node::new_leaf_node);
+                            let frozen = node.freeze();
+                            debug_assert!(frozen);
+                            node
+                        });
                         let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
                             return false;
                         };
                         high_key_leaf_node.children.insert_unchecked(
-                            k.clone(),
-                            AtomicShared::from(child),
+                            unsafe { ptr::from_ref(k).read() },
+                            unsafe { ptr::from_ref(v).read() },
                             high_i,
                         );
                         high_i += 1;
@@ -746,6 +789,11 @@ where
                         .swap((Some(low_key_node), Tag::None), Release);
                     return Ok(false);
                 } else if high_i == 0 && low_key_leaf_node.unbounded_child.is_null(Relaxed) {
+                    // `low_key_leaf_node` now owns the children.
+                    let unfrozen = low_key_leaf_node.children.unfreeze();
+                    debug_assert!(unfrozen);
+                    debug_assert!(high_key_node.is_none());
+
                     // The target will be replaced with `low_key_node`.
                     low_key_leaf_node.unbounded_child.swap(
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
@@ -753,26 +801,39 @@ where
                     );
 
                     // `low_key_leaf_node` inherits the reserved leaf.
-                    low_key_leaf_node.reserved_leaf.swap(
-                        target.reserved_leaf.swap((None, Tag::None), Acquire),
-                        Release,
-                    );
+                    low_key_leaf_node
+                        .reserved_leaf
+                        .swap((target.take_reserved_leaf(), Tag::None), Release);
                 } else {
-                    let high_key_node =
-                        high_key_node.get_or_insert_with(|| Shared::new_with(Node::new_leaf_node));
+                    let high_key_node = high_key_node.get_or_insert_with(|| {
+                        let node = Shared::new_with(Node::new_leaf_node);
+                        let frozen = node.freeze();
+                        debug_assert!(frozen);
+                        node
+                    });
                     let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
                         return Err(());
                     };
+
+                    // New nodes now own the children.
+                    let unfrozen_low = low_key_leaf_node.children.unfreeze();
+                    let unfrozen_high = high_key_leaf_node.children.unfreeze();
+                    debug_assert!(unfrozen_low && unfrozen_high);
+
                     high_key_leaf_node.unbounded_child.swap(
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
 
                     // `high_key_leaf_node` inherits the reserved leaf.
-                    high_key_leaf_node.reserved_leaf.swap(
-                        target.reserved_leaf.swap((None, Tag::None), Acquire),
-                        Release,
-                    );
+                    high_key_leaf_node
+                        .reserved_leaf
+                        .swap((target.take_reserved_leaf(), Tag::None), Release);
+
+                    // Adjust the reference count of `low_key_leaf_node.unbounded_child`.
+                    let unbounded_child =
+                        unsafe { ptr::from_ref(&low_key_leaf_node.unbounded_child).read() };
+                    drop(unbounded_child);
                 }
 
                 debug_assert!(!low_key_leaf_node.unbounded_child.is_null(Relaxed));
@@ -785,6 +846,10 @@ where
                 } else {
                     full_node.swap((Some(low_key_node), Tag::None), AcqRel);
                 }
+
+                // Ownership of entries has been transferred to the new leaf nodes.
+                let frozen = target.children.freeze();
+                debug_assert!(frozen);
 
                 target_locker.unlock_retire();
             }
