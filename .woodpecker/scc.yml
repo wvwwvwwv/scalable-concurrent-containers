@@ -28,6 +28,7 @@ steps:
     image: rust
     environment:
       CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
     commands:
       - apt-get update
       - apt-get -y install gcc-multilib
@@ -45,6 +46,7 @@ steps:
     image: rust
     environment:
       CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
     commands:
       - rustup default $RUST
       - rustup component add rustfmt
