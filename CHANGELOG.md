@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.5.6
+
+* Fine-tune the `Hash*` resizing strategy.
+
 3.5.5
 
 * Better `Hash*` resizing strategy: minimize any effect of mutable iterators on sampling.
