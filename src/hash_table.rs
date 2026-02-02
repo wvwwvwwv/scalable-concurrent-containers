@@ -1254,9 +1254,9 @@ where
             let sample_size = current_array.small_sample_size();
             let sample_capacity = sample_size * BUCKET_LEN;
             let mut num_entries = 0;
-            for i in 0..sample_size {
-                let bucket = current_array.bucket((index + i) % current_array.len());
-                num_entries += bucket.len();
+            let start_index = index & (sample_size - 1);
+            for i in start_index..start_index + sample_size {
+                num_entries += current_array.bucket(i).len();
                 if BucketArray::<K, V, L, TYPE>::need_enlarge(sample_capacity, num_entries) {
                     self.try_resize(current_array, guard);
                     break;
@@ -1272,9 +1272,9 @@ where
             let sample_size = current_array.small_sample_size();
             let sample_capacity = sample_size * BUCKET_LEN;
             let mut num_entries = 0;
-            for i in 0..sample_size {
-                let bucket = current_array.bucket((index + i) % current_array.len());
-                num_entries += bucket.len();
+            let start_index = index & (sample_size - 1);
+            for i in start_index..start_index + sample_size {
+                num_entries += current_array.bucket(i).len();
                 if !BucketArray::<K, V, L, TYPE>::need_shrink(sample_capacity, num_entries) {
                     return;
                 }

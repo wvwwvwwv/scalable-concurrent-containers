@@ -146,7 +146,10 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
             if capacity == maximum_capacity {
                 capacity
             } else {
-                let mut new_capacity = minimum_capacity.next_power_of_two().max(capacity);
+                let mut new_capacity = minimum_capacity
+                    .next_power_of_two()
+                    .max(capacity)
+                    .min(maximum_capacity);
                 while new_capacity / 2 < num_entries {
                     if new_capacity >= maximum_capacity {
                         break;
