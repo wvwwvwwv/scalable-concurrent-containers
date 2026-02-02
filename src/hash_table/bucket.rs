@@ -463,7 +463,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             occupied_bitmap | (1_u32 << index),
             if TYPE == INDEX { Release } else { Relaxed },
         );
-        self.len.store(self.len.load(Relaxed) + 1, Relaxed);
+        self.len.store(self.len() + 1, Relaxed);
     }
 
     /// Clears unreachable entries.

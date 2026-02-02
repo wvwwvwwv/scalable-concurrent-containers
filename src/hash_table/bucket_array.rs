@@ -186,7 +186,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
     pub(crate) const fn small_sample_size(&self) -> usize {
         // `Log2(Log2(len))` Expected error of size estimation is `~5%`.
         //
-        // `2 -> 1`, `4-> 2`, `8 -> 4`, `1024 -> 16 -> 8`, `1048576 -> 32 -> 8`, and `2^58 -> 8`.
+        // `2 -> 1`, `4-> 2`, `8 -> 4`, `1024 -> 8`, `1048576 -> 8`, and `2^58 -> 8`.
         (1 + self.sample_size.trailing_zeros()).next_power_of_two() as usize
     }
 
