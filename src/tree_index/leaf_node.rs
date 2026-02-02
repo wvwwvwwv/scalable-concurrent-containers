@@ -573,13 +573,14 @@ where
         // Need to freeze new leaves before making them reachable.
         low_key_leaf.freeze();
 
-        if !target.distribute(|k, v, i, b, l| {
-            if b < l && is_full {
+        let mut i = 0;
+        if !target.distribute(|k, v, _, boundary, len| {
+            if (boundary as usize) < len && is_full {
                 // E.g., `b == 2, l == 2`, then `i` can be as large as `1`: `high_key_leaf` is not
                 // needed.
                 return false;
             }
-            if i < b {
+            if i < boundary {
                 // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
                 low_key_leaf.insert_unchecked(
                     unsafe { ptr::from_ref(k).read() },
@@ -595,9 +596,10 @@ where
                 high_key_leaf.insert_unchecked(
                     unsafe { ptr::from_ref(k).read() },
                     unsafe { ptr::from_ref(v).read() },
-                    i - b,
+                    i - boundary,
                 );
             }
+            i += 1;
             true
         }) {
             low_key_leaf.clear_all();

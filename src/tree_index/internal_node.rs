@@ -588,13 +588,15 @@ where
                 let mut low_i = 0;
                 let mut boundary_key = None;
                 let mut high_i = 0;
-                let distributed = target.children.distribute(|k, v, _, boundary, _| {
+                let distributed = target.children.distribute(|k, v, pos, boundary, _| {
                     if v.load(Acquire, guard)
                         .as_ref()
                         .is_some_and(Node::is_retired)
                     {
                         // See `post_remove` for this operation ordering.
-                        let result = target.children.remove_if(k, &mut |_| true);
+                        let result = target
+                            .children
+                            .remove_unchecked(target.children.metadata(), pos);
                         debug_assert_ne!(result, RemoveResult::Fail);
                         v.swap((None, Tag::None), Release);
                         return true;
