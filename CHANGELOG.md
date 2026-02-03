@@ -5,6 +5,7 @@
 
 3.5.6
 
+* Add support for `MIRIFLAGS="-Zmiri-strict-provenance"`.
 * Fine-tune the `Hash*` resizing strategy.
 
 3.5.5

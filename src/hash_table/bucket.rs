@@ -103,7 +103,6 @@ struct Metadata<K, V, const LEN: usize> {
 const LINKED_BUCKET_LEN: usize = BUCKET_LEN / 4;
 
 /// [`LinkedBucket`] is a smaller [`Bucket`] that is attached to a [`Bucket`] as a linked list.
-#[repr(align(128))]
 struct LinkedBucket<K, V> {
     /// [`LinkedBucket`] metadata.
     metadata: Metadata<K, V, LINKED_BUCKET_LEN>,
