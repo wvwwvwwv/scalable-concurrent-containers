@@ -24,7 +24,7 @@ pub(crate) struct AsyncPager {
     pager: Pager<'static, Lock>,
 }
 
-/// [`LockPager`] allows [`AsyncWait`] to be used in synchronous methods.
+/// [`LockPager`] enables asynchronous code to remotely wait for a [`Lock`].
 pub(crate) trait LockPager {
     /// Registers the [`Pager`] in the [`Lock`], or synchronously waits for the [`Lock`] to be
     /// available.

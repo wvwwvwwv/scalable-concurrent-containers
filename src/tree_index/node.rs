@@ -260,6 +260,11 @@ where
                 break;
             };
 
+            if !internal_node.children.is_empty() {
+                // Not empty.
+                break;
+            }
+
             let locker = match pager.try_acquire(&internal_node.lock) {
                 Ok(true) => InternalNodeLocker { internal_node },
                 Ok(false) => {
