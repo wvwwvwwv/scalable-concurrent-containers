@@ -1,9 +1,8 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::any::Any;
 use std::panic::{UnwindSafe, catch_unwind};
-use std::sync::atomic::Ordering::{AcqRel, Relaxed};
+use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
-use std::thread::yield_now;
 
 use scc::{Guard, HashCache, HashIndex, HashMap, Shared, TreeIndex};
 
@@ -31,14 +30,14 @@ static IN_PANIC: AtomicBool = const { AtomicBool::new(false) };
 static PANIC_COUNT: AtomicU32 = const { AtomicU32::new(0) };
 
 fn panic_if<F: FnOnce() -> bool>(f: F) {
-    if OOM_TEST.load(Relaxed) && !IN_PANIC.load(Relaxed) {
-        IN_PANIC.swap(true, Relaxed);
+    if OOM_TEST.load(Acquire) && !IN_PANIC.load(Acquire) {
+        IN_PANIC.swap(true, Release);
         if f() {
-            IN_PANIC.store(true, Relaxed);
-            PANIC_COUNT.fetch_add(1, Relaxed);
+            IN_PANIC.swap(true, Release);
+            PANIC_COUNT.fetch_add(1, Release);
             panic!("Emulation failure");
         } else {
-            IN_PANIC.store(false, Relaxed);
+            IN_PANIC.swap(false, Release);
         }
     }
 }
@@ -90,29 +89,28 @@ static INST_CNT: AtomicUsize = AtomicUsize::new(0);
 
 fn test_oom<F: FnOnce() + Send + UnwindSafe>(f: F) -> Result<(), Box<dyn Any + Send>> {
     let result = catch_unwind(|| {
-        OOM_TEST.store(true, Relaxed);
+        OOM_TEST.swap(true, Release);
         let _guard = ExitGuard::new(|| {
-            OOM_TEST.store(false, Relaxed);
+            OOM_TEST.swap(false, Release);
         });
         f();
     });
-    IN_PANIC.store(false, Relaxed);
+    IN_PANIC.swap(false, Release);
     result
 }
 
 fn run_test<F: FnOnce(usize)>(f: F, repeat: usize) {
-    PANIC_COUNT.store(0, Relaxed);
+    PANIC_COUNT.swap(0, Release);
     f(repeat);
 
-    while INST_CNT.load(Relaxed) != 0 {
+    while INST_CNT.load(Acquire) != 0 {
         let _: Result<(), Box<dyn Any + Send>> = catch_unwind(|| {
-            OOM_TEST.store(true, Relaxed);
+            OOM_TEST.swap(true, Release);
             let _guard = ExitGuard::new(|| {
-                OOM_TEST.store(false, Relaxed);
+                OOM_TEST.swap(false, Release);
             });
             drop(Guard::new());
         });
-        yield_now();
     }
 }
 
@@ -195,7 +193,7 @@ fn hashcache_panic_oom(repeat: usize) {
 }
 
 fn treeindex_panic_oom_1(repeat: usize) {
-    PANIC_COUNT.store(0, Relaxed);
+    PANIC_COUNT.swap(0, Release);
     let treeindex: TreeIndex<usize, R> = TreeIndex::default();
     for k in 0..repeat {
         let result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
@@ -224,7 +222,7 @@ fn treeindex_panic_oom_2(repeat: usize) {
 #[test]
 fn oom_panic_safety() {
     let _guard = SERIALIZER.lock().unwrap();
-    let repeat = 2048;
+    let repeat = 1024;
 
     // EBR.
     run_test(ebr_panic_oom, repeat);

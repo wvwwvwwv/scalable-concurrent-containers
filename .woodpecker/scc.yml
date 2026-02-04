@@ -9,12 +9,13 @@ steps:
     image: rust
     environment:
       CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
     commands:
       - rustup default $RUST
       - cargo test
       - cargo test -p examples
       - cargo test -p extended_benches
-      - cargo test -p extended_tests
+      - RUST_BACKTRACE=0 cargo test -p extended_tests -- --nocapture
       - cargo test --release
       - cargo test --release -p examples
   32-bit:
