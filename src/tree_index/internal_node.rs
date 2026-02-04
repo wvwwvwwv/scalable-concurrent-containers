@@ -28,8 +28,6 @@ pub struct InternalNode<K, V> {
     pub(super) children: Array<K, AtomicShared<Node<K, V>>>,
     /// [`Lock`] to protect the [`InternalNode`].
     pub(super) lock: Lock,
-    /// Reserved [`Node`] for future use.
-    pub(super) reserved_node: AtomicShared<Node<K, V>>,
 }
 
 /// [`Locker`] holds exclusive ownership of an [`InternalNode`].
@@ -45,7 +43,6 @@ impl<K, V> InternalNode<K, V> {
             unbounded_child: AtomicShared::null(),
             children: Array::new(),
             lock: Lock::default(),
-            reserved_node: AtomicShared::null(),
         }
     }
 
@@ -515,14 +512,6 @@ where
         Ok(num_children)
     }
 
-    /// Takes the reserved node.
-    pub(super) fn take_reserved_node(&self) -> Option<Shared<Node<K, V>>> {
-        if self.reserved_node.is_null(Relaxed) {
-            return None;
-        }
-        self.reserved_node.swap((None, Tag::None), Acquire).0
-    }
-
     /// Splits a full node.
     ///
     /// Returns `false` if the parent node needs to be split.
@@ -567,25 +556,20 @@ where
                     return Err(());
                 };
 
-                // Try to get a node instance from the reserved node slot.
-                let low_key_node = self
-                    .take_reserved_node()
-                    .unwrap_or_else(|| Shared::new_with(Node::new_internal_node));
-                let Node::Internal(low_key_internal_node) = low_key_node.as_ref() else {
-                    // Technically, unreachable.
-                    return Ok(false);
-                };
-
-                // Need to freeze new nodes before making them reachable.
-                let frozen = low_key_internal_node.children.freeze();
-                debug_assert!(frozen);
-
+                let mut low_key_node = None;
                 let mut high_key_node = None;
                 let mut low_i = 0;
                 let mut boundary_key = None;
                 let mut high_i = 0;
-                let distributed = target.children.distribute(
-                    |_, _| true,
+                if !target.children.distribute(
+                    |boundary, len| {
+                        // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
+                        // large as `2`, and the unbounded child goes to `high_key_node`.
+                        if (boundary as usize) < (len + 1) && is_full {
+                            return false;
+                        }
+                        true
+                    },
                     |k, v, pos, boundary| {
                         if v.load(Acquire, guard)
                             .as_ref()
@@ -600,8 +584,19 @@ where
                             return true;
                         }
                         if low_i < boundary {
+                            let low_key_internal_node = low_key_node.get_or_insert_with(|| {
+                                let node = Shared::new_with(Node::new_internal_node);
+                                node.freeze();
+                                node
+                            });
+                            let Node::Internal(low_key_internal_node) =
+                                low_key_internal_node.as_ref()
+                            else {
+                                return false;
+                            };
                             if low_i == boundary - 1 {
                                 // Need to adjust the reference count of  `v` before `target` is frozen.
+                                debug_assert!(!is_full);
                                 low_key_internal_node
                                     .unbounded_child
                                     .swap((v.get_shared(Acquire, guard), Tag::None), Relaxed);
@@ -614,9 +609,8 @@ where
                                 );
                             }
                             low_i += 1;
-                        } else if is_full {
-                            return false;
                         } else {
+                            debug_assert!(!is_full);
                             let high_key_node = high_key_node.get_or_insert_with(|| {
                                 let node = Shared::new_with(Node::new_internal_node);
                                 let frozen = node.freeze();
@@ -636,22 +630,20 @@ where
                         }
                         true
                     },
-                );
-
-                if !distributed
-                    || (is_full
-                        && (high_i != 0 || !low_key_internal_node.unbounded_child.is_null(Relaxed)))
-                {
-                    // No space for an additional child node.
-                    drop(target_locker);
-                    low_key_internal_node.children.clear_all();
-                    low_key_internal_node
-                        .unbounded_child
-                        .swap((None, Tag::None), Release);
-                    self.reserved_node
-                        .swap((Some(low_key_node), Tag::None), Release);
+                ) {
                     return Ok(false);
-                } else if high_i == 0 && low_key_internal_node.unbounded_child.is_null(Relaxed) {
+                }
+
+                let low_key_node = low_key_node.unwrap_or_else(|| {
+                    let node = Shared::new_with(Node::new_internal_node);
+                    node.freeze();
+                    node
+                });
+                let Node::Internal(low_key_internal_node) = low_key_node.as_ref() else {
+                    return Err(());
+                };
+
+                if low_key_internal_node.unbounded_child.is_null(Relaxed) {
                     // `low_key_internal_node` now owns the children.
                     let unfrozen = low_key_internal_node.children.unfreeze();
                     debug_assert!(unfrozen);
@@ -662,11 +654,6 @@ where
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
-
-                    // `low_key_internal_node` inherits the reserved node.
-                    low_key_internal_node
-                        .reserved_node
-                        .swap((target.take_reserved_node(), Tag::None), Release);
                 } else {
                     let high_key_node = high_key_node.get_or_insert_with(|| {
                         let node = Shared::new_with(Node::new_internal_node);
@@ -687,11 +674,6 @@ where
                         (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
                         Relaxed,
                     );
-
-                    // `high_key_internal_node` inherits the reserved node.
-                    high_key_internal_node
-                        .reserved_node
-                        .swap((target.take_reserved_node(), Tag::None), Release);
 
                     // Adjust the reference count of `low_key_internal_node.unbounded_child`.
                     let unbounded_child =
@@ -725,29 +707,33 @@ where
                     return Err(());
                 };
 
-                // Try to get a node instance from the reserved node slot.
-                let low_key_node = self
-                    .take_reserved_node()
-                    .unwrap_or_else(|| Shared::new_with(Node::new_leaf_node));
-                let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
-                    // Technically, unreachable.
-                    return Ok(false);
-                };
-
-                // Need to freeze new nodes before making them reachable.
-                let frozen = low_key_leaf_node.children.freeze();
-                debug_assert!(frozen);
-
+                let mut low_key_node = None;
                 let mut high_key_node = None;
                 let mut low_i = 0;
                 let mut boundary_key = None;
                 let mut high_i = 0;
-                let distributed = target.children.distribute(
-                    |_, _| true,
+                if !target.children.distribute(
+                    |boundary, len| {
+                        // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
+                        // large as `2`, and the unbounded child goes to `high_key_node`.
+                        if (boundary as usize) < (len + 1) && is_full {
+                            return false;
+                        }
+                        true
+                    },
                     |k, v, _, boundary| {
                         if low_i < boundary {
+                            let low_key_node = low_key_node.get_or_insert_with(|| {
+                                let node = Shared::new_with(Node::new_leaf_node);
+                                node.freeze();
+                                node
+                            });
+                            let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
+                                return false;
+                            };
                             if low_i == boundary - 1 {
                                 // Need to adjust the reference count of  `v` before `target` is frozen.
+                                debug_assert!(!is_full);
                                 low_key_leaf_node
                                     .unbounded_child
                                     .swap((v.get_shared(Acquire, guard), Tag::None), Relaxed);
@@ -760,13 +746,11 @@ where
                                 );
                             }
                             low_i += 1;
-                        } else if is_full {
-                            return false;
                         } else {
+                            debug_assert!(!is_full);
                             let high_key_node = high_key_node.get_or_insert_with(|| {
                                 let node = Shared::new_with(Node::new_leaf_node);
-                                let frozen = node.freeze();
-                                debug_assert!(frozen);
+                                node.freeze();
                                 node
                             });
                             let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
@@ -781,22 +765,20 @@ where
                         }
                         true
                     },
-                );
-
-                if !distributed
-                    || (is_full
-                        && (high_i != 0 || !low_key_leaf_node.unbounded_child.is_null(Relaxed)))
-                {
-                    // No space for an additional child node.
-                    drop(target_locker);
-                    low_key_leaf_node.children.clear_all();
-                    low_key_leaf_node
-                        .unbounded_child
-                        .swap((None, Tag::None), Release);
-                    self.reserved_node
-                        .swap((Some(low_key_node), Tag::None), Release);
+                ) {
                     return Ok(false);
-                } else if high_i == 0 && low_key_leaf_node.unbounded_child.is_null(Relaxed) {
+                }
+
+                let low_key_node = low_key_node.unwrap_or_else(|| {
+                    let node = Shared::new_with(Node::new_leaf_node);
+                    node.freeze();
+                    node
+                });
+                let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
+                    return Err(());
+                };
+
+                if low_key_leaf_node.unbounded_child.is_null(Relaxed) {
                     // `low_key_leaf_node` now owns the children.
                     let unfrozen = low_key_leaf_node.children.unfreeze();
                     debug_assert!(unfrozen);
@@ -991,11 +973,9 @@ mod test {
                 unbounded_child: AtomicShared::new(Node::new_leaf_node()),
                 children: Array::new(),
                 lock: Lock::default(),
-                reserved_node: AtomicShared::null(),
             })),
             children: Array::new(),
             lock: Lock::default(),
-            reserved_node: AtomicShared::null(),
         }
     }
 
