@@ -538,13 +538,15 @@ where
         pager: &mut P,
         guard: &Guard,
     ) -> Result<bool, ()> {
-        let locker = if pager.try_acquire(&self.lock)? {
-            Locker {
-                internal_node: self,
-            }
-        } else {
-            // The internal node was retired.
+        if self.is_retired() {
+            // Let the parent node clean up this node.
             return Ok(false);
+        }
+        let Some(locker) = Locker::try_lock(self) else {
+            // Do not wait-and-acquire the lock as it is most likely that the node has already been
+            // split by the time it acquires the lock.
+            pager.try_wait(&self.lock);
+            return Err(());
         };
 
         if full_node_ptr != full_node.load(Relaxed, guard) {

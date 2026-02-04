@@ -535,11 +535,15 @@ where
         pager: &mut P,
         guard: &Guard,
     ) -> Result<bool, ()> {
-        let _locker = if pager.try_acquire(&self.lock)? {
-            Locker { leaf_node: self }
-        } else {
-            // The leaf node was retired.
+        if self.is_retired() {
+            // Let the parent node clean up this node.
             return Ok(false);
+        }
+        let Some(_locker) = Locker::try_lock(self) else {
+            // Do not wait-and-acquire the lock as it is most likely that the leaf has already been
+            // split by the time it acquires the lock.
+            pager.try_wait(&self.lock);
+            return Err(());
         };
 
         if full_leaf_ptr != full_leaf.load(Relaxed, guard) {
