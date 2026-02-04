@@ -7,6 +7,7 @@
 
 * Add support for `MIRIFLAGS="-Zmiri-strict-provenance"`.
 * Fine-tune the `Hash*` resizing strategy.
+* Reduce lock contention during `TreeIndex` node split operations.
 
 3.5.5
 

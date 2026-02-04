@@ -365,26 +365,6 @@ impl<K, V> Array<K, V> {
         Dimension::is_retired(self.metadata.load(Acquire))
     }
 
-    /// Returns the number of reachable entries.
-    #[inline]
-    pub(super) const fn len(metadata: usize) -> usize {
-        let mut mutable_metadata = metadata & (!Dimension::state_mask());
-        let mut count = 0;
-        let mut i = 0;
-        while i != DIMENSION.num_entries {
-            if mutable_metadata == 0 {
-                break;
-            }
-            let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
-                count += 1;
-            }
-            mutable_metadata >>= DIMENSION.num_bits_per_entry;
-            i += 1;
-        }
-        count
-    }
-
     /// Returns the current metadata.
     #[inline]
     pub(super) fn metadata(&self) -> usize {
@@ -526,7 +506,7 @@ impl<K, V> Array<K, V> {
     }
 
     /// Returns the recommended number of entries that the left-side array should store when an
-    /// [`Array`] is split.
+    /// [`Array`] is split, and the number of valid entries in the [`Array`].
     ///
     /// Returns a number in `[1, len)` that represents the recommended number of entries in
     /// the left-side node. The number is calculated as follows for each adjacent slot:
@@ -540,12 +520,14 @@ impl<K, V> Array<K, V> {
     /// - Returns 6 for `rank = [1, 2, 3, 4, 5, 6, 7]`.
     /// - Returns 1 for `rank = [7, 6, 5, 4, 3, 2, 1]`.
     #[inline]
-    pub(super) fn optimal_boundary(mut mutable_metadata: usize) -> u8 {
+    pub(super) fn optimal_boundary(mut mutable_metadata: usize) -> (u8, usize) {
         let mut boundary = DIMENSION.num_entries;
         let mut prev_rank = 0;
+        let mut len = 0;
         for _ in 0..DIMENSION.num_entries {
             let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank != 0 && rank != DIMENSION.removed_rank() {
+            if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
+                len += 1;
                 if prev_rank >= rank {
                     boundary -= 1;
                 } else if prev_rank != 0 {
@@ -555,10 +537,13 @@ impl<K, V> Array<K, V> {
             }
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
-        boundary.clamp(
-            DIMENSION.num_entries / 2 + 1,
-            DIMENSION.num_entries + DIMENSION.num_entries / 2 - 1,
-        ) - DIMENSION.num_entries / 2
+        (
+            boundary.clamp(
+                DIMENSION.num_entries / 2 + 1,
+                DIMENSION.num_entries + DIMENSION.num_entries / 2 - 1,
+            ) - DIMENSION.num_entries / 2,
+            len,
+        )
     }
 
     /// Distributes entries to other arrays.
@@ -568,12 +553,19 @@ impl<K, V> Array<K, V> {
     /// argument is the boundary, and the fifth argument is the length. Stops distribution if the
     /// function returns `false`, and this method returns `false`.
     #[inline]
-    pub(super) fn distribute<F: FnMut(&K, &V, u8, u8, usize) -> bool>(&self, mut dist: F) -> bool {
-        let iter = ArrayIter::new(self);
-        let len = Self::len(iter.metadata);
-        let boundary = Self::optimal_boundary(iter.metadata);
-        for pos in iter {
-            if !dist(self.key(pos), self.val(pos), pos, boundary, len) {
+    pub(super) fn distribute<P: FnOnce(u8, usize) -> bool, F: FnMut(&K, &V, u8, u8) -> bool>(
+        &self,
+        prepare: P,
+        mut dist: F,
+    ) -> bool {
+        let metadata = self.metadata.load(Acquire);
+        let (boundary, len) = Self::optimal_boundary(metadata);
+        if !prepare(boundary, len) {
+            // Do nothing if the preparation fails.
+            return false;
+        }
+        for pos in ArrayIter::with_metadata(metadata) {
+            if !dist(self.key(pos), self.val(pos), pos, boundary) {
                 return false;
             }
         }
@@ -1664,7 +1656,7 @@ mod test {
         }
         assert_eq!(
             Array::<usize, usize>::optimal_boundary(leaf.metadata.load(Relaxed)),
-            DIMENSION.num_entries - 1
+            (DIMENSION.num_entries - 1, DIMENSION.num_entries as usize)
         );
 
         let leaf: Leaf<usize, usize> = Leaf::new();
@@ -1673,7 +1665,7 @@ mod test {
         }
         assert_eq!(
             Array::<usize, usize>::optimal_boundary(leaf.metadata.load(Relaxed)),
-            1
+            (1, DIMENSION.num_entries as usize)
         );
 
         let leaf: Leaf<usize, usize> = Leaf::new();
@@ -1690,12 +1682,12 @@ mod test {
         if usize::BITS == 32 {
             assert_eq!(
                 Array::<usize, usize>::optimal_boundary(leaf.metadata.load(Relaxed)),
-                4
+                (4, DIMENSION.num_entries as usize)
             );
         } else {
             assert_eq!(
                 Array::<usize, usize>::optimal_boundary(leaf.metadata.load(Relaxed)),
-                6
+                (6, DIMENSION.num_entries as usize)
             );
         }
     }
@@ -1712,15 +1704,18 @@ mod test {
         leaf2.freeze();
         assert!(leaf.freeze());
         let mut i = 0;
-        leaf.distribute(|k, v, _, b, _| {
-            if i < b {
-                leaf1.insert_unchecked(*k, *v, i);
-            } else {
-                leaf2.insert_unchecked(*k, *v, i - b);
-            }
-            i += 1;
-            true
-        });
+        leaf.distribute(
+            |_, _| true,
+            |k, v, _, b| {
+                if i < b {
+                    leaf1.insert_unchecked(*k, *v, i);
+                } else {
+                    leaf2.insert_unchecked(*k, *v, i - b);
+                }
+                i += 1;
+                true
+            },
+        );
         leaf1.unfreeze();
         leaf2.unfreeze();
         assert_eq!(leaf1.search_entry(&11), Some((&11, &17)));

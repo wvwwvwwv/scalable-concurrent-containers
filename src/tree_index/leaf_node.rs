@@ -27,8 +27,6 @@ pub struct LeafNode<K, V> {
     pub(super) children: Array<K, AtomicShared<Leaf<K, V>>>,
     /// [`Lock`] to protect the [`LeafNode`].
     pub(super) lock: Lock,
-    /// Reserved [`Leaf`] for future use.
-    pub(super) reserved_leaf: AtomicShared<Leaf<K, V>>,
 }
 
 /// [`Locker`] holds exclusive ownership of a [`LeafNode`].
@@ -59,7 +57,6 @@ impl<K, V> LeafNode<K, V> {
             unbounded_child: AtomicShared::null(),
             children: Array::new(),
             lock: Lock::default(),
-            reserved_leaf: AtomicShared::null(),
         }
     }
 
@@ -512,14 +509,6 @@ where
         Ok(num_leaves)
     }
 
-    /// Takes the reserved leaf.
-    pub(super) fn take_reserved_leaf(&self) -> Option<Shared<Leaf<K, V>>> {
-        if self.reserved_leaf.is_null(Relaxed) {
-            return None;
-        }
-        self.reserved_leaf.swap((None, Tag::None), Acquire).0
-    }
-
     /// Splits a full leaf.
     ///
     /// Returns `false` if the parent node needs to be split.
@@ -551,60 +540,67 @@ where
             return Err(());
         }
 
+        let is_full = self.children.is_full();
         let target = full_leaf_ptr.as_ref().unwrap();
+        let mut low_key_leaf = None;
+        let mut high_key_leaf = None;
+        let mut i = 0;
+
+        // The metadata of `target` should be frozen for stable distribution of entries.
         let frozen = target.freeze();
         debug_assert!(frozen);
-
         let exit_guard = ExitGuard::new((), |()| {
             target.unfreeze();
         });
 
-        // Try to get a leaf instance from the reserved leaf slot.
-        let low_key_leaf = self
-            .take_reserved_leaf()
-            .unwrap_or_else(|| Shared::new_with(Leaf::new));
-        debug_assert!(low_key_leaf.is_empty());
-
-        let mut high_key_leaf = None;
-        let is_full = self.children.is_full();
-
-        // Need to freeze new leaves before making them reachable.
-        low_key_leaf.freeze();
-
-        let mut i = 0;
-        if !target.distribute(|k, v, _, boundary, len| {
-            if (boundary as usize) < len && is_full {
-                // E.g., `b == 2, l == 2`, then `i` can be as large as `1`: `high_key_leaf` is not
-                // needed.
-                return false;
-            }
-            if i < boundary {
+        if !target.distribute(
+            |boundary, len| {
+                // E.g., `boundary == 2, len == 2`, then `i` can be as large as `1`: `high_key_leaf`
+                // is not needed.
+                if (boundary as usize) < len && is_full {
+                    // No space for new leaves.
+                    return false;
+                }
+                true
+            },
+            |k, v, _, boundary| {
                 // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
-                low_key_leaf.insert_unchecked(
-                    unsafe { ptr::from_ref(k).read() },
-                    unsafe { ptr::from_ref(v).read() },
-                    i,
-                );
-            } else {
-                let high_key_leaf = high_key_leaf.get_or_insert_with(|| {
-                    let new_leaf = Shared::new_with(Leaf::new);
-                    new_leaf.freeze();
-                    new_leaf
-                });
-                high_key_leaf.insert_unchecked(
-                    unsafe { ptr::from_ref(k).read() },
-                    unsafe { ptr::from_ref(v).read() },
-                    i - boundary,
-                );
-            }
-            i += 1;
-            true
-        }) {
-            low_key_leaf.clear_all();
-            self.reserved_leaf
-                .swap((Some(low_key_leaf), Tag::None), Release);
+                if i < boundary {
+                    let low_key_leaf = low_key_leaf.get_or_insert_with(|| {
+                        let new_leaf = Shared::new_with(Leaf::new);
+                        new_leaf.freeze();
+                        new_leaf
+                    });
+                    low_key_leaf.insert_unchecked(
+                        unsafe { ptr::from_ref(k).read() },
+                        unsafe { ptr::from_ref(v).read() },
+                        i,
+                    );
+                } else {
+                    let high_key_leaf = high_key_leaf.get_or_insert_with(|| {
+                        let new_leaf = Shared::new_with(Leaf::new);
+                        new_leaf.freeze();
+                        new_leaf
+                    });
+                    high_key_leaf.insert_unchecked(
+                        unsafe { ptr::from_ref(k).read() },
+                        unsafe { ptr::from_ref(v).read() },
+                        i - boundary,
+                    );
+                }
+                i += 1;
+                true
+            },
+        ) {
             return Ok(false);
         }
+
+        let low_key_leaf = low_key_leaf.unwrap_or_else(|| {
+            // `target` was empty.
+            let new_leaf = Shared::new_with(Leaf::new);
+            new_leaf.freeze();
+            new_leaf
+        });
 
         // Data race with iterators if the following code is executed without new leaves locked.
         // - T1 and T2 both observe, L1 -> L2.
