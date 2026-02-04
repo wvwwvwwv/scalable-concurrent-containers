@@ -11,7 +11,7 @@ use super::Leaf;
 use super::leaf::{Array, ArrayIter, InsertResult, Iter, RemoveResult, RevIter, range_contains};
 use super::node::Node;
 use crate::Comparable;
-use crate::async_helper::TryWait;
+use crate::async_helper::LockPager;
 use crate::exit_guard::ExitGuard;
 
 /// [`LeafNode`] contains a list of instances of `K, V` [`Leaf`].
@@ -33,7 +33,7 @@ pub struct LeafNode<K, V> {
 
 /// [`Locker`] holds exclusive ownership of a [`LeafNode`].
 pub(super) struct Locker<'n, K, V> {
-    leaf_node: &'n LeafNode<K, V>,
+    pub(super) leaf_node: &'n LeafNode<K, V>,
 }
 
 /// A state machine to keep track of the progress of a bulk removal operation.
@@ -272,11 +272,11 @@ where
     ///
     /// Returns an error if a retry is required.
     #[inline]
-    pub(super) fn insert<W: TryWait>(
+    pub(super) fn insert<P: LockPager>(
         &self,
         mut key: K,
         mut val: V,
-        async_wait: &mut W,
+        pager: &mut P,
         guard: &Guard,
     ) -> Result<InsertResult<K, V>, (K, V)> {
         loop {
@@ -292,7 +292,7 @@ where
                                 return Ok(insert_result);
                             }
                             InsertResult::Full(k, v) => {
-                                match self.split_leaf(child_ptr, child, async_wait, guard) {
+                                match self.split_leaf(child_ptr, child, pager, guard) {
                                     Ok(true) => {
                                         key = k;
                                         val = v;
@@ -304,7 +304,7 @@ where
                             }
                             InsertResult::Frozen(k, v) => {
                                 // The `Leaf` is being split: retry.
-                                async_wait.try_wait(&self.lock);
+                                pager.try_wait(&self.lock);
                                 return Err((k, v));
                             }
                         };
@@ -341,12 +341,7 @@ where
                         return Ok(insert_result);
                     }
                     InsertResult::Full(k, v) => {
-                        match self.split_leaf(
-                            unbounded_ptr,
-                            &self.unbounded_child,
-                            async_wait,
-                            guard,
-                        ) {
+                        match self.split_leaf(unbounded_ptr, &self.unbounded_child, pager, guard) {
                             Ok(true) => {
                                 key = k;
                                 val = v;
@@ -357,7 +352,7 @@ where
                         }
                     }
                     InsertResult::Frozen(k, v) => {
-                        async_wait.try_wait(&self.lock);
+                        pager.try_wait(&self.lock);
                         return Err((k, v));
                     }
                 };
@@ -372,11 +367,11 @@ where
     ///
     /// Returns an error if a retry is required.
     #[inline]
-    pub(super) fn remove_if<Q, F: FnMut(&V) -> bool, W: TryWait>(
+    pub(super) fn remove_if<Q, F: FnMut(&V) -> bool, P: LockPager>(
         &self,
         key: &Q,
         condition: &mut F,
-        async_wait: &mut W,
+        pager: &mut P,
         guard: &Guard,
     ) -> Result<RemoveResult, ()>
     where
@@ -392,7 +387,7 @@ where
                         let result = child.remove_if(key, condition);
                         if result == RemoveResult::Frozen {
                             // Its entries may be being relocated.
-                            async_wait.try_wait(&self.lock);
+                            pager.try_wait(&self.lock);
                             return Err(());
                         } else if result == RemoveResult::Retired {
                             return Ok(self.post_remove(guard));
@@ -411,7 +406,7 @@ where
                 }
                 let result = unbounded.remove_if(key, condition);
                 if result == RemoveResult::Frozen {
-                    async_wait.try_wait(&self.lock);
+                    pager.try_wait(&self.lock);
                     return Err(());
                 } else if result == RemoveResult::Retired {
                     return Ok(self.post_remove(guard));
@@ -426,13 +421,13 @@ where
     ///
     /// Returns the number of remaining children.
     #[inline]
-    pub(super) fn remove_range<'g, Q, R: RangeBounds<Q>, W: TryWait>(
+    pub(super) fn remove_range<'g, Q, R: RangeBounds<Q>, P: LockPager>(
         &self,
         range: &R,
         start_unbounded: bool,
         valid_lower_max_leaf: Option<&'g Leaf<K, V>>,
         valid_upper_min_node: Option<&'g Node<K, V>>,
-        async_wait: &mut W,
+        pager: &mut P,
         guard: &'g Guard,
     ) -> Result<usize, ()>
     where
@@ -441,8 +436,10 @@ where
         debug_assert!(valid_lower_max_leaf.is_none() || start_unbounded);
         debug_assert!(valid_lower_max_leaf.is_none() || valid_upper_min_node.is_none());
 
-        let Some(_lock) = Locker::try_lock(self) else {
-            async_wait.try_wait(&self.lock);
+        let _locker = if pager.try_acquire(&self.lock)? {
+            Locker { leaf_node: self }
+        } else {
+            // The leaf node was retired: retry.
             return Err(());
         };
 
@@ -501,7 +498,7 @@ where
                 true,
                 self.unbounded_child.load(Acquire, guard).as_ref(),
                 None,
-                async_wait,
+                pager,
                 guard,
             )?;
         } else if start_unbounded {
@@ -531,21 +528,18 @@ where
     ///
     /// Returns an error if locking failed or the full leaf node was changed.
     #[allow(clippy::too_many_lines)]
-    fn split_leaf<W: TryWait>(
+    fn split_leaf<P: LockPager>(
         &self,
         full_leaf_ptr: Ptr<Leaf<K, V>>,
         full_leaf: &AtomicShared<Leaf<K, V>>,
-        async_wait: &mut W,
+        pager: &mut P,
         guard: &Guard,
     ) -> Result<bool, ()> {
-        if self.is_retired() {
-            // Let the parent node clean up this node.
+        let _locker = if pager.try_acquire(&self.lock)? {
+            Locker { leaf_node: self }
+        } else {
+            // The leaf node was retired.
             return Ok(false);
-        }
-
-        let Some(_locker) = Locker::try_lock(self) else {
-            async_wait.try_wait(&self.lock);
-            return Err(());
         };
 
         if full_leaf_ptr != full_leaf.load(Relaxed, guard) {
