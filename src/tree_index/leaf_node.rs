@@ -542,9 +542,6 @@ where
 
         let is_full = self.children.is_full();
         let target = full_leaf_ptr.as_ref().unwrap();
-        let mut low_key_leaf = None;
-        let mut high_key_leaf = None;
-        let mut i = 0;
 
         // The metadata of `target` should be frozen for stable distribution of entries.
         let frozen = target.freeze();
@@ -553,6 +550,9 @@ where
             target.unfreeze();
         });
 
+        let mut low_key_leaf = None;
+        let mut high_key_leaf = None;
+        let mut i = 0;
         if !target.distribute(
             |boundary, len| {
                 // E.g., `boundary == 2, len == 2`, then `i` can be as large as `1`: `high_key_leaf`

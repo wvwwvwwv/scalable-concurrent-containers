@@ -29,7 +29,7 @@ loom = ["dep:loom", "saa/loom", "sdd/loom"]
 criterion = { version = "0.8", features = ["async_futures"] }
 fnv = "1.0"
 futures = "0.3"
-proptest = "1.9"
+proptest = "1.10"
 serde_test = "1.0"
 static_assertions = "1.1"
 tokio = { version = "1.49", features = ["full"] }

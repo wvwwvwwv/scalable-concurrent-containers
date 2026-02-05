@@ -572,43 +572,6 @@ impl<K, V> Array<K, V> {
         true
     }
 
-    /// Clears all the entries and its state.
-    pub(crate) fn clear_all(&self) {
-        if needs_drop::<K>() || needs_drop::<V>() {
-            let metadata = self.metadata.load(Acquire);
-            let is_frozen = Dimension::is_frozen(metadata);
-            let mut mutable_metadata = metadata & (!Dimension::state_mask());
-            for pos in 0..DIMENSION.num_entries {
-                if mutable_metadata == 0 {
-                    break;
-                }
-                let rank = DIMENSION.rank_first(mutable_metadata);
-                if rank != Dimension::uninit_rank()
-                    && (!is_frozen || rank == DIMENSION.removed_rank())
-                {
-                    if needs_drop::<K>() {
-                        unsafe {
-                            (*self.entry_array.get()).0[pos as usize]
-                                .as_mut_ptr()
-                                .drop_in_place();
-                        }
-                    }
-                    if needs_drop::<V>() {
-                        // `self` being frozen means that reachable values have copied to another
-                        // array, and they should not be dropped here.
-                        unsafe {
-                            (*self.entry_array.get()).1[pos as usize]
-                                .as_mut_ptr()
-                                .drop_in_place();
-                        }
-                    }
-                }
-                mutable_metadata >>= DIMENSION.num_bits_per_entry;
-            }
-        }
-        self.metadata.store(0, Release);
-    }
-
     /// Writes the key and value at the given position.
     #[inline]
     const fn write(&self, pos: u8, key: K, val: V) {
@@ -1002,7 +965,36 @@ impl<K, V> Drop for Array<K, V> {
     #[inline]
     fn drop(&mut self) {
         if needs_drop::<K>() || needs_drop::<V>() {
-            self.clear_all();
+            let metadata = self.metadata.load(Acquire);
+            let is_frozen = Dimension::is_frozen(metadata);
+            let mut mutable_metadata = metadata & (!Dimension::state_mask());
+            for pos in 0..DIMENSION.num_entries {
+                if mutable_metadata == 0 {
+                    break;
+                }
+                let rank = DIMENSION.rank_first(mutable_metadata);
+                if rank != Dimension::uninit_rank()
+                    && (!is_frozen || rank == DIMENSION.removed_rank())
+                {
+                    if needs_drop::<K>() {
+                        unsafe {
+                            (*self.entry_array.get()).0[pos as usize]
+                                .as_mut_ptr()
+                                .drop_in_place();
+                        }
+                    }
+                    if needs_drop::<V>() {
+                        // `self` being frozen means that reachable values have copied to another
+                        // array, and they should not be dropped here.
+                        unsafe {
+                            (*self.entry_array.get()).1[pos as usize]
+                                .as_mut_ptr()
+                                .drop_in_place();
+                        }
+                    }
+                }
+                mutable_metadata >>= DIMENSION.num_bits_per_entry;
+            }
         }
     }
 }
