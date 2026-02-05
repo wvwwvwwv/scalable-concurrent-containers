@@ -28,7 +28,10 @@ pub(crate) struct AsyncPager {
 pub(crate) trait LockPager {
     /// Registers the [`Pager`] in the [`Lock`], or synchronously waits for the [`Lock`] to be
     /// available.
-    fn try_wait(&mut self, lock: &Lock);
+    ///
+    /// Returns `true` if the thread can retry the operation in-place.
+    #[must_use]
+    fn try_wait(&mut self, lock: &Lock) -> bool;
 
     /// Tries to acquire the [`Lock`] synchronously, or registers the [`Pager`] in the [`Lock`] and
     /// returns an error.
@@ -108,7 +111,7 @@ impl Default for AsyncPager {
 
 impl LockPager for Pin<&mut AsyncPager> {
     #[inline]
-    fn try_wait(&mut self, lock: &Lock) {
+    fn try_wait(&mut self, lock: &Lock) -> bool {
         let this = unsafe { ptr::read(self) };
         let mut pinned_pager = unsafe {
             let pager_ref = std::mem::transmute::<&mut Pager<'static, Lock>, &mut Pager<Lock>>(
@@ -117,6 +120,7 @@ impl LockPager for Pin<&mut AsyncPager> {
             Pin::new_unchecked(pager_ref)
         };
         lock.register_pager(&mut pinned_pager, Mode::WaitExclusive, false);
+        false
     }
 
     #[inline]
@@ -126,17 +130,17 @@ impl LockPager for Pin<&mut AsyncPager> {
         } else if lock.is_poisoned(Acquire) {
             return Ok(false);
         }
-        self.try_wait(lock);
+        let _: bool = self.try_wait(lock);
         Err(())
     }
 }
 
 impl LockPager for () {
     #[inline]
-    fn try_wait(&mut self, lock: &Lock) {
+    fn try_wait(&mut self, lock: &Lock) -> bool {
         let mut pinned_pager = pin!(Pager::default());
         lock.register_pager(&mut pinned_pager, Mode::WaitExclusive, true);
-        let _: Result<_, _> = pinned_pager.poll_sync();
+        pinned_pager.poll_sync().is_ok_and(|r| r)
     }
 
     #[inline]

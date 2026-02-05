@@ -537,7 +537,9 @@ where
         let Some(locker) = Locker::try_lock(self) else {
             // Do not wait-and-acquire the lock as it is most likely that the node has already been
             // split by the time it acquires the lock.
-            pager.try_wait(&self.lock);
+            if pager.try_wait(&self.lock) && full_node_ptr != full_node.load(Relaxed, guard) {
+                return Ok(true);
+            }
             return Err(());
         };
 
@@ -555,7 +557,9 @@ where
                     }
                 } else {
                     // The target node was retired.
-                    self.post_remove(Some(locker), guard);
+                    if self.post_remove(Some(locker), guard).1 == RemoveResult::Success {
+                        return Ok(true);
+                    }
                     return Err(());
                 };
 
@@ -698,7 +702,9 @@ where
                     LeafNodeLocker { leaf_node: target }
                 } else {
                     // The target node was retired.
-                    self.post_remove(Some(locker), guard);
+                    if self.post_remove(Some(locker), guard).1 == RemoveResult::Success {
+                        return Ok(true);
+                    }
                     return Err(());
                 };
 

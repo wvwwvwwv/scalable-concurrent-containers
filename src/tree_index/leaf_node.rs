@@ -301,7 +301,12 @@ where
                             }
                             InsertResult::Frozen(k, v) => {
                                 // The `Leaf` is being split: retry.
-                                pager.try_wait(&self.lock);
+                                if pager.try_wait(&self.lock) && !self.children.validate(metadata) {
+                                    // There was a change in the children, worth in-place retrying.
+                                    key = k;
+                                    val = v;
+                                    continue;
+                                }
                                 return Err((k, v));
                             }
                         };
@@ -349,7 +354,12 @@ where
                         }
                     }
                     InsertResult::Frozen(k, v) => {
-                        pager.try_wait(&self.lock);
+                        if pager.try_wait(&self.lock) && !self.children.validate(metadata) {
+                            // See above.
+                            key = k;
+                            val = v;
+                            continue;
+                        }
                         return Err((k, v));
                     }
                 };
@@ -384,7 +394,9 @@ where
                         let result = child.remove_if(key, condition);
                         if result == RemoveResult::Frozen {
                             // Its entries may be being relocated.
-                            pager.try_wait(&self.lock);
+                            if pager.try_wait(&self.lock) {
+                                continue;
+                            }
                             return Err(());
                         } else if result == RemoveResult::Retired {
                             return Ok(self.post_remove(guard));
@@ -403,7 +415,9 @@ where
                 }
                 let result = unbounded.remove_if(key, condition);
                 if result == RemoveResult::Frozen {
-                    pager.try_wait(&self.lock);
+                    if pager.try_wait(&self.lock) {
+                        continue;
+                    }
                     return Err(());
                 } else if result == RemoveResult::Retired {
                     return Ok(self.post_remove(guard));
@@ -531,7 +545,9 @@ where
         let Some(_locker) = Locker::try_lock(self) else {
             // Do not wait-and-acquire the lock as it is most likely that the leaf has already been
             // split by the time it acquires the lock.
-            pager.try_wait(&self.lock);
+            if pager.try_wait(&self.lock) {
+                return Ok(true);
+            }
             return Err(());
         };
 
