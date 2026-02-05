@@ -394,7 +394,7 @@ where
                         let result = child.remove_if(key, condition);
                         if result == RemoveResult::Frozen {
                             // Its entries may be being relocated.
-                            if pager.try_wait(&self.lock) {
+                            if pager.try_wait(&self.lock) && !self.children.validate(metadata) {
                                 continue;
                             }
                             return Err(());
@@ -415,7 +415,7 @@ where
                 }
                 let result = unbounded.remove_if(key, condition);
                 if result == RemoveResult::Frozen {
-                    if pager.try_wait(&self.lock) {
+                    if pager.try_wait(&self.lock) && !self.children.validate(metadata) {
                         continue;
                     }
                     return Err(());
@@ -545,7 +545,7 @@ where
         let Some(_locker) = Locker::try_lock(self) else {
             // Do not wait-and-acquire the lock as it is most likely that the leaf has already been
             // split by the time it acquires the lock.
-            if pager.try_wait(&self.lock) {
+            if pager.try_wait(&self.lock) && full_leaf_ptr != full_leaf.load(Relaxed, guard) {
                 return Ok(true);
             }
             return Err(());
