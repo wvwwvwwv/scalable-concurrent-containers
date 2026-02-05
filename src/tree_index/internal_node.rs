@@ -555,9 +555,7 @@ where
                     }
                 } else {
                     // The target node was retired.
-                    if self.post_remove(Some(locker), guard).1 == RemoveResult::Success {
-                        return Ok(true);
-                    }
+                    self.post_remove(Some(locker), guard);
                     return Err(());
                 };
 
@@ -700,9 +698,7 @@ where
                     LeafNodeLocker { leaf_node: target }
                 } else {
                     // The target node was retired.
-                    if self.post_remove(Some(locker), guard).1 == RemoveResult::Success {
-                        return Ok(true);
-                    }
+                    self.post_remove(Some(locker), guard);
                     return Err(());
                 };
 
