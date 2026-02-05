@@ -553,7 +553,7 @@ impl<K, V> Array<K, V> {
     /// argument is the boundary, and the fifth argument is the length. Stops distribution if the
     /// function returns `false`, and this method returns `false`.
     #[inline]
-    pub(super) fn distribute<P: FnOnce(u8, usize) -> bool, F: FnMut(&K, &V, u8, u8) -> bool>(
+    pub(super) fn distribute<P: FnOnce(u8, usize) -> bool, F: FnMut(&K, &V, u8, u8)>(
         &self,
         prepare: P,
         mut dist: F,
@@ -565,9 +565,7 @@ impl<K, V> Array<K, V> {
             return false;
         }
         for pos in ArrayIter::with_metadata(metadata) {
-            if !dist(self.key(pos), self.val(pos), pos, boundary) {
-                return false;
-            }
+            dist(self.key(pos), self.val(pos), pos, boundary);
         }
         true
     }
@@ -1705,7 +1703,6 @@ mod test {
                     leaf2.insert_unchecked(*k, *v, i - b);
                 }
                 i += 1;
-                true
             },
         );
         leaf1.unfreeze();

@@ -403,9 +403,9 @@ where
         let mut lower_border = None;
         let mut upper_border = None;
 
-        for i in ArrayIter::new(&self.children) {
-            let key = self.children.key(i);
-            let node = self.children.val(i);
+        for pos in ArrayIter::new(&self.children) {
+            let key = self.children.key(pos);
+            let node = self.children.val(pos);
             current_state = current_state.next(key, range, start_unbounded);
             match current_state {
                 RemoveRangeState::Below => {
@@ -414,18 +414,20 @@ where
                 RemoveRangeState::MaybeBelow => {
                     debug_assert!(!start_unbounded);
                     num_children += 1;
-                    lower_border.replace((Some(key), node));
+                    lower_border.replace((Some(pos), node));
                 }
                 RemoveRangeState::FullyContained => {
                     // There can be another thread inserting keys into the node, and this may
                     // render those concurrent operations completely ineffective.
-                    self.children.remove_if(key, &mut |_| true);
+                    self.children
+                        .remove_unchecked(self.children.metadata(), pos);
                     node.swap((None, Tag::None), AcqRel);
                 }
                 RemoveRangeState::MaybeAbove => {
                     if valid_upper_min_node.is_some() {
                         // `valid_upper_min_node` is not in this sub-tree.
-                        self.children.remove_if(key, &mut |_| true);
+                        self.children
+                            .remove_unchecked(self.children.metadata(), pos);
                         node.swap((None, Tag::None), AcqRel);
                     } else {
                         num_children += 1;
@@ -471,8 +473,9 @@ where
             // Pass `upper_node` to the lower leaf to connect leaves, so that this method can be
             // recursively invoked on `upper_node`.
             debug_assert!(lower_border.is_some());
-            if let Some((Some(key), lower_node)) = lower_border {
-                self.children.remove_if(key, &mut |_| true);
+            if let Some((Some(pos), lower_node)) = lower_border {
+                self.children
+                    .remove_unchecked(self.children.metadata(), pos);
                 self.unbounded_child
                     .swap((lower_node.get_shared(Acquire, guard), Tag::None), AcqRel);
                 lower_node.swap((None, Tag::None), Release);
@@ -552,7 +555,9 @@ where
                     }
                 } else {
                     // The target node was retired.
-                    self.post_remove(Some(locker), guard);
+                    if self.post_remove(Some(locker), guard).1 == RemoveResult::Success {
+                        return Ok(true);
+                    }
                     return Err(());
                 };
 
@@ -580,9 +585,8 @@ where
                                 .remove_unchecked(target.children.metadata(), pos);
                             debug_assert_ne!(result, RemoveResult::Fail);
                             v.swap((None, Tag::None), Release);
-                            return true;
-                        }
-                        if i < boundary {
+                            return;
+                        } else if i < boundary {
                             let low_key_internal_node = low_key_node.get_or_insert_with(|| {
                                 let node = Shared::new_with(Node::new_internal_node);
                                 node.freeze();
@@ -591,7 +595,7 @@ where
                             let Node::Internal(low_key_internal_node) =
                                 low_key_internal_node.as_ref()
                             else {
-                                return false;
+                                return;
                             };
                             if i == boundary - 1 {
                                 // Need to adjust the reference count of  `v` before `target` is frozen.
@@ -616,7 +620,7 @@ where
                             });
                             let Node::Internal(high_key_internal_node) = high_key_node.as_ref()
                             else {
-                                return false;
+                                return;
                             };
                             high_key_internal_node.children.insert_unchecked(
                                 unsafe { ptr::from_ref(k).read() },
@@ -625,7 +629,6 @@ where
                             );
                         }
                         i += 1;
-                        true
                     },
                 ) {
                     return Ok(false);
@@ -697,7 +700,9 @@ where
                     LeafNodeLocker { leaf_node: target }
                 } else {
                     // The target node was retired.
-                    self.post_remove(Some(locker), guard);
+                    if self.post_remove(Some(locker), guard).1 == RemoveResult::Success {
+                        return Ok(true);
+                    }
                     return Err(());
                 };
 
@@ -722,7 +727,7 @@ where
                                 node
                             });
                             let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
-                                return false;
+                                return;
                             };
                             if i == boundary - 1 {
                                 // Need to adjust the reference count of  `v` before `target` is frozen.
@@ -746,7 +751,7 @@ where
                                 node
                             });
                             let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
-                                return false;
+                                return;
                             };
                             high_key_leaf_node.children.insert_unchecked(
                                 unsafe { ptr::from_ref(k).read() },
@@ -755,7 +760,6 @@ where
                             );
                         }
                         i += 1;
-                        true
                     },
                 ) {
                     return Ok(false);
@@ -841,19 +845,21 @@ where
         };
 
         let mut max_key_entry = None;
-        for i in ArrayIter::new(&self.children) {
-            let node = self.children.val(i);
+        for pos in ArrayIter::new(&self.children) {
+            let node = self.children.val(pos);
             let node_ptr = node.load(Acquire, guard);
             let node_ref = node_ptr.as_ref().unwrap();
             if node_ref.is_retired() {
-                let result = self.children.remove_unchecked(self.children.metadata(), i);
+                let result = self
+                    .children
+                    .remove_unchecked(self.children.metadata(), pos);
                 debug_assert_ne!(result, RemoveResult::Fail);
 
                 // Once the key is removed, it is safe to deallocate the node as the validation
                 // loop ensures the absence of readers.
                 node.swap((None, Tag::None), Release);
             } else {
-                max_key_entry.replace((self.children.key(i), node));
+                max_key_entry.replace((node, pos));
             }
         }
 
@@ -861,12 +867,13 @@ where
         let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
         let fully_empty = if let Some(unbounded) = unbounded_ptr.as_ref() {
             if unbounded.is_retired() {
-                if let Some((key, max_key_child)) = max_key_entry {
+                if let Some((max_key_child, pos)) = max_key_entry {
                     self.unbounded_child.swap(
                         (max_key_child.get_shared(Relaxed, guard), Tag::None),
                         Release,
                     );
-                    self.children.remove_if(key, &mut |_| true);
+                    self.children
+                        .remove_unchecked(self.children.metadata(), pos);
                     max_key_child.swap((None, Tag::None), Release);
                     false
                 } else {

@@ -589,7 +589,6 @@ where
                     );
                 }
                 i += 1;
-                true
             },
         ) {
             return Ok(false);
