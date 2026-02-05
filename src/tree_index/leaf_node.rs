@@ -545,7 +545,7 @@ where
         let Some(_locker) = Locker::try_lock(self) else {
             // Do not wait-and-acquire the lock as it is most likely that the leaf has already been
             // split by the time it acquires the lock.
-            if pager.try_wait(&self.lock) && full_leaf_ptr != full_leaf.load(Relaxed, guard) {
+            if pager.try_wait(&self.lock) {
                 return Ok(true);
             }
             return Err(());

@@ -537,7 +537,7 @@ where
         let Some(locker) = Locker::try_lock(self) else {
             // Do not wait-and-acquire the lock as it is most likely that the node has already been
             // split by the time it acquires the lock.
-            if pager.try_wait(&self.lock) && full_node_ptr != full_node.load(Relaxed, guard) {
+            if pager.try_wait(&self.lock) {
                 return Ok(true);
             }
             return Err(());
