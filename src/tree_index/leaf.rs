@@ -1,7 +1,6 @@
-use std::cell::UnsafeCell;
 use std::cmp::Ordering;
 use std::fmt;
-use std::mem::{MaybeUninit, needs_drop};
+use std::mem::needs_drop;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::{Deref, RangeBounds};
 use std::ptr;
@@ -13,6 +12,7 @@ use saa::Lock;
 use sdd::Guard;
 
 use crate::Comparable;
+use crate::data_block::DataBlock;
 #[cfg(feature = "loom")]
 use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 
@@ -42,8 +42,8 @@ pub struct Array<K, V> {
     /// The entry state transitions as follows.
     /// * `uninit -> removed -> rank -> removed`.
     metadata: AtomicUsize,
-    /// Entry array.
-    entry_array: UnsafeCell<EntryArray<K, V>>,
+    /// [`DataBlock`] containing the key-value pairs.
+    data_block: DataBlock<K, V, { DIMENSION.num_entries as usize }>,
 }
 
 /// The number of entries and number of state bits per entry.
@@ -81,12 +81,6 @@ pub enum RemoveResult {
     /// The [`Leaf`] is frozen.
     Frozen,
 }
-
-/// Each constructed entry in an `EntryArray` is never dropped until the [`Leaf`] is dropped.
-pub type EntryArray<K, V> = (
-    [MaybeUninit<K>; DIMENSION.num_entries as usize],
-    [MaybeUninit<V>; DIMENSION.num_entries as usize],
-);
 
 /// Array entry iterator.
 #[derive(Debug)]
@@ -311,10 +305,7 @@ impl<K, V> Array<K, V> {
     pub(super) const fn new() -> Array<K, V> {
         Array {
             metadata: AtomicUsize::new(0),
-            entry_array: UnsafeCell::new((
-                [const { MaybeUninit::uninit() }; DIMENSION.num_entries as usize],
-                [const { MaybeUninit::uninit() }; DIMENSION.num_entries as usize],
-            )),
+            data_block: DataBlock::new(),
         }
     }
 
@@ -323,10 +314,7 @@ impl<K, V> Array<K, V> {
     pub(super) fn new() -> Array<K, V> {
         Array {
             metadata: AtomicUsize::new(0),
-            entry_array: UnsafeCell::new((
-                [const { MaybeUninit::uninit() }; DIMENSION.num_entries as usize],
-                [const { MaybeUninit::uninit() }; DIMENSION.num_entries as usize],
-            )),
+            data_block: DataBlock::new(),
         }
     }
 
@@ -374,13 +362,13 @@ impl<K, V> Array<K, V> {
     /// Returns a reference to the key at the given position.
     #[inline]
     pub(super) const fn key(&self, pos: u8) -> &K {
-        unsafe { &*(*self.entry_array.get()).0[pos as usize].as_ptr() }
+        unsafe { &*self.data_block.key_ptr(pos as usize) }
     }
 
     /// Returns a reference to the key at the given position.
     #[inline]
     pub(super) const fn val(&self, pos: u8) -> &V {
-        unsafe { &*(*self.entry_array.get()).1[pos as usize].as_ptr() }
+        unsafe { &*self.data_block.val_ptr(pos as usize) }
     }
 
     /// Returns a reference to the max key.
@@ -574,23 +562,14 @@ impl<K, V> Array<K, V> {
     #[inline]
     const fn write(&self, pos: u8, key: K, val: V) {
         unsafe {
-            (*self.entry_array.get()).0[pos as usize]
-                .as_mut_ptr()
-                .write(key);
-            (*self.entry_array.get()).1[pos as usize]
-                .as_mut_ptr()
-                .write(val);
+            self.data_block.key_ptr(pos as usize).cast_mut().write(key);
+            self.data_block.val_ptr(pos as usize).cast_mut().write(val);
         }
     }
 
     /// Rolls back the insertion at the given position.
     fn rollback(&self, pos: u8) -> (K, V) {
-        let (k, v) = unsafe {
-            (
-                (*self.entry_array.get()).0[pos as usize].as_ptr().read(),
-                (*self.entry_array.get()).1[pos as usize].as_ptr().read(),
-            )
-        };
+        let (k, v) = self.data_block.read_entry(pos as usize);
         self.metadata.fetch_and(!DIMENSION.rank_mask(pos), Release);
         (k, v)
     }
@@ -962,7 +941,7 @@ where
 impl<K, V> Drop for Array<K, V> {
     #[inline]
     fn drop(&mut self) {
-        if needs_drop::<K>() || needs_drop::<V>() {
+        if needs_drop::<(K, V)>() {
             let metadata = self.metadata.load(Acquire);
             let is_frozen = Dimension::is_frozen(metadata);
             let mut mutable_metadata = metadata & (!Dimension::state_mask());
@@ -974,22 +953,9 @@ impl<K, V> Drop for Array<K, V> {
                 if rank != Dimension::uninit_rank()
                     && (!is_frozen || rank == DIMENSION.removed_rank())
                 {
-                    if needs_drop::<K>() {
-                        unsafe {
-                            (*self.entry_array.get()).0[pos as usize]
-                                .as_mut_ptr()
-                                .drop_in_place();
-                        }
-                    }
-                    if needs_drop::<V>() {
-                        // `self` being frozen means that reachable values have copied to another
-                        // array, and they should not be dropped here.
-                        unsafe {
-                            (*self.entry_array.get()).1[pos as usize]
-                                .as_mut_ptr()
-                                .drop_in_place();
-                        }
-                    }
+                    // `self` being frozen means that reachable values have copied to another
+                    // array, and they should not be dropped here.
+                    self.data_block.drop_entry(pos as usize);
                 }
                 mutable_metadata >>= DIMENSION.num_bits_per_entry;
             }
