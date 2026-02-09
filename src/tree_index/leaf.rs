@@ -402,7 +402,7 @@ impl<K, V> Array<K, V> {
     pub(super) fn insert_unchecked(&self, key: K, val: V, pos: u8) {
         debug_assert!(pos < DIMENSION.num_entries);
 
-        self.write(pos, key, val);
+        self.data_block.write(pos as usize, key, val);
 
         let metadata = self.metadata.load(Relaxed);
         debug_assert!(Dimension::is_frozen(metadata));
@@ -558,18 +558,9 @@ impl<K, V> Array<K, V> {
         true
     }
 
-    /// Writes the key and value at the given position.
-    #[inline]
-    const fn write(&self, pos: u8, key: K, val: V) {
-        unsafe {
-            self.data_block.key_ptr(pos as usize).cast_mut().write(key);
-            self.data_block.val_ptr(pos as usize).cast_mut().write(val);
-        }
-    }
-
     /// Rolls back the insertion at the given position.
     fn rollback(&self, pos: u8) -> (K, V) {
-        let (k, v) = self.data_block.read_entry(pos as usize);
+        let (k, v) = self.data_block.read(pos as usize);
         self.metadata.fetch_and(!DIMENSION.rank_mask(pos), Release);
         (k, v)
     }
@@ -629,7 +620,7 @@ where
                         continue 'after_read_metadata;
                     }
 
-                    self.write(pos, key, val);
+                    self.data_block.write(pos as usize, key, val);
                     return self.post_insert(pos, interim_metadata);
                 }
                 mutable_metadata >>= DIMENSION.num_bits_per_entry;
@@ -955,16 +946,13 @@ impl<K, V> Drop for Array<K, V> {
                 {
                     // `self` being frozen means that reachable values have copied to another
                     // array, and they should not be dropped here.
-                    self.data_block.drop_entry(pos as usize);
+                    self.data_block.drop_in_place(pos as usize);
                 }
                 mutable_metadata >>= DIMENSION.num_bits_per_entry;
             }
         }
     }
 }
-
-unsafe impl<K: Send, V: Send> Send for Array<K, V> {}
-unsafe impl<K: Send + Sync, V: Send + Sync> Sync for Array<K, V> {}
 
 impl Dimension {
     /// Flags indicating that the [`Array`] is frozen.

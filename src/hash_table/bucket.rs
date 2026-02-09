@@ -194,7 +194,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             link.metadata
                 .occupied_bitmap
                 .store(occupied_bitmap, Relaxed);
-            let removed = link.data_block.read_entry(entry_ptr.index as usize);
+            let removed = link.data_block.read(entry_ptr.index as usize);
             if occupied_bitmap == 0 && TYPE != INDEX {
                 entry_ptr.unlink(&self.metadata.link);
             }
@@ -210,7 +210,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             self.metadata
                 .occupied_bitmap
                 .store(occupied_bitmap & !(1_u32 << entry_ptr.index), Relaxed);
-            data_block_ref(data_block).read_entry(entry_ptr.index as usize)
+            data_block_ref(data_block).read(entry_ptr.index as usize)
         }
     }
 
@@ -267,7 +267,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             self.metadata
                 .occupied_bitmap
                 .store(occupied_bitmap & !(1_u32 << evicted), Relaxed);
-            return Some(data_block_ref(data_block).read_entry(evicted as usize));
+            return Some(data_block_ref(data_block).read(evicted as usize));
         }
 
         None
@@ -345,9 +345,9 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         debug_assert!(self.rw_lock.is_locked(Relaxed));
 
         let entry = if let Some(link) = link_ref(from_entry_ptr.link_ptr) {
-            link.data_block.read_entry(from_entry_ptr.index as usize)
+            link.data_block.read(from_entry_ptr.index as usize)
         } else {
-            data_block_ref(from_data_block).read_entry(from_entry_ptr.index as usize)
+            data_block_ref(from_data_block).read(from_entry_ptr.index as usize)
         };
         self.insert(data_block, hash, entry);
 
@@ -389,7 +389,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             let mut occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
             while occupied_bitmap != 0 {
                 let index = occupied_bitmap.trailing_zeros();
-                data_block_ref(data_block).drop_entry(index as usize);
+                data_block_ref(data_block).drop_in_place(index as usize);
                 occupied_bitmap -= 1_u32 << index;
             }
         }
@@ -452,10 +452,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         debug_assert!((index as usize) < LEN);
         debug_assert_eq!(metadata.occupied_bitmap.load(Relaxed) & (1_u32 << index), 0);
 
-        unsafe {
-            data_block.key_ptr(index as usize).cast_mut().write(entry.0);
-            data_block.val_ptr(index as usize).cast_mut().write(entry.1);
-        }
+        data_block.write(index as usize, entry.0, entry.1);
         metadata.update_partial_hash(index, partial_hash);
         metadata.occupied_bitmap.store(
             occupied_bitmap | (1_u32 << index),
@@ -531,7 +528,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         if needs_drop::<(K, V)>() {
             while dropped_bitmap != 0 {
                 let index = dropped_bitmap.trailing_zeros();
-                data_block.drop_entry(index as usize);
+                data_block.drop_in_place(index as usize);
                 dropped_bitmap -= 1_u32 << index;
             }
         }
@@ -673,12 +670,6 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         None
     }
-}
-
-unsafe impl<K: Eq + Send, V: Send, L: LruList, const TYPE: char> Send for Bucket<K, V, L, TYPE> {}
-unsafe impl<K: Eq + Send + Sync, V: Send + Sync, L: LruList, const TYPE: char> Sync
-    for Bucket<K, V, L, TYPE>
-{
 }
 
 impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
@@ -1240,7 +1231,7 @@ impl<K, V> Drop for LinkedBucket<K, V> {
             let mut occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
             while occupied_bitmap != 0 {
                 let index = occupied_bitmap.trailing_zeros();
-                self.data_block.drop_entry(index as usize);
+                self.data_block.drop_in_place(index as usize);
                 occupied_bitmap -= 1_u32 << index;
             }
         }
