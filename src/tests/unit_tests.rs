@@ -1077,9 +1077,9 @@ mod hashmap {
                     }
                     let mut removed = 0;
                     hashmap
-                        .iter_mut_async(|entry| {
-                            if range.contains(&entry.0) {
-                                let (k, v) = entry.consume();
+                        .iter_mut_async(|e| {
+                            if range.contains(e.key()) {
+                                let (k, v) = e.consume();
                                 assert_eq!(k, v);
                                 removed += 1;
                             }
@@ -1119,9 +1119,9 @@ mod hashmap {
                         assert!(result.is_ok());
                     }
                     let mut removed = 0;
-                    hashmap.iter_mut_sync(|entry| {
-                        if range.contains(&entry.0) {
-                            let (k, v) = entry.consume();
+                    hashmap.iter_mut_sync(|e| {
+                        if range.contains(e.key()) {
+                            let (k, v) = e.consume();
                             assert_eq!(k, v);
                             removed += 1;
                         }

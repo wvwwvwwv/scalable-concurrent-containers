@@ -276,9 +276,9 @@ Latency
 2000 ns
 </text>
 <polyline fill="none" opacity="1" stroke="#000000" stroke-width="1" points="560,36 565,36 "/>
-<polyline fill="none" opacity="1" stroke="#0000FF" stroke-width="1" points="80,383 110,381 151,382 192,382 232,378 273,371 314,375 355,366 395,361 436,348 477,345 518,330 559,315 "/>
-<polyline fill="none" opacity="1" stroke="#FF0000" stroke-width="1" points="80,399 110,382 151,380 192,380 232,380 273,377 314,381 355,369 395,370 436,362 477,357 518,329 559,383 "/>
-<polyline fill="none" opacity="1" stroke="#00FF00" stroke-width="1" points="80,176 110,150 151,55 192,44 232,41 273,41 314,46 355,39 395,36 436,36 477,36 518,36 559,36 "/>
+<polyline fill="none" opacity="1" stroke="#0000FF" stroke-width="1" points="80,395 110,379 151,378 192,378 232,375 273,375 314,373 355,372 395,359 436,358 477,338 518,329 559,377 "/>
+<polyline fill="none" opacity="1" stroke="#FF0000" stroke-width="1" points="80,396 110,380 151,379 192,379 232,377 273,377 314,372 355,369 395,365 436,359 477,358 518,370 559,352 "/>
+<polyline fill="none" opacity="1" stroke="#00FF00" stroke-width="1" points="80,172 110,69 151,59 192,52 232,47 273,47 314,45 355,40 395,36 436,36 477,36 518,36 559,36 "/>
 <rect x="85" y="41" width="118" height="63" opacity="0.8" fill="#FFFFFF" stroke="none"/>
 <rect x="85" y="41" width="118" height="63" opacity="1" fill="none" stroke="#000000"/>
 <text x="125" y="51" dy="0.76em" text-anchor="start" font-family="Fira Code" font-size="10.483870967741936" opacity="1" fill="#000000">

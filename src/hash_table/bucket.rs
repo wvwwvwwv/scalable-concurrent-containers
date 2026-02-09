@@ -40,7 +40,10 @@ pub const CACHE: char = 'C';
 pub const BUCKET_LEN: usize = u32::BITS as usize;
 
 /// [`DataBlock`] is a type alias of a raw memory chunk of entries.
-pub struct DataBlock<K, V, const LEN: usize>([UnsafeCell<MaybeUninit<(K, V)>>; LEN]);
+pub struct DataBlock<K, V, const LEN: usize> {
+    keys: [UnsafeCell<MaybeUninit<K>>; LEN],
+    vals: [UnsafeCell<MaybeUninit<V>>; LEN],
+}
 
 /// [`Writer`] holds an exclusive lock on a [`Bucket`].
 pub struct Writer<K, V, L: LruList, const TYPE: char> {
@@ -455,7 +458,8 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         debug_assert_eq!(metadata.occupied_bitmap.load(Relaxed) & (1_u32 << index), 0);
 
         unsafe {
-            data_block.entry_ptr(index).cast_mut().write(entry);
+            data_block.key_ptr(index).cast_mut().write(entry.0);
+            data_block.val_ptr(index).cast_mut().write(entry.1);
         }
         metadata.update_partial_hash(index, partial_hash);
         metadata.occupied_bitmap.store(
@@ -568,27 +572,29 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
         key: &Q,
         hash: u64,
-    ) -> Option<&'g (K, V)>
+    ) -> Option<(&'g K, &'g V)>
     where
         Q: Equivalent<K> + ?Sized,
     {
         if self.len() != 0 {
             let partial_hash = Self::partial_hash(hash);
-            if let Some((entry, _)) = Self::search_data_block(
+            if let Some((k, i)) = Self::search_data_block(
                 &self.metadata,
                 data_block_ref(data_block),
                 key,
                 partial_hash,
             ) {
-                return Some(entry);
+                let v = unsafe { &*data_block_ref(data_block).val_ptr(i) };
+                return Some((k, v));
             }
 
             let mut link_ptr = self.metadata.load_link();
             while let Some(link) = link_ref(link_ptr) {
-                if let Some((entry, _)) =
+                if let Some((k, i)) =
                     Self::search_data_block(&link.metadata, &link.data_block, key, partial_hash)
                 {
-                    return Some(entry);
+                    let v = unsafe { &*link.data_block.val_ptr(i) };
+                    return Some((k, v));
                 }
                 link_ptr = link.metadata.load_link();
             }
@@ -646,7 +652,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         data_block: &'g DataBlock<K, V, LEN>,
         key: &Q,
         partial_hash: u8,
-    ) -> Option<(&'g (K, V), u32)>
+    ) -> Option<(&'g K, u32)>
     where
         Q: Equivalent<K> + ?Sized,
     {
@@ -662,9 +668,9 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         let mut index = bitmap.trailing_zeros();
         while index != u32::BITS {
-            let entry = unsafe { &*data_block.entry_ptr(index) };
-            if key.equivalent(&entry.0) {
-                return Some((entry, index));
+            let k = unsafe { &*data_block.key_ptr(index) };
+            if key.equivalent(k) {
+                return Some((k, index));
             }
             bitmap -= 1_u32 << index;
             index = bitmap.trailing_zeros();
@@ -684,26 +690,36 @@ impl<K, V, const LEN: usize> DataBlock<K, V, LEN> {
     /// Creates a new [`DataBlock`].
     #[inline]
     const fn new() -> DataBlock<K, V, LEN> {
-        DataBlock([const { UnsafeCell::new(MaybeUninit::uninit()) }; LEN])
+        DataBlock {
+            keys: [const { UnsafeCell::new(MaybeUninit::uninit()) }; LEN],
+            vals: [const { UnsafeCell::new(MaybeUninit::uninit()) }; LEN],
+        }
     }
 
-    /// Returns a pointer to the entry at the given index.
+    /// Returns a pointer to the key at the index.
     #[inline]
-    const fn entry_ptr(&self, index: u32) -> *const (K, V) {
-        self.0[index as usize].get().cast::<(K, V)>()
+    const fn key_ptr(&self, index: u32) -> *const K {
+        self.keys[index as usize].get().cast::<K>()
+    }
+
+    /// Returns a pointer to the value at the given index.
+    #[inline]
+    const fn val_ptr(&self, index: u32) -> *const V {
+        self.vals[index as usize].get().cast::<V>()
     }
 
     /// Reads the entry at the given index.
     #[inline]
     const fn read_entry(&self, index: u32) -> (K, V) {
-        unsafe { self.entry_ptr(index).read() }
+        unsafe { (self.key_ptr(index).read(), self.val_ptr(index).read()) }
     }
 
     /// Drops the entry at the given index.
     #[inline]
     fn drop_entry(&self, index: u32) {
         unsafe {
-            self.entry_ptr(index).cast_mut().drop_in_place();
+            self.key_ptr(index).cast_mut().drop_in_place();
+            self.val_ptr(index).cast_mut().drop_in_place();
         }
     }
 }
@@ -916,37 +932,52 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
         }
     }
 
-    /// Gets a reference to the entry.
+    /// Returns a reference to the key.
     ///
     /// The [`EntryPtr`] must point to a valid entry.
     #[inline]
-    pub(crate) const fn get<'e>(
-        &self,
-        data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
-    ) -> &'e (K, V) {
-        let entry_ptr = if let Some(link) = link_ref(self.link_ptr) {
-            link.data_block.entry_ptr(self.index)
-        } else {
-            data_block_ref(data_block).entry_ptr(self.index)
-        };
-        unsafe { &(*entry_ptr) }
+    pub(crate) const fn key<'k>(&self, data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>) -> &'k K {
+        unsafe { self.key_ptr(data_block).as_ref() }
     }
 
-    /// Gets a mutable reference to the entry.
+    /// Returns a pointer to the key.
     ///
-    /// The associated [`Bucket`] must be locked, and the [`EntryPtr`] must point to a valid entry.
+    /// The [`EntryPtr`] must point to a valid entry.
     #[inline]
-    pub(crate) const fn get_mut<L: LruList>(
-        &mut self,
+    pub(crate) const fn key_ptr(
+        &self,
         data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
-        _writer: &Writer<K, V, L, TYPE>,
-    ) -> &mut (K, V) {
-        let entry_ptr = if let Some(link) = link_ref(self.link_ptr) {
-            link.data_block.entry_ptr(self.index)
+    ) -> NonNull<K> {
+        let key_ptr = if let Some(link) = link_ref(self.link_ptr) {
+            link.data_block.key_ptr(self.index)
         } else {
-            data_block_ref(data_block).entry_ptr(self.index)
+            data_block_ref(data_block).key_ptr(self.index)
         };
-        unsafe { &mut (*entry_ptr.cast_mut()) }
+        unsafe { NonNull::new_unchecked(key_ptr.cast_mut()) }
+    }
+
+    /// Returns a reference to the value.
+    ///
+    /// The [`EntryPtr`] must point to a valid entry.
+    #[inline]
+    pub(crate) const fn val<'v>(&self, data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>) -> &'v V {
+        unsafe { self.val_ptr(data_block).as_ref() }
+    }
+
+    /// Returns a pointer to the value.
+    ///
+    /// The [`EntryPtr`] must point to a valid entry.
+    #[inline]
+    pub(crate) const fn val_ptr(
+        &self,
+        data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
+    ) -> NonNull<V> {
+        let val_ptr = if let Some(link) = link_ref(self.link_ptr) {
+            link.data_block.val_ptr(self.index)
+        } else {
+            data_block_ref(data_block).val_ptr(self.index)
+        };
+        unsafe { NonNull::new_unchecked(val_ptr.cast_mut()) }
     }
 
     /// Moves the [`EntryPtr`] to point to the next occupied entry.
@@ -1490,7 +1521,7 @@ mod test {
                             writer
                                 .search_entry(data_block_ptr, &task_id, partial_hash)
                                 .unwrap(),
-                            &(task_id, 0_usize)
+                            (&task_id, &0_usize)
                         );
                     }
                     drop(writer);
@@ -1500,7 +1531,7 @@ mod test {
                         reader
                             .search_entry(data_block_ptr, &task_id, partial_hash)
                             .unwrap(),
-                        &(task_id, 0_usize)
+                        (&task_id, &0_usize)
                     );
                 }
             }));
@@ -1521,7 +1552,7 @@ mod test {
                     &task_id,
                     (task_id % BUCKET_LEN).try_into().unwrap(),
                 ),
-                Some(&(task_id, 0))
+                Some((&task_id, &0))
             );
         }
 

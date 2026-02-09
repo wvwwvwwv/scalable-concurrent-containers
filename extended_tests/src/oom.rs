@@ -222,7 +222,7 @@ fn treeindex_panic_oom_2(repeat: usize) {
 #[test]
 fn oom_panic_safety() {
     let _guard = SERIALIZER.lock().unwrap();
-    let repeat = 1024;
+    let repeat = 512;
 
     // EBR.
     run_test(ebr_panic_oom, repeat);

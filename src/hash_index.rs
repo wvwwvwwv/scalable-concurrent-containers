@@ -628,7 +628,7 @@ where
             return false;
         };
         let mut entry_ptr = locked_bucket.search(key, hash);
-        if entry_ptr.is_valid() && condition(&mut locked_bucket.entry_mut(&mut entry_ptr).1) {
+        if entry_ptr.is_valid() && condition(locked_bucket.entry_mut(&mut entry_ptr).1) {
             locked_bucket.mark_removed(self, &mut entry_ptr);
             true
         } else {
@@ -665,7 +665,7 @@ where
             return false;
         };
         let mut entry_ptr = locked_bucket.search(key, hash);
-        if entry_ptr.is_valid() && condition(&mut locked_bucket.entry_mut(&mut entry_ptr).1) {
+        if entry_ptr.is_valid() && condition(locked_bucket.entry_mut(&mut entry_ptr).1) {
             locked_bucket.mark_removed(self, &mut entry_ptr);
             true
         } else {
@@ -871,8 +871,7 @@ where
         self.for_each_reader_async(|reader, data_block| {
             let mut entry_ptr = EntryPtr::null();
             while entry_ptr.find_next(&reader) {
-                let (k, v) = entry_ptr.get(data_block);
-                if !f(k, v) {
+                if !f(entry_ptr.key(data_block), entry_ptr.val(data_block)) {
                     result = false;
                     return false;
                 }
@@ -915,8 +914,7 @@ where
         self.for_each_reader_sync(&guard, |reader, data_block| {
             let mut entry_ptr = EntryPtr::null();
             while entry_ptr.find_next(&reader) {
-                let (k, v) = entry_ptr.get(data_block);
-                if !f(k, v) {
+                if !f(entry_ptr.key(data_block), entry_ptr.val(data_block)) {
                     result = false;
                     return false;
                 }
@@ -1611,7 +1609,7 @@ where
     #[inline]
     #[must_use]
     pub fn key(&self) -> &K {
-        &self.locked_bucket.entry(&self.entry_ptr).0
+        self.locked_bucket.entry(&self.entry_ptr).0
     }
 
     /// Marks that the entry is removed from the [`HashIndex`].
@@ -1656,7 +1654,7 @@ where
     #[inline]
     #[must_use]
     pub fn get(&self) -> &V {
-        &self.locked_bucket.entry(&self.entry_ptr).1
+        self.locked_bucket.entry(&self.entry_ptr).1
     }
 
     /// Gets a mutable reference to the value in the entry.
@@ -1688,7 +1686,7 @@ where
     /// ```
     #[inline]
     pub unsafe fn get_mut(&mut self) -> &mut V {
-        &mut self.locked_bucket.entry_mut(&mut self.entry_ptr).1
+        self.locked_bucket.entry_mut(&mut self.entry_ptr).1
     }
 
     /// Gets the next closest occupied entry after removing the entry.
@@ -2135,7 +2133,8 @@ where
             if let Some(bucket) = self.bucket.take() {
                 // Move to the next entry in the bucket.
                 if self.entry_ptr.find_next(bucket) {
-                    let (k, v) = self.entry_ptr.get(array.data_block(self.index));
+                    let k = self.entry_ptr.key(array.data_block(self.index));
+                    let v = self.entry_ptr.val(array.data_block(self.index));
                     self.bucket.replace(bucket);
                     return Some((k, v));
                 }

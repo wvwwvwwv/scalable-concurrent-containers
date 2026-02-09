@@ -3,6 +3,33 @@
 
 ## Version 3
 
+3.6.0
+
+* Update the storage format of `Hash*` containers for better memory utilization and read performance: `K` and `V` are stored separately.
+* *Breaking change / API update*.
+
+  * `{hash_*}::ConsumableEntry` returns key and value references separately.
+  * Example:
+    ```rust
+    use scc::HashMap;
+    
+    let hashmap: HashMap<u64, u32> = HashMap::default();
+    assert!(hashmap.insert_sync(1, 0).is_ok());
+    let mut consumed = None;
+    hashmap.iter_mut_sync(|mut e| {
+        // Previously, `e.0 == 1`.
+        // 
+        // Note: `hash_set::Consumable::Deref` returns a reference to `K`.
+        if *e.key() == 1 {
+            // Previously, `*e.1 = 3`.
+            *e = 3;
+            consumed.replace(e.consume().1);
+        }
+        true
+    });
+    assert_eq!(consumed, Some(3));
+    ```
+
 3.5.6
 
 * Add support for `MIRIFLAGS="-Zmiri-strict-provenance"`.

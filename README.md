@@ -7,6 +7,7 @@ A collection of high-performance asynchronous/concurrent containers with both as
 
 #### Features
 
+- Leverages the PAX storage format for optimized read/write performance.
 - Provides both asynchronous and synchronous interfaces.
 - SIMD lookup to scan multiple entries in parallel: requires `RUSTFLAGS='-C target_feature=+avx2'` on `x86_64`.
 - [`Equivalent`](https://github.com/indexmap-rs/equivalent), [`Loom`](https://github.com/tokio-rs/loom) and [`Serde`](https://github.com/serde-rs/serde) support: `features = ["equivalent", "loom", "serde"]`.
