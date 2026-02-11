@@ -732,8 +732,8 @@ where
     ///
     /// It additionally returns the current version of its metadata so the caller can validate the
     /// correctness of the result.
-    #[allow(clippy::cast_possible_truncation)]
-    #[inline]
+    #[allow(clippy::cast_possible_truncation, clippy::inline_always)]
+    #[inline(always)]
     pub(super) fn min_greater_equal<Q>(&self, key: &Q) -> (Option<&V>, usize)
     where
         Q: Comparable<K> + ?Sized,

@@ -100,6 +100,9 @@ struct Metadata<K, V, const LEN: usize> {
 /// The size of the linked data block.
 const LINKED_BUCKET_LEN: usize = BUCKET_LEN / 4;
 
+/// Represents an invalid state of [`EntryPtr`].
+const INVALID: u8 = 32;
+
 /// [`LinkedBucket`] is a smaller [`Bucket`] that is attached to a [`Bucket`] as a linked list.
 struct LinkedBucket<K, V> {
     /// [`LinkedBucket`] metadata.
@@ -181,7 +184,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         entry_ptr: &mut EntryPtr<K, V, TYPE>,
     ) -> (K, V) {
         debug_assert_ne!(TYPE, INDEX);
-        debug_assert_ne!(entry_ptr.pos, u8::MAX);
+        debug_assert_ne!(entry_ptr.pos, INVALID);
         debug_assert_ne!(entry_ptr.pos as usize, BUCKET_LEN);
 
         self.len.store(self.len.load(Relaxed) - 1, Relaxed);
@@ -218,7 +221,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     #[inline]
     pub(crate) fn mark_removed(&self, entry_ptr: &mut EntryPtr<K, V, TYPE>, guard: &Guard) {
         debug_assert_eq!(TYPE, INDEX);
-        debug_assert_ne!(entry_ptr.pos, u8::MAX);
+        debug_assert_ne!(entry_ptr.pos, INVALID);
         debug_assert_ne!(entry_ptr.pos as usize, BUCKET_LEN);
 
         self.len.store(self.len.load(Relaxed) - 1, Relaxed);
@@ -277,7 +280,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     #[inline]
     pub(crate) fn update_lru_tail(&self, entry_ptr: &EntryPtr<K, V, TYPE>) {
         debug_assert_eq!(TYPE, CACHE);
-        debug_assert_ne!(entry_ptr.pos, u8::MAX);
+        debug_assert_ne!(entry_ptr.pos, INVALID);
         debug_assert_ne!(entry_ptr.pos as usize, BUCKET_LEN);
 
         if entry_ptr.link_ptr.is_null() {
@@ -532,7 +535,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     #[inline]
     fn remove_from_lru_list(&self, entry_ptr: &EntryPtr<K, V, TYPE>) {
         debug_assert_eq!(TYPE, CACHE);
-        debug_assert_ne!(entry_ptr.pos, u8::MAX);
+        debug_assert_ne!(entry_ptr.pos, INVALID);
         debug_assert_ne!(entry_ptr.pos as usize, BUCKET_LEN);
 
         if entry_ptr.link_ptr.is_null() {
@@ -629,7 +632,8 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     }
 
     /// Searches the supplied data block for the entry containing the key.
-    #[inline]
+    #[allow(clippy::inline_always)] // It is a performance-critical function.
+    #[inline(always)]
     fn search_data_block<'g, Q, const LEN: usize>(
         metadata: &Metadata<K, V, LEN>,
         data_block: &'g DataBlock<K, V, LEN>,
@@ -832,7 +836,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     pub(crate) const fn null() -> Self {
         Self {
             link_ptr: ptr::null(),
-            pos: u8::MAX,
+            pos: INVALID,
         }
     }
 
@@ -847,12 +851,12 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     /// Returns `true` if the [`EntryPtr`] points to, or has pointed to, an occupied entry.
     #[inline]
     pub(crate) const fn is_valid(&self) -> bool {
-        self.pos != u8::MAX
+        self.pos != INVALID
     }
 
-    /// Returns the current index.
+    /// Returns the current position.
     #[inline]
-    pub(crate) const fn index(&self) -> u8 {
+    pub(crate) const fn pos(&self) -> u8 {
         self.pos
     }
 
@@ -946,11 +950,11 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
             // Move the pointer to the next `Link`.
             next.prev_link.store(prev_link_ptr, Relaxed);
             self.link_ptr = next.as_ptr();
-            self.pos = u8::MAX;
+            self.pos = INVALID;
         } else {
             // Move the pointer to the previous `Link`.
             self.link_ptr = prev_link_ptr;
-            self.pos = u8::MAX - 1;
+            self.pos = INVALID - 1;
         }
 
         let unlinked = if let Some(prev) = link_ref(prev_link_ptr) {
@@ -970,7 +974,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     #[inline]
     fn next_entry<L: LruList, const LEN: usize>(&mut self, metadata: &Metadata<K, V, LEN>) -> bool {
         // Search for the next occupied entry.
-        let current_pos = if self.pos == u8::MAX { 0 } else { self.pos + 1 };
+        let current_pos = if self.pos == INVALID { 0 } else { self.pos + 1 };
 
         if (current_pos as usize) < LEN {
             let bitmap = metadata.bitmap::<TYPE>() & (!((1_u32 << current_pos) - 1));
@@ -982,7 +986,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
         }
 
         self.link_ptr = metadata.load_link();
-        self.pos = u8::MAX;
+        self.pos = INVALID;
 
         false
     }
@@ -1226,8 +1230,8 @@ impl<K, V> Drop for LinkedBucket<K, V> {
 }
 
 /// Returns the partial hash value of the given hash.
-#[allow(clippy::cast_possible_truncation)]
-#[inline]
+#[allow(clippy::cast_possible_truncation, clippy::inline_always)]
+#[inline(always)]
 const fn partial_hash(hash: u64) -> u8 {
     hash as u8
 }
@@ -1249,15 +1253,15 @@ const fn data_block_ref<'l, K, V, const LEN: usize>(
 }
 
 /// Returns a free slot position in a bitmap.
-#[allow(clippy::cast_possible_truncation)]
-#[inline]
+#[allow(clippy::cast_possible_truncation, clippy::inline_always)]
+#[inline(always)]
 const fn free_slot(bitmap: u32) -> u8 {
     bitmap.trailing_ones() as u8
 }
 
 /// Returns the first occupied slot in a bitmap.
-#[allow(clippy::cast_possible_truncation)]
-#[inline]
+#[allow(clippy::cast_possible_truncation, clippy::inline_always)]
+#[inline(always)]
 const fn first_slot(bitmap: u32) -> u8 {
     bitmap.trailing_zeros() as u8
 }

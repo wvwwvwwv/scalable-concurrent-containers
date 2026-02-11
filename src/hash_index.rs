@@ -2099,7 +2099,7 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Iter")
             .field("current_bucket_index", &self.index)
-            .field("current_index_in_bucket", &self.entry_ptr.index())
+            .field("current_position_in_bucket", &self.entry_ptr.pos())
             .finish()
     }
 }
