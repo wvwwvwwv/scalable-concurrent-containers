@@ -8,7 +8,8 @@
 * Update the storage format of `Hash*` containers for better memory utilization and read performance: `K` and `V` are stored separately.
 * *Breaking change / API update*.
 
-  * `{hash_*}::ConsumableEntry` returns key and value references separately.
+  * `{HashMap, HashCache}::ConsumableEntry` returns key and value references separately.
+  * `{HashMap, HashCache}::iter_mut_{async, sync}` methods are affected by the breaking change.
   * Example:
     ```rust
     use scc::HashMap;
@@ -17,12 +18,8 @@
     assert!(hashmap.insert_sync(1, 0).is_ok());
     let mut consumed = None;
     hashmap.iter_mut_sync(|mut e| {
-        // Previously, `e.0 == 1`.
-        // 
-        // Note: `hash_set::Consumable::Deref` returns a reference to `K`.
-        if *e.key() == 1 {
-            // Previously, `*e.1 = 3`.
-            *e = 3;
+        if *e.key() == 1 { // Previously, `e.0 == 1`.
+            *e = 3; // Previously, `*e.1 = 3`.
             consumed.replace(e.consume().1);
         }
         true

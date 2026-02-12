@@ -1230,8 +1230,8 @@ impl<K, V> Drop for LinkedBucket<K, V> {
 }
 
 /// Returns the partial hash value of the given hash.
-#[allow(clippy::cast_possible_truncation, clippy::inline_always)]
-#[inline(always)]
+#[allow(clippy::cast_possible_truncation)]
+#[inline]
 const fn partial_hash(hash: u64) -> u8 {
     hash as u8
 }
@@ -1253,15 +1253,13 @@ const fn data_block_ref<'l, K, V, const LEN: usize>(
 }
 
 /// Returns a free slot position in a bitmap.
-#[allow(clippy::cast_possible_truncation, clippy::inline_always)]
-#[inline(always)]
 const fn free_slot(bitmap: u32) -> u8 {
     bitmap.trailing_ones() as u8
 }
 
 /// Returns the first occupied slot in a bitmap.
-#[allow(clippy::cast_possible_truncation, clippy::inline_always)]
-#[inline(always)]
+#[allow(clippy::cast_possible_truncation)]
+#[inline]
 const fn first_slot(bitmap: u32) -> u8 {
     bitmap.trailing_zeros() as u8
 }

@@ -558,13 +558,6 @@ impl<K, V> Array<K, V> {
         true
     }
 
-    /// Rolls back the insertion at the given position.
-    fn rollback(&self, pos: u8) -> (K, V) {
-        let (k, v) = self.data_block.read(pos as usize);
-        self.metadata.fetch_and(!DIMENSION.rank_mask(pos), Release);
-        (k, v)
-    }
-
     /// Builds a rank to position map from metadata.
     #[inline]
     const fn build_index(metadata: usize) -> [u8; DIMENSION.num_entries as usize] {
@@ -593,43 +586,84 @@ where
 {
     /// Inserts a key value pair.
     #[inline]
-    pub(super) fn insert(&self, key: K, val: V) -> InsertResult<K, V> {
+    pub(super) fn insert(&self, mut key: K, mut val: V) -> InsertResult<K, V> {
         let mut metadata = self.metadata.load(Acquire);
-        'after_read_metadata: loop {
-            if Dimension::is_retired(metadata) {
-                return InsertResult::Full(key, val);
-            } else if Dimension::is_frozen(metadata) {
+        loop {
+            if Dimension::is_frozen(metadata) {
                 return InsertResult::Frozen(key, val);
+            } else if Dimension::is_retired(metadata) {
+                return InsertResult::Full(key, val);
             }
 
+            let mut free_pos = DIMENSION.num_entries;
+            let mut min_max_rank = DIMENSION.removed_rank();
+            let mut max_min_rank = 0;
+            let mut new_metadata = metadata;
             let mut mutable_metadata = metadata;
             for pos in 0..DIMENSION.num_entries {
-                let rank = DIMENSION.rank_first(mutable_metadata);
-                if rank == Dimension::uninit_rank() {
-                    let interim_metadata =
-                        DIMENSION.augment(metadata, pos, DIMENSION.removed_rank());
-
-                    // Reserve the slot.
-                    //
-                    // It doesn't have to be a release-store.
-                    if let Err(actual) =
-                        self.metadata
-                            .compare_exchange(metadata, interim_metadata, Acquire, Acquire)
-                    {
-                        metadata = actual;
-                        continue 'after_read_metadata;
+                if mutable_metadata == 0 {
+                    if free_pos == DIMENSION.num_entries {
+                        free_pos = pos;
                     }
-
-                    self.data_block.write(pos as usize, key, val);
-                    return self.post_insert(pos, interim_metadata);
+                    break;
+                }
+                let rank = DIMENSION.rank_first(mutable_metadata);
+                if rank < min_max_rank && rank > max_min_rank {
+                    match self.compare(pos, &key) {
+                        Ordering::Less => {
+                            if max_min_rank < rank {
+                                max_min_rank = rank;
+                            }
+                        }
+                        Ordering::Greater => {
+                            if min_max_rank > rank {
+                                min_max_rank = rank;
+                            }
+                            new_metadata = DIMENSION.augment(new_metadata, pos, rank + 1);
+                        }
+                        Ordering::Equal => {
+                            return InsertResult::Duplicate(key, val);
+                        }
+                    }
+                } else if rank != DIMENSION.removed_rank() && rank > min_max_rank {
+                    new_metadata = DIMENSION.augment(new_metadata, pos, rank + 1);
+                } else if free_pos == DIMENSION.num_entries && rank == Dimension::uninit_rank() {
+                    free_pos = pos;
                 }
                 mutable_metadata >>= DIMENSION.num_bits_per_entry;
             }
 
-            if self.search_slot(&key, metadata).is_some() {
-                return InsertResult::Duplicate(key, val);
+            if free_pos == DIMENSION.num_entries {
+                return InsertResult::Full(key, val);
             }
-            return InsertResult::Full(key, val);
+
+            // Reserve the slot by marking it as removed.
+            let interim_metadata = DIMENSION.augment(metadata, free_pos, DIMENSION.removed_rank());
+            if let Err(actual) =
+                self.metadata
+                    .compare_exchange(metadata, interim_metadata, Acquire, Acquire)
+            {
+                metadata = actual;
+                continue;
+            }
+
+            self.data_block.write(free_pos as usize, key, val);
+
+            // Update the rank.
+            let final_metadata = DIMENSION.augment(new_metadata, free_pos, max_min_rank + 1);
+            if self
+                .metadata
+                .compare_exchange(interim_metadata, final_metadata, Release, Relaxed)
+                .is_err()
+            {
+                (key, val) = self.data_block.read(free_pos as usize);
+                metadata = self
+                    .metadata
+                    .fetch_and(!DIMENSION.rank_mask(free_pos), AcqRel)
+                    & (!DIMENSION.rank_mask(free_pos));
+                continue;
+            }
+            return InsertResult::Success;
         }
     }
 
@@ -776,6 +810,7 @@ where
     }
 
     /// Iterates over initialized entries.
+    #[inline]
     pub(crate) fn for_each<E, F: FnMut(u8, u8, Option<(&K, &V)>, bool) -> Result<(), E>>(
         &self,
         mut f: F,
@@ -800,67 +835,6 @@ where
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
         Ok(metadata)
-    }
-
-    /// Post-processing after reserving a free slot.
-    fn post_insert(&self, free_slot_pos: u8, mut prev_metadata: usize) -> InsertResult<K, V> {
-        let key = self.key(free_slot_pos);
-        loop {
-            let mut min_max_rank = DIMENSION.removed_rank();
-            let mut max_min_rank = 0;
-            let mut new_metadata = prev_metadata;
-            let mut mutable_metadata = prev_metadata;
-            for pos in 0..DIMENSION.num_entries {
-                if mutable_metadata == 0 {
-                    break;
-                }
-                let rank = DIMENSION.rank_first(mutable_metadata);
-                if rank < min_max_rank && rank > max_min_rank {
-                    match self.compare(pos, key) {
-                        Ordering::Less => {
-                            if max_min_rank < rank {
-                                max_min_rank = rank;
-                            }
-                        }
-                        Ordering::Greater => {
-                            if min_max_rank > rank {
-                                min_max_rank = rank;
-                            }
-                            new_metadata = DIMENSION.augment(new_metadata, pos, rank + 1);
-                        }
-                        Ordering::Equal => {
-                            // Duplicate key.
-                            let (k, v) = self.rollback(free_slot_pos);
-                            return InsertResult::Duplicate(k, v);
-                        }
-                    }
-                } else if rank != DIMENSION.removed_rank() && rank > min_max_rank {
-                    new_metadata = DIMENSION.augment(new_metadata, pos, rank + 1);
-                }
-                mutable_metadata >>= DIMENSION.num_bits_per_entry;
-            }
-
-            // Make the newly inserted value reachable.
-            let final_metadata = DIMENSION.augment(new_metadata, free_slot_pos, max_min_rank + 1);
-            if let Err(actual) =
-                self.metadata
-                    .compare_exchange(prev_metadata, final_metadata, AcqRel, Acquire)
-            {
-                let frozen = Dimension::is_frozen(actual);
-                let retired = Dimension::is_retired(actual);
-                if frozen || retired {
-                    let (k, v) = self.rollback(free_slot_pos);
-                    if frozen {
-                        return InsertResult::Frozen(k, v);
-                    }
-                    return InsertResult::Full(k, v);
-                }
-                prev_metadata = actual;
-                continue;
-            }
-
-            return InsertResult::Success;
-        }
     }
 
     /// Searches for a slot in which the key is stored.
