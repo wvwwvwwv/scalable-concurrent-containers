@@ -394,7 +394,7 @@ impl<K, V> Array<K, V> {
         None
     }
 
-    /// Inserts a key value pair at the specified position without checking the metadata when the
+    /// Inserts a key-value pair at the specified position without checking the metadata when the
     /// leaf is frozen.
     ///
     /// `rank` is calculated as `pos + 1`.
@@ -584,7 +584,7 @@ where
     K: 'static + Ord,
     V: 'static,
 {
-    /// Inserts a key value pair.
+    /// Inserts a key-value pair.
     #[inline]
     pub(super) fn insert(&self, key: K, val: V) -> InsertResult<K, V> {
         let mut free_pos = DIMENSION.num_entries;

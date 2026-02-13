@@ -7,7 +7,7 @@
 
 * *Breaking change / API update*.
 
-  * `{HashMap, HashCache}::ConsumableEntry` returns key and value references separately.
+  * `{HashMap, HashCache}::ConsumableEntry` returns key and value references separately to prevent accidental key field modification.
   * `{HashMap, HashCache}::iter_mut_{async, sync}` methods are affected by the breaking change.
   * Example:
     ```rust
@@ -18,7 +18,8 @@
     let mut consumed = None;
     hashmap.iter_mut_sync(|mut e| {
         if *e.key() == 1 { // Previously, `e.0 == 1`.
-            *e = 3; // Previously, `*e.1 = 3`.
+            *e = 3; // Previously, `e.1 = 3`.
+            // Previously, `e.0 = 0` was allowed: !unsafe!.
             consumed.replace(e.consume().1);
         }
         true

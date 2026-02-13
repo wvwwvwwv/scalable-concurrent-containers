@@ -661,7 +661,7 @@ where
                 guard,
             );
 
-            // Take the max key value stored in the low key leaf as the leaf key.
+            // Take the max key-value stored in the low key leaf as the leaf key.
             let result = self
                 .children
                 .insert(low_key_max, AtomicShared::from(low_key_leaf));
