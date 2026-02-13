@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.6.1
+
+* Add `{HashIndex, TreeIndex}::read_{async, sync}` for shared-lock-protected access to entries.
+
 3.6.0
 
 * *Breaking change / API update*.

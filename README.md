@@ -251,7 +251,7 @@ assert_eq!(hashcache.remove_sync(&2).unwrap(), (2, 0));
 
 ### Locking behavior
 
-Read access is always lock-free and non-blocking. Write access to an entry is lock-free and non-blocking as long as no structural changes are required. However, when nodes are split or merged by a write operation, other write operations on keys in the affected range are blocked.
+Read access is lock-free and non-blocking with an exception; `read_async` and `read_sync` operations acquire a shared lock on the target leaf node. Write access to an entry is lock-free and non-blocking as long as no structural changes are required. However, when nodes are split or merged by a write operation, other write operations on keys in the affected range are blocked.
 
 ### Entry lifetime
 
@@ -259,21 +259,28 @@ Read access is always lock-free and non-blocking. Write access to an entry is lo
 
 ### Examples
 
-Locks are acquired or awaited when internal nodes are split or merged, however blocking operations do not affect read operations.
+Locks are acquired or awaited when internal nodes are split or merged, however blocking operations do not affect lock-free read operations.
 
 ```rust
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
+
 use scc::TreeIndex;
 
-let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+let treeindex: TreeIndex<usize, AtomicUsize> = TreeIndex::new();
 
-assert!(treeindex.insert_sync(1, 2).is_ok());
+assert!(treeindex.insert_sync(1, AtomicUsize::new(2)).is_ok());
+
+// `read_async` and `read_sync` acquire a shared lock on the leaf node, thereby
+// allowing safe modification of values through interior mutability.
+assert_eq!(treeindex.read_sync(&1, |_, v| v.fetch_add(3, Relaxed)), Some(2));
 
 // `peek` and `peek_with` are lock-free.
-assert_eq!(treeindex.peek_with(&1, |_, v| *v).unwrap(), 2);
+assert_eq!(treeindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(5));
 assert!(treeindex.remove_sync(&1));
 
-let future_insert = treeindex.insert_async(2, 3);
-let future_remove = treeindex.remove_if_async(&1, |v| *v == 2);
+let future_insert = treeindex.insert_async(2, AtomicUsize::new(3));
+let future_remove = treeindex.remove_if_async(&1, |v| v.load(Relaxed) == 2);
 ```
 
 Entries can be scanned without acquiring any locks.

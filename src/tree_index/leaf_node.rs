@@ -144,6 +144,49 @@ where
         }
     }
 
+    /// Reads an entry using the supplied closure.
+    #[inline]
+    pub fn read_entry<Q, R, F: FnOnce(&K, &V) -> R, P: LockPager>(
+        &self,
+        key: &Q,
+        reader: F,
+        pager: &mut P,
+        guard: &Guard,
+    ) -> Result<Option<R>, F>
+    where
+        Q: Comparable<K> + ?Sized,
+    {
+        loop {
+            match pager.try_acquire::<true>(&self.lock) {
+                Ok(true) => break,
+                Ok(false) => return Err(reader),
+                Err(()) => {
+                    if !pager.try_wait::<true>(&self.lock) {
+                        return Err(reader);
+                    }
+                }
+            }
+        }
+        let _locker = ExitGuard::new((), |()| {
+            self.lock.release_share();
+        });
+
+        let (child, _) = self.children.min_greater_equal(key);
+        if let Some(child) = child.and_then(|c| c.load(Acquire, guard).as_ref()) {
+            if let Some((k, v)) = child.search_entry(key) {
+                return Ok(Some(reader(k, v)));
+            }
+        } else {
+            let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
+            if let Some(unbounded) = unbounded_ptr.as_ref() {
+                if let Some((k, v)) = unbounded.search_entry(key) {
+                    return Ok(Some(reader(k, v)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Returns an [`Iter`] pointing to the left-most leaf in the entire tree.
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
@@ -301,7 +344,9 @@ where
                             }
                             InsertResult::Frozen(k, v) => {
                                 // The `Leaf` is being split: retry.
-                                if pager.try_wait(&self.lock) && !self.children.validate(metadata) {
+                                if pager.try_wait::<false>(&self.lock)
+                                    && !self.children.validate(metadata)
+                                {
                                     // There was a change in the children, worth in-place retrying.
                                     key = k;
                                     val = v;
@@ -354,7 +399,8 @@ where
                         }
                     }
                     InsertResult::Frozen(k, v) => {
-                        if pager.try_wait(&self.lock) && !self.children.validate(metadata) {
+                        if pager.try_wait::<false>(&self.lock) && !self.children.validate(metadata)
+                        {
                             // See above.
                             key = k;
                             val = v;
@@ -394,7 +440,9 @@ where
                         let result = child.remove_if(key, condition);
                         if result == RemoveResult::Frozen {
                             // Its entries may be being relocated.
-                            if pager.try_wait(&self.lock) && !self.children.validate(metadata) {
+                            if pager.try_wait::<false>(&self.lock)
+                                && !self.children.validate(metadata)
+                            {
                                 continue;
                             }
                             return Err(());
@@ -415,7 +463,7 @@ where
                 }
                 let result = unbounded.remove_if(key, condition);
                 if result == RemoveResult::Frozen {
-                    if pager.try_wait(&self.lock) && !self.children.validate(metadata) {
+                    if pager.try_wait::<false>(&self.lock) && !self.children.validate(metadata) {
                         continue;
                     }
                     return Err(());
@@ -447,7 +495,7 @@ where
         debug_assert!(valid_lower_max_leaf.is_none() || start_unbounded);
         debug_assert!(valid_lower_max_leaf.is_none() || valid_upper_min_node.is_none());
 
-        let _locker = if pager.try_acquire(&self.lock)? {
+        let _locker = if pager.try_acquire::<false>(&self.lock)? {
             Locker { leaf_node: self }
         } else {
             // The leaf node was retired: retry.
@@ -545,7 +593,7 @@ where
         let Some(_locker) = Locker::try_lock(self) else {
             // Do not wait-and-acquire the lock as it is most likely that the leaf has already been
             // split by the time it acquires the lock.
-            if pager.try_wait(&self.lock) {
+            if pager.try_wait::<false>(&self.lock) {
                 return Ok(true);
             }
             return Err(());

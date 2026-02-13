@@ -752,15 +752,10 @@ where
     ///
     /// # Note
     ///
-    /// The closure may see an old snapshot of the value if the entry has recently been relocated
-    /// due to resizing. This means that the effects of interior mutability, e.g., `Mutex<T>` or
-    /// `UnsafeCell<T>`, may not be observable in the closure.
-    ///
-    /// # Safety
-    ///
-    /// This method is safe to use if the value is not modified or if `V` is a pointer type such as
-    /// `Box<T>` or `Arc<T>`. However, it is unsafe if `V` contains a pointer that can be modified
-    /// through interior mutability.
+    /// The returned reference may point to an old snapshot of the value if the entry has recently
+    /// been relocated due to resizing. This means that the effects of interior mutability, e.g.,
+    /// `Mutex<T>` or `UnsafeCell<T>`, may not be observable later. Use [`HashIndex::read_async`] or
+    /// [`HashIndex::read_sync`] if the value needs to be updated through interior mutability.
     ///
     /// # Examples
     ///
@@ -792,14 +787,10 @@ where
     ///
     /// # Note
     ///
-    /// The closure may see an old snapshot of the value if the entry has recently been relocated
-    /// due to resizing. This means that the effects of interior mutability, e.g., `Mutex<T>` or
-    /// `UnsafeCell<T>`, may not be observable in the closure.
-    ///
-    /// # Safety
-    ///
-    /// This method is safe to use if the value is not modified or if `V` is a pointer type such as
-    /// `Box<T>` or `Arc<T>`. However, it is unsafe if `V` contains a pointer that can be modified
+    /// The reference passed to the closure may point to an old snapshot of the value if the entry
+    /// has recently been relocated due to resizing. This means that the effects of interior
+    /// mutability, e.g., `Mutex<T>` or `UnsafeCell<T>`, may not be observable later. Use
+    /// [`HashIndex::read_async`] or [`HashIndex::read_sync`] if the value needs to be updated
     /// through interior mutability.
     ///
     /// # Examples
@@ -821,6 +812,60 @@ where
         self.reclaim_memory();
         let guard = Guard::new();
         self.peek_entry(key, &guard).map(|(k, v)| reader(k, v))
+    }
+
+    /// Reads a key-value pair.
+    ///
+    /// Returns `None` if the key does not exist.
+    ///
+    /// # Note
+    ///
+    /// This method guarantees that the closure reads the latest snapshot of the value by acquiring
+    /// a shared lock. If lock-free read-only access to entry is required, consider using
+    /// [`HashIndex::peek`] or [`HashIndex::peek_with`].
+    ///
+    /// ```
+    /// use scc::HashIndex;
+    ///
+    /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
+    /// let future_insert = hashindex.insert_async(11, 17);
+    /// let future_read = hashindex.read_async(&11, |_, v| *v);
+    /// ```
+    #[inline]
+    pub async fn read_async<Q, R, F: FnOnce(&K, &V) -> R>(&self, key: &Q, reader: F) -> Option<R>
+    where
+        Q: Equivalent<K> + Hash + ?Sized,
+    {
+        self.reader_async(key, reader).await
+    }
+
+    /// Reads a key-value pair.
+    ///
+    /// Returns `None` if the key does not exist.
+    ///
+    /// # Note
+    ///
+    /// This method guarantees that the closure reads the latest snapshot of the value by acquiring
+    /// a shared lock. If lock-free read-only access to entry is required, consider using
+    /// [`HashIndex::peek`] or [`HashIndex::peek_with`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashIndex;
+    ///
+    /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
+    ///
+    /// assert!(hashindex.read_sync(&1, |_, v| *v).is_none());
+    /// assert!(hashindex.insert_sync(1, 10).is_ok());
+    /// assert_eq!(hashindex.read_sync(&1, |_, v| *v).unwrap(), 10);
+    /// ```
+    #[inline]
+    pub fn read_sync<Q, R, F: FnOnce(&K, &V) -> R>(&self, key: &Q, reader: F) -> Option<R>
+    where
+        Q: Equivalent<K> + Hash + ?Sized,
+    {
+        self.reader_sync(key, reader)
     }
 
     /// Returns `true` if the [`HashIndex`] contains a value for the specified key.

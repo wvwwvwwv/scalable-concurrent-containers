@@ -579,6 +579,13 @@ where
     /// Returns `None` if the key does not exist. The returned reference can survive as long as the
     /// associated [`Guard`] is alive.
     ///
+    /// # Note
+    ///
+    /// The returned reference may point to an old snapshot of the value if the leaf containing the
+    /// entry has recently been split. This means that the effects of interior mutability, e.g.,
+    /// `Mutex<T>` or `UnsafeCell<T>`, may not be observable later. Use [`TreeIndex::read_async`] or
+    /// [`TreeIndex::read_sync`] if the value needs to be updated through interior mutability.
+    ///
     /// # Examples
     ///
     /// ```
@@ -610,6 +617,14 @@ where
     ///
     /// Returns `None` if the key does not exist.
     ///
+    /// # Note
+    ///
+    /// The reference passed to the closure may point to an old snapshot of the value if the leaf
+    /// containing the entry has recently been split. This means that the effects of interior
+    /// mutability, e.g., `Mutex<T>` or `UnsafeCell<T>`, may not be observable later. Use
+    /// [`TreeIndex::read_async`] or [`TreeIndex::read_sync`] if the value needs to be updated
+    /// through interior mutability.
+    ///
     /// # Examples
     ///
     /// ```
@@ -639,6 +654,13 @@ where
     ///
     /// Returns `None` if the key does not exist. The returned reference can survive as long as the
     /// associated [`Guard`] is alive.
+    ///
+    /// # Note
+    ///
+    /// The returned reference may point to an old snapshot of the value if the leaf containing the
+    /// entry has recently been split. This means that the effects of interior mutability, e.g.,
+    /// `Mutex<T>` or `UnsafeCell<T>`, may not be observable later. Use [`TreeIndex::read_async`] or
+    /// [`TreeIndex::read_sync`] if the value needs to be updated through interior mutability.
     ///
     /// # Examples
     ///
@@ -670,6 +692,90 @@ where
             return root.search_entry(key, guard);
         }
         None
+    }
+
+    /// Reads a key-value pair.
+    ///
+    /// Returns `None` if the key does not exist.
+    ///
+    /// # Note
+    ///
+    /// This method guarantees that the closure reads the latest snapshot of the value by acquiring
+    /// a shared lock on the leaf node. If lock-free read-only access to entry is required, consider
+    /// using [`TreeIndex::peek`], [`TreeIndex::peek_with`], or [`TreeIndex::peek_entry`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    /// let future_insert = treeindex.insert_async(11, 17);
+    /// let future_read = treeindex.read_async(&11, |_, v| *v);
+    /// ```
+    #[inline]
+    pub async fn read_async<Q, R, F: FnOnce(&K, &V) -> R>(
+        &self,
+        key: &Q,
+        mut reader: F,
+    ) -> Option<R>
+    where
+        Q: Comparable<K> + ?Sized,
+    {
+        let mut pinned_pager = pin!(AsyncPager::default());
+        loop {
+            {
+                let guard = Guard::new();
+                if let Some(root) = self.root.load(Acquire, &guard).as_ref() {
+                    match root.read_entry(key, reader, &mut pinned_pager, &guard) {
+                        Ok(r) => return r,
+                        Err(f) => reader = f,
+                    }
+                } else {
+                    return None;
+                }
+            }
+            pinned_pager.wait().await;
+        }
+    }
+
+    /// Reads a key-value pair.
+    ///
+    /// Returns `None` if the key does not exist.
+    ///
+    /// # Note
+    ///
+    /// This method guarantees that the closure reads the latest snapshot of the value by acquiring
+    /// a shared lock on the leaf node. If lock-free read-only access to entry is required, consider
+    /// using [`TreeIndex::peek`], [`TreeIndex::peek_with`], or [`TreeIndex::peek_entry`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///
+    /// assert!(treeindex.read_sync(&1, |_, v| *v).is_none());
+    /// assert!(treeindex.insert_sync(1, 10).is_ok());
+    /// assert_eq!(treeindex.read_sync(&1, |_, v| *v).unwrap(), 10);
+    /// ```
+    #[inline]
+    pub fn read_sync<Q, R, F: FnOnce(&K, &V) -> R>(&self, key: &Q, mut reader: F) -> Option<R>
+    where
+        Q: Comparable<K> + ?Sized,
+    {
+        loop {
+            let guard = Guard::new();
+            if let Some(root) = self.root.load(Acquire, &guard).as_ref() {
+                match root.read_entry(key, reader, &mut (), &guard) {
+                    Ok(r) => return r,
+                    Err(f) => reader = f,
+                }
+            } else {
+                return None;
+            }
+        }
     }
 
     /// Returns `true` if the [`TreeIndex`] contains the key.

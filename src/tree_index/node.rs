@@ -91,6 +91,24 @@ where
         }
     }
 
+    /// Reads an entry using the supplied closure.
+    #[inline]
+    pub fn read_entry<Q, R, F: FnOnce(&K, &V) -> R, P: LockPager>(
+        &self,
+        key: &Q,
+        reader: F,
+        pager: &mut P,
+        guard: &Guard,
+    ) -> Result<Option<R>, F>
+    where
+        Q: Comparable<K> + ?Sized,
+    {
+        match &self {
+            Self::Internal(internal_node) => internal_node.read_entry(key, reader, pager, guard),
+            Self::Leaf(leaf_node) => leaf_node.read_entry(key, reader, pager, guard),
+        }
+    }
+
     /// Returns the minimum key entry in the entire tree.
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
@@ -265,7 +283,7 @@ where
                 break;
             }
 
-            let locker = match pager.try_acquire(&internal_node.lock) {
+            let locker = match pager.try_acquire::<false>(&internal_node.lock) {
                 Ok(true) => InternalNodeLocker { internal_node },
                 Ok(false) => {
                     // The root was retired.

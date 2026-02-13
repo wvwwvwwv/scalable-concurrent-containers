@@ -126,6 +126,40 @@ where
         }
     }
 
+    /// Reads an entry using the supplied closure.
+    #[inline]
+    pub fn read_entry<Q, R, F: FnOnce(&K, &V) -> R, P: LockPager>(
+        &self,
+        key: &Q,
+        reader: F,
+        pager: &mut P,
+        guard: &Guard,
+    ) -> Result<Option<R>, F>
+    where
+        Q: Comparable<K> + ?Sized,
+    {
+        loop {
+            let (child, metadata) = self.children.min_greater_equal(key);
+            if let Some(child) = child {
+                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                    if self.children.validate(metadata) {
+                        // Data race resolution - see `LeafNode::search_entry`.
+                        return child.read_entry(key, reader, pager, guard);
+                    }
+                }
+            } else {
+                let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
+                if let Some(unbounded) = unbounded_ptr.as_ref() {
+                    if self.children.validate(metadata) {
+                        return unbounded.read_entry(key, reader, pager, guard);
+                    }
+                } else {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
     /// Returns the minimum key entry in the entire tree.
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
@@ -384,7 +418,7 @@ where
         debug_assert!(valid_lower_max_leaf.is_none() || start_unbounded);
         debug_assert!(valid_lower_max_leaf.is_none() || valid_upper_min_node.is_none());
 
-        let locker = if pager.try_acquire(&self.lock)? {
+        let locker = if pager.try_acquire::<false>(&self.lock)? {
             Locker {
                 internal_node: self,
             }
@@ -537,7 +571,7 @@ where
         let Some(locker) = Locker::try_lock(self) else {
             // Do not wait-and-acquire the lock as it is most likely that the node has already been
             // split by the time it acquires the lock.
-            if pager.try_wait(&self.lock) {
+            if pager.try_wait::<false>(&self.lock) {
                 return Ok(true);
             }
             return Err(());
@@ -551,7 +585,7 @@ where
         let is_full = self.children.is_full();
         match target {
             Node::Internal(target) => {
-                let target_locker = if pager.try_acquire(&target.lock)? {
+                let target_locker = if pager.try_acquire::<false>(&target.lock)? {
                     Locker {
                         internal_node: target,
                     }
@@ -698,7 +732,7 @@ where
                 target_locker.unlock_retire();
             }
             Node::Leaf(target) => {
-                let target_locker = if pager.try_acquire(&target.lock)? {
+                let target_locker = if pager.try_acquire::<false>(&target.lock)? {
                     LeafNodeLocker { leaf_node: target }
                 } else {
                     // The target node was retired.
