@@ -160,19 +160,26 @@ The `HashIndex` does not drop removed entries immediately; instead, they are dro
 
 ### Examples
 
-The `peek` and `peek_with` methods are completely lock-free.
+The `peek` and `peek_with` methods are completely lock-free, whereas `read_async` and `read_sync` are not.
 
 ```rust
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
+
 use scc::HashIndex;
 
-let hashindex: HashIndex<u64, u32> = HashIndex::default();
+let hashindex: HashIndex<usize, AtomicUsize> = HashIndex::default();
 
-assert!(hashindex.insert_sync(1, 0).is_ok());
+assert!(hashindex.insert_sync(1, AtomicUsize::new(1)).is_ok());
+
+// `read_async` and `read_sync` acquire a shared lock on the bucket, thereby
+// allowing safe modification of values through interior mutability.
+assert_eq!(hashindex.read_sync(&1, |_, v| v.fetch_add(3, Relaxed)), Some(1));
 
 // `peek` and `peek_with` are lock-free.
-assert_eq!(hashindex.peek_with(&1, |_, v| *v).unwrap(), 0);
+assert_eq!(hashindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(4));
 
-let future_insert = hashindex.insert_async(2, 1);
+let future_insert = hashindex.insert_async(2, AtomicUsize::new(1));
 let future_remove = hashindex.remove_if_async(&1, |_| true);
 ```
 
@@ -198,9 +205,7 @@ if let Some(mut o) = hashindex.get_sync(&1) {
 An [`Iterator`](https://doc.rust-lang.org/std/iter/trait.Iterator.html) is implemented for [`HashIndex`](#hashindex).
 
 ```rust
-use scc::HashIndex;
-
-use sdd::Guard;
+use scc::{Guard, HashIndex};
 
 let hashindex: HashIndex<u64, u32> = HashIndex::default();
 
@@ -286,9 +291,7 @@ let future_remove = treeindex.remove_if_async(&1, |v| v.load(Relaxed) == 2);
 Entries can be scanned without acquiring any locks.
 
 ```rust
-use scc::TreeIndex;
-
-use sdd::Guard;
+use scc::{Guard, TreeIndex};
 
 let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
 
@@ -309,9 +312,7 @@ assert!(iter.next().is_none());
 A specific range of keys can be scanned.
 
 ```rust
-use scc::TreeIndex;
-
-use sdd::Guard;
+use scc::{Guard, TreeIndex};
 
 let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
 

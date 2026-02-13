@@ -11,12 +11,12 @@ use std::sync::atomic::Ordering::Relaxed;
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicUsize;
-use sdd::{AtomicShared, Guard, Shared, Tag};
+use sdd::{AtomicShared, Shared, Tag};
 
-use super::Equivalent;
 use super::hash_table::bucket::{EntryPtr, MAP};
 use super::hash_table::bucket_array::BucketArray;
 use super::hash_table::{HashTable, LockedBucket};
+use super::{Equivalent, Guard};
 
 /// Scalable asynchronous/concurrent hash map.
 ///

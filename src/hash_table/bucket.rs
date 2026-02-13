@@ -6,11 +6,11 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize};
 
 use saa::Lock;
-use sdd::{AtomicShared, Epoch, Guard, Shared, Tag};
+use sdd::{AtomicShared, Epoch, Shared, Tag};
 
-use crate::Equivalent;
 use crate::async_helper::AsyncGuard;
 use crate::data_block::DataBlock;
+use crate::{Equivalent, Guard};
 
 /// [`Bucket`] is a lock-protected fixed-size entry array.
 ///

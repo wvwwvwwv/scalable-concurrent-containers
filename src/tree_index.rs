@@ -14,10 +14,10 @@ use std::panic::UnwindSafe;
 use std::pin::pin;
 use std::sync::atomic::Ordering::{AcqRel, Acquire};
 
-use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
+use sdd::{AtomicShared, Ptr, Shared, Tag};
 
-use crate::Comparable;
 use crate::async_helper::AsyncPager;
+use crate::{Comparable, Guard};
 use leaf::Iter as LeafIter;
 use leaf::RevIter as LeafRevIter;
 use leaf::{InsertResult, Leaf, RemoveResult};
@@ -591,9 +591,7 @@ where
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, TreeIndex};
     ///
     /// let treeindex: TreeIndex<Arc<str>, u32> = TreeIndex::new();
     ///
@@ -629,6 +627,7 @@ where
     ///
     /// ```
     /// use std::sync::Arc;
+    ///
     /// use scc::TreeIndex;
     ///
     /// let treeindex: TreeIndex<Arc<str>, u32> = TreeIndex::new();
@@ -667,9 +666,7 @@ where
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, TreeIndex};
     ///
     /// let treeindex: TreeIndex<Arc<str>, u32> = TreeIndex::new();
     ///
@@ -844,9 +841,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, TreeIndex};
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///
@@ -874,9 +869,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, TreeIndex};
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///
@@ -901,10 +894,8 @@ where
     /// # Examples
     ///
     /// ```
-    /// use scc::TreeIndex;
+    /// use scc::{Guard, TreeIndex};
     /// use scc::tree_index::Proximity;
-    ///
-    /// use sdd::Guard;
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///
@@ -1097,9 +1088,7 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     /// # Examples
     ///
     /// ```
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, TreeIndex};
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///
@@ -1127,9 +1116,7 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     /// # Examples
     ///
     /// ```
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, TreeIndex};
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///
@@ -1159,9 +1146,7 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     /// # Examples
     ///
     /// ```
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, TreeIndex};
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///
@@ -1402,9 +1387,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, TreeIndex};
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///
@@ -1437,9 +1420,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, TreeIndex};
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///
@@ -1474,9 +1455,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use scc::TreeIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, TreeIndex};
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///

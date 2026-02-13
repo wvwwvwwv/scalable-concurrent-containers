@@ -14,12 +14,12 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicUsize;
-use sdd::{AtomicShared, Epoch, Guard, Shared, Tag};
+use sdd::{AtomicShared, Epoch, Shared, Tag};
 
-use super::Equivalent;
 use super::hash_table::bucket::{Bucket, EntryPtr, INDEX};
 use super::hash_table::bucket_array::BucketArray;
 use super::hash_table::{HashTable, LockedBucket};
+use super::{Equivalent, Guard};
 
 /// Scalable asynchronous/concurrent hash index.
 ///
@@ -760,9 +760,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use scc::HashIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, HashIndex};
     ///
     /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
     ///
@@ -1192,9 +1190,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use scc::HashIndex;
-    ///
-    /// use sdd::Guard;
+    /// use scc::{Guard, HashIndex};
     ///
     /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
     ///

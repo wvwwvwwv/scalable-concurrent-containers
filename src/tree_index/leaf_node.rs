@@ -5,14 +5,14 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::{fmt, ptr};
 
 use saa::Lock;
-use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
+use sdd::{AtomicShared, Ptr, Shared, Tag};
 
 use super::Leaf;
 use super::leaf::{Array, ArrayIter, InsertResult, Iter, RemoveResult, RevIter, range_contains};
 use super::node::Node;
-use crate::Comparable;
 use crate::async_helper::LockPager;
 use crate::exit_guard::ExitGuard;
+use crate::{Comparable, Guard};
 
 /// [`LeafNode`] contains a list of instances of `K, V` [`Leaf`].
 ///

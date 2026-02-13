@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::{fmt, ptr};
 
 use saa::Lock;
-use sdd::{AtomicShared, Guard, Ptr, Shared, Tag};
+use sdd::{AtomicShared, Ptr, Shared, Tag};
 
 use super::leaf::{
     Array, ArrayIter, ArrayRevIter, InsertResult, Iter, Leaf, RemoveResult, RevIter,
@@ -12,8 +12,8 @@ use super::leaf::{
 use super::leaf_node::Locker as LeafNodeLocker;
 use super::leaf_node::RemoveRangeState;
 use super::node::Node;
-use crate::Comparable;
 use crate::async_helper::LockPager;
+use crate::{Comparable, Guard};
 
 /// Internal node.
 ///

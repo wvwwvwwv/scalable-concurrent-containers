@@ -9,10 +9,9 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicPtr, AtomicUsize};
 
 use saa::Lock;
-use sdd::Guard;
 
-use crate::Comparable;
 use crate::data_block::DataBlock;
+use crate::{Comparable, Guard};
 #[cfg(feature = "loom")]
 use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 

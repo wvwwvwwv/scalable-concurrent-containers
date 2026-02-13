@@ -1246,12 +1246,11 @@ mod hashindex {
     use futures::future::join_all;
     use proptest::strategy::{Strategy, ValueTree};
     use proptest::test_runner::TestRunner;
-    use sdd::Guard;
     use tokio::sync::Barrier as AsyncBarrier;
 
     use super::common::{EqTest, R};
-    use crate::HashIndex;
     use crate::hash_index::{self, Iter};
+    use crate::{Guard, HashIndex};
 
     static_assertions::assert_not_impl_any!(HashIndex<Rc<String>, Rc<String>>: Send, Sync);
     static_assertions::assert_not_impl_any!(hash_index::Entry<Rc<String>, Rc<String>>: Send, Sync);
@@ -2400,14 +2399,13 @@ mod treeindex {
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
-    use sdd::Guard;
     use sdd::suspend;
     use tokio::sync::Barrier as AsyncBarrier;
     use tokio::task;
 
     use super::common::R;
     use crate::tree_index::{Iter, Proximity, Range};
-    use crate::{Comparable, Equivalent, TreeIndex};
+    use crate::{Comparable, Equivalent, Guard, TreeIndex};
 
     static_assertions::assert_not_impl_any!(TreeIndex<Rc<String>, Rc<String>>: Send, Sync);
     static_assertions::assert_impl_all!(TreeIndex<String, String>: Send, Sync, UnwindSafe);

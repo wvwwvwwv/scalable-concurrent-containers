@@ -1,4 +1,3 @@
-use sdd::Guard;
 use std::borrow::Borrow;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
@@ -8,7 +7,7 @@ use fnv::FnvBuildHasher;
 use loom::model::Builder;
 use loom::thread::{spawn, yield_now};
 
-use crate::{HashIndex, HashMap, TreeIndex};
+use crate::{Guard, HashIndex, HashMap, TreeIndex};
 
 #[derive(Debug)]
 struct A(usize, Arc<AtomicUsize>);

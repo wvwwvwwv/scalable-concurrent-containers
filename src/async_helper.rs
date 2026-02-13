@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering::Acquire;
 
 use saa::lock::Mode;
 use saa::{Lock, Pager};
-use sdd::{AtomicShared, Guard};
+use sdd::AtomicShared;
+
+use crate::Guard;
 
 /// [`AsyncGuard`] is used when an asynchronous task needs to be suspended without invalidating any
 /// references.
