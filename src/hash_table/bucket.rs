@@ -1253,6 +1253,8 @@ const fn data_block_ref<'l, K, V, const LEN: usize>(
 }
 
 /// Returns a free slot position in a bitmap.
+#[allow(clippy::cast_possible_truncation)]
+#[inline]
 const fn free_slot(bitmap: u32) -> u8 {
     bitmap.trailing_ones() as u8
 }

@@ -5,7 +5,6 @@
 
 3.6.0
 
-* Update the storage format of `Hash*` containers for better memory utilization and read performance: `K` and `V` are stored separately.
 * *Breaking change / API update*.
 
   * `{HashMap, HashCache}::ConsumableEntry` returns key and value references separately.
@@ -26,6 +25,9 @@
     });
     assert_eq!(consumed, Some(3));
     ```
+  
+* Update the storage format of `Hash*` containers for better memory utilization: `K` and `V` are stored separately.
+* Minor `TreeIndex::insert_*` performance improvement.
 
 3.5.6
 

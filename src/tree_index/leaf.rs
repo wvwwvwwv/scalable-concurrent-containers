@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fmt;
-use std::mem::needs_drop;
+use std::mem::{forget, needs_drop};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::{Deref, RangeBounds};
 use std::ptr;
@@ -586,7 +586,8 @@ where
 {
     /// Inserts a key value pair.
     #[inline]
-    pub(super) fn insert(&self, mut key: K, mut val: V) -> InsertResult<K, V> {
+    pub(super) fn insert(&self, key: K, val: V) -> InsertResult<K, V> {
+        let mut free_pos = DIMENSION.num_entries;
         let mut metadata = self.metadata.load(Acquire);
         loop {
             if Dimension::is_frozen(metadata) {
@@ -595,7 +596,6 @@ where
                 return InsertResult::Full(key, val);
             }
 
-            let mut free_pos = DIMENSION.num_entries;
             let mut min_max_rank = DIMENSION.removed_rank();
             let mut max_min_rank = 0;
             let mut new_metadata = metadata;
@@ -621,9 +621,7 @@ where
                             }
                             new_metadata = DIMENSION.augment(new_metadata, pos, rank + 1);
                         }
-                        Ordering::Equal => {
-                            return InsertResult::Duplicate(key, val);
-                        }
+                        Ordering::Equal => return InsertResult::Duplicate(key, val),
                     }
                 } else if rank != DIMENSION.removed_rank() && rank > min_max_rank {
                     new_metadata = DIMENSION.augment(new_metadata, pos, rank + 1);
@@ -637,32 +635,42 @@ where
                 return InsertResult::Full(key, val);
             }
 
-            // Reserve the slot by marking it as removed.
-            let interim_metadata = DIMENSION.augment(metadata, free_pos, DIMENSION.removed_rank());
+            if DIMENSION.rank(metadata, free_pos) != DIMENSION.removed_rank() {
+                // Reserve the slot by marking it as removed.
+                let interim_metadata =
+                    DIMENSION.augment(metadata, free_pos, DIMENSION.removed_rank());
+                if let Err(actual) =
+                    self.metadata
+                        .compare_exchange(metadata, interim_metadata, Acquire, Acquire)
+                {
+                    free_pos = DIMENSION.num_entries;
+                    metadata = actual;
+                    continue;
+                }
+                metadata = interim_metadata;
+
+                // Write the key and value into the data block.
+                unsafe {
+                    self.data_block.write(
+                        free_pos as usize,
+                        ptr::read(ptr::from_ref(&key)),
+                        ptr::read(ptr::from_ref(&val)),
+                    );
+                }
+            }
+
+            // Finalize the insertion.
+            let final_metadata = DIMENSION.augment(new_metadata, free_pos, max_min_rank + 1);
             if let Err(actual) =
                 self.metadata
-                    .compare_exchange(metadata, interim_metadata, Acquire, Acquire)
+                    .compare_exchange(metadata, final_metadata, AcqRel, Acquire)
             {
                 metadata = actual;
                 continue;
             }
 
-            self.data_block.write(free_pos as usize, key, val);
-
-            // Update the rank.
-            let final_metadata = DIMENSION.augment(new_metadata, free_pos, max_min_rank + 1);
-            if self
-                .metadata
-                .compare_exchange(interim_metadata, final_metadata, Release, Relaxed)
-                .is_err()
-            {
-                (key, val) = self.data_block.read(free_pos as usize);
-                metadata = self
-                    .metadata
-                    .fetch_and(!DIMENSION.rank_mask(free_pos), AcqRel)
-                    & (!DIMENSION.rank_mask(free_pos));
-                continue;
-            }
+            // The key-value pair was moved to the array.
+            forget((key, val));
             return InsertResult::Success;
         }
     }
