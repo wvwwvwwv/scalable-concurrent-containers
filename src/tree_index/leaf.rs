@@ -588,11 +588,17 @@ where
     #[inline]
     pub(super) fn insert(&self, key: K, val: V) -> InsertResult<K, V> {
         let mut free_pos = DIMENSION.num_entries;
+        let mut reserved = false;
         let mut metadata = self.metadata.load(Acquire);
         loop {
-            if Dimension::is_frozen(metadata) {
-                return InsertResult::Frozen(key, val);
-            } else if Dimension::is_retired(metadata) {
+            if Dimension::is_frozen(metadata) || Dimension::is_retired(metadata) {
+                if reserved {
+                    self.metadata
+                        .fetch_and(!DIMENSION.rank_mask(free_pos), Release);
+                }
+                if Dimension::is_frozen(metadata) {
+                    return InsertResult::Frozen(key, val);
+                }
                 return InsertResult::Full(key, val);
             }
 
@@ -621,7 +627,13 @@ where
                             }
                             new_metadata = DIMENSION.augment(new_metadata, pos, rank + 1);
                         }
-                        Ordering::Equal => return InsertResult::Duplicate(key, val),
+                        Ordering::Equal => {
+                            if reserved {
+                                self.metadata
+                                    .fetch_and(!DIMENSION.rank_mask(free_pos), Release);
+                            }
+                            return InsertResult::Duplicate(key, val);
+                        }
                     }
                 } else if rank != DIMENSION.removed_rank() && rank > min_max_rank {
                     new_metadata = DIMENSION.augment(new_metadata, pos, rank + 1);
@@ -635,7 +647,7 @@ where
                 return InsertResult::Full(key, val);
             }
 
-            if DIMENSION.rank(metadata, free_pos) != DIMENSION.removed_rank() {
+            if !reserved {
                 // Reserve the slot by marking it as removed.
                 let interim_metadata =
                     DIMENSION.augment(metadata, free_pos, DIMENSION.removed_rank());
@@ -657,6 +669,7 @@ where
                         ptr::read(ptr::from_ref(&val)),
                     );
                 }
+                reserved = true;
             }
 
             // Finalize the insertion.
