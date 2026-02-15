@@ -342,18 +342,6 @@ where
                                     Err(()) => return Err((k, v)),
                                 }
                             }
-                            InsertResult::Frozen(k, v) => {
-                                // The `Leaf` is being split: retry.
-                                if pager.try_wait::<false>(&self.lock)
-                                    && !self.children.validate(metadata)
-                                {
-                                    // There was a change in the children, worth in-place retrying.
-                                    key = k;
-                                    val = v;
-                                    continue;
-                                }
-                                return Err((k, v));
-                            }
                         };
                     }
                 }
@@ -397,16 +385,6 @@ where
                             Ok(false) => return Ok(InsertResult::Full(k, v)),
                             Err(()) => return Err((k, v)),
                         }
-                    }
-                    InsertResult::Frozen(k, v) => {
-                        if pager.try_wait::<false>(&self.lock) && !self.children.validate(metadata)
-                        {
-                            // See above.
-                            key = k;
-                            val = v;
-                            continue;
-                        }
-                        return Err((k, v));
                     }
                 };
             }
@@ -991,7 +969,7 @@ mod test {
                 InsertResult::Success => {
                     assert_eq!(leaf_node.search_entry(&k, &guard), Some((&k, &k)));
                 }
-                InsertResult::Duplicate(..) | InsertResult::Frozen(..) => unreachable!(),
+                InsertResult::Duplicate(..) => unreachable!(),
                 InsertResult::Full(_, _) => {
                     for r in 0..(k - 1) {
                         assert_eq!(leaf_node.search_entry(&r, &guard), Some((&r, &r)));
@@ -1054,7 +1032,7 @@ mod test {
                                         max_key.replace(id);
                                         break;
                                     }
-                                    InsertResult::Duplicate(..) | InsertResult::Frozen(..) => {
+                                    InsertResult::Duplicate(..) => {
                                         unreachable!()
                                     }
                                 }

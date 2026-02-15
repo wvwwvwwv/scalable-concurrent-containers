@@ -1465,7 +1465,11 @@ mod hashindex {
                     }
                 } else {
                     for k in 0..num_tasks {
-                        assert!(hashindex.peek_with(&k, |_, _| ()).is_some());
+                        if k % 2 == 0 {
+                            assert!(hashindex.peek_with(&k, |_, _| ()).is_some());
+                        } else {
+                            assert!(hashindex.read_async(&k, |_, _| ()).await.is_some());
+                        }
                     }
                 }
             }));
@@ -1503,7 +1507,11 @@ mod hashindex {
                 } else if !cfg!(miri) {
                     // See notes about `Miri` in `peek*`.
                     for k in 0..num_threads {
-                        assert!(hashindex.peek_with(&k, |_, _| ()).is_some());
+                        if k % 2 == 0 {
+                            assert!(hashindex.peek_with(&k, |_, _| ()).is_some());
+                        } else {
+                            assert!(hashindex.read_sync(&k, |_, _| ()).is_some());
+                        }
                     }
                 }
             }));
@@ -3263,10 +3271,24 @@ mod treeindex {
                         .await,
                         Some(task_id + 1)
                     );
+                    assert!(
+                        tree.insert_async(
+                            key_start + i + num_tasks * data_size,
+                            AtomicUsize::new(task_id)
+                        )
+                        .await
+                        .is_ok()
+                    );
                 }
                 for i in 0..data_size {
                     assert!(
                         tree.remove_if_async(&(key_start + i), |v| v.load(Relaxed) == task_id + 1)
+                            .await
+                    );
+                    assert!(
+                        tree.remove_if_async(&(key_start + i + num_tasks * data_size), |v| v
+                            .load(Relaxed)
+                            == task_id)
                             .await
                     );
                 }
@@ -3308,10 +3330,22 @@ mod treeindex {
                         }),
                         Some(thread_id + 1)
                     );
+                    assert!(
+                        tree.insert_sync(
+                            key_start + i + num_threads * data_size,
+                            AtomicUsize::new(thread_id)
+                        )
+                        .is_ok()
+                    );
                 }
                 for i in 0..data_size {
                     assert!(
                         tree.remove_if_sync(&(key_start + i), |v| v.load(Relaxed) == thread_id + 1)
+                    );
+                    assert!(
+                        tree.remove_if_sync(&(key_start + i + num_threads * data_size), |v| v
+                            .load(Relaxed)
+                            == thread_id)
                     );
                 }
             }));

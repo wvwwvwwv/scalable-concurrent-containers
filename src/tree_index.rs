@@ -213,7 +213,7 @@ where
                     match root.insert(key, val, &mut pinned_pager, &guard) {
                         Ok(r) => match r {
                             InsertResult::Success => return Ok(()),
-                            InsertResult::Duplicate(k, v) | InsertResult::Frozen(k, v) => {
+                            InsertResult::Duplicate(k, v) => {
                                 return Err((k, v));
                             }
                             InsertResult::Full(k, v) => {
@@ -271,7 +271,7 @@ where
                 match root.insert(key, val, &mut (), &guard) {
                     Ok(r) => match r {
                         InsertResult::Success => return Ok(()),
-                        InsertResult::Duplicate(k, v) | InsertResult::Frozen(k, v) => {
+                        InsertResult::Duplicate(k, v) => {
                             return Err((k, v));
                         }
                         InsertResult::Full(k, v) => {
@@ -1257,13 +1257,9 @@ where
     fn next_back(&mut self) -> Option<Self::Item> {
         // Start iteration.
         if self.backward.is_none() {
-            let root_ptr = self.root.load(Acquire, self.guard);
-            if let Some(root) = root_ptr.as_ref() {
-                if let Some(rev_iter) = root.max(self.guard) {
-                    self.backward.replace(rev_iter);
-                }
-            } else {
-                return None;
+            let root = self.root.load(Acquire, self.guard).as_ref()?;
+            if let Some(rev_iter) = root.max(self.guard) {
+                self.backward.replace(rev_iter);
             }
         }
 
@@ -1299,13 +1295,9 @@ where
     fn next(&mut self) -> Option<Self::Item> {
         // Start iteration.
         if self.forward.is_none() {
-            let root_ptr = self.root.load(Acquire, self.guard);
-            if let Some(root) = root_ptr.as_ref() {
-                if let Some(iter) = root.min(self.guard) {
-                    self.forward.replace(iter);
-                }
-            } else {
-                return None;
+            let root = self.root.load(Acquire, self.guard).as_ref()?;
+            if let Some(iter) = root.min(self.guard) {
+                self.forward.replace(iter);
             }
         }
 
@@ -1507,78 +1499,74 @@ where
 
     /// Starts forward iteration.
     fn start_forward(&mut self) -> Option<(&'g K, &'g V)> {
-        let root_ptr = self.root.load(Acquire, self.guard);
-        if let Some(root) = root_ptr.as_ref() {
-            let mut leaf_iter = match self.bounds.start_bound() {
-                Excluded(k) | Included(k) => root.approximate::<_, true>(k, self.guard),
-                Unbounded => None,
-            };
-            if leaf_iter.is_none() {
-                if let Some(mut iter) = root.min(self.guard) {
-                    iter.next();
-                    leaf_iter.replace(iter);
-                }
-            }
-            if let Some(mut leaf_iter) = leaf_iter {
-                while let Some((k, v)) = leaf_iter.get() {
-                    let check_failed = match self.bounds.start_bound() {
-                        Excluded(key) => key.compare(k).is_ge(),
-                        Included(key) => key.compare(k).is_gt(),
-                        Unbounded => false,
-                    };
-                    if check_failed {
-                        if leaf_iter.next().is_none() {
-                            leaf_iter.jump(self.guard)?;
-                        }
-                        continue;
-                    }
-
-                    let max_key = leaf_iter.max_key();
-                    self.set_check_upper_bound(max_key);
-                    self.forward.replace(leaf_iter);
-                    return Some((k, v));
-                }
+        let root = self.root.load(Acquire, self.guard).as_ref()?;
+        let mut leaf_iter = match self.bounds.start_bound() {
+            Excluded(k) | Included(k) => root.approximate::<_, true>(k, self.guard),
+            Unbounded => None,
+        };
+        if leaf_iter.is_none() {
+            if let Some(mut iter) = root.min(self.guard) {
+                iter.next();
+                leaf_iter.replace(iter);
             }
         }
+        let mut leaf_iter = leaf_iter?;
+        while let Some((k, v)) = leaf_iter.get() {
+            let check_failed = match self.bounds.start_bound() {
+                Excluded(key) => key.compare(k).is_ge(),
+                Included(key) => key.compare(k).is_gt(),
+                Unbounded => false,
+            };
+            if check_failed {
+                if leaf_iter.next().is_none() {
+                    leaf_iter.jump(self.guard)?;
+                }
+                continue;
+            }
+
+            let max_key = leaf_iter.max_key();
+            self.set_check_upper_bound(max_key);
+            self.forward.replace(leaf_iter);
+            return Some((k, v));
+        }
+
         None
     }
 
     /// Starts backward iteration.
     fn start_backward(&mut self) -> Option<(&'g K, &'g V)> {
-        let root_ptr = self.root.load(Acquire, self.guard);
-        if let Some(root) = root_ptr.as_ref() {
-            let mut leaf_iter = match self.bounds.end_bound() {
-                Excluded(k) | Included(k) => root
-                    .approximate::<_, false>(k, self.guard)
-                    .map(LeafIter::rev),
-                Unbounded => None,
-            };
-            if leaf_iter.is_none() {
-                if let Some(mut iter) = root.max(self.guard) {
-                    iter.next();
-                    leaf_iter.replace(iter);
-                }
-            }
-            if let Some(mut leaf_iter) = leaf_iter {
-                while let Some((k, v)) = leaf_iter.get() {
-                    let check_failed = match self.bounds.end_bound() {
-                        Excluded(key) => key.compare(k).is_le(),
-                        Included(key) => key.compare(k).is_lt(),
-                        Unbounded => false,
-                    };
-                    if check_failed {
-                        if leaf_iter.next().is_none() {
-                            leaf_iter.jump(self.guard)?;
-                        }
-                        continue;
-                    }
-                    let min_key = leaf_iter.min_key();
-                    self.set_check_lower_bound(min_key);
-                    self.backward.replace(leaf_iter);
-                    return Some((k, v));
-                }
+        let root = self.root.load(Acquire, self.guard).as_ref()?;
+        let mut leaf_iter = match self.bounds.end_bound() {
+            Excluded(k) | Included(k) => root
+                .approximate::<_, false>(k, self.guard)
+                .map(LeafIter::rev),
+            Unbounded => None,
+        };
+        if leaf_iter.is_none() {
+            if let Some(mut iter) = root.max(self.guard) {
+                iter.next();
+                leaf_iter.replace(iter);
             }
         }
+        let mut leaf_iter = leaf_iter?;
+        while let Some((k, v)) = leaf_iter.get() {
+            let check_failed = match self.bounds.end_bound() {
+                Excluded(key) => key.compare(k).is_le(),
+                Included(key) => key.compare(k).is_lt(),
+                Unbounded => false,
+            };
+            if check_failed {
+                if leaf_iter.next().is_none() {
+                    leaf_iter.jump(self.guard)?;
+                }
+                continue;
+            }
+            let min_key = leaf_iter.min_key();
+            self.set_check_lower_bound(min_key);
+            self.backward.replace(leaf_iter);
+            return Some((k, v));
+        }
+
         None
     }
 

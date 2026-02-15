@@ -5,6 +5,10 @@
 
 3.6.1
 
+* Stabilize `{HashIndex, TreeIndex}::read_{async, sync}`.
+
+3.6.1
+
 * Add `{HashIndex, TreeIndex}::read_{async, sync}` for shared-lock-protected access to entries.
 
 3.6.0

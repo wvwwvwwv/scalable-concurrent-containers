@@ -62,10 +62,6 @@ pub enum InsertResult<K, V> {
     Duplicate(K, V),
     /// No vacant slot for the key.
     Full(K, V),
-    /// The [`Leaf`] is frozen.
-    ///
-    /// This is not a terminal state as a frozen [`Leaf`] can be unfrozen.
-    Frozen(K, V),
 }
 
 /// Remove result.
@@ -594,9 +590,6 @@ where
                 if reserved {
                     self.metadata
                         .fetch_and(!DIMENSION.rank_mask(free_pos), Release);
-                }
-                if Dimension::is_frozen(metadata) {
-                    return InsertResult::Frozen(key, val);
                 }
                 return InsertResult::Full(key, val);
             }
@@ -1658,9 +1651,9 @@ mod test {
         assert_eq!(leaf1.search_entry(&11), Some((&11, &17)));
         assert_eq!(leaf1.search_entry(&17), Some((&17, &11)));
         assert!(leaf2.is_empty());
-        assert!(matches!(leaf.insert(1, 7), InsertResult::Frozen(..)));
+        assert!(matches!(leaf.insert(1, 7), InsertResult::Full(..)));
         assert_eq!(leaf.remove_if(&17, &mut |_| true), RemoveResult::Frozen);
-        assert!(matches!(leaf.insert(3, 5), InsertResult::Frozen(..)));
+        assert!(matches!(leaf.insert(3, 5), InsertResult::Full(..)));
 
         assert!(leaf.unfreeze());
         assert!(matches!(leaf.insert(1, 7), InsertResult::Success));
@@ -1756,7 +1749,7 @@ mod test {
                             assert_eq!(leaf_clone.search_entry(&t).unwrap(), (&t, &t));
                             true
                         }
-                        InsertResult::Duplicate(_, _) | InsertResult::Frozen(_, _) => {
+                        InsertResult::Duplicate(_, _) => {
                             unreachable!();
                         }
                         InsertResult::Full(k, v) => {

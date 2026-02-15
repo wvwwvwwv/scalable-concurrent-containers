@@ -300,9 +300,9 @@ where
                         // Data race resolution - see `LeafNode::search_entry`.
                         let insert_result = child_ref.insert(key, val, pager, guard)?;
                         match insert_result {
-                            InsertResult::Success
-                            | InsertResult::Duplicate(..)
-                            | InsertResult::Frozen(..) => return Ok(insert_result),
+                            InsertResult::Success | InsertResult::Duplicate(..) => {
+                                return Ok(insert_result);
+                            }
                             InsertResult::Full(k, v) => {
                                 match self.split_node(child_ptr, child, pager, guard) {
                                     Ok(true) => {
@@ -328,9 +328,9 @@ where
                 }
                 let insert_result = unbounded.insert(key, val, pager, guard)?;
                 match insert_result {
-                    InsertResult::Success
-                    | InsertResult::Duplicate(..)
-                    | InsertResult::Frozen(..) => return Ok(insert_result),
+                    InsertResult::Success | InsertResult::Duplicate(..) => {
+                        return Ok(insert_result);
+                    }
                     InsertResult::Full(k, v) => {
                         match self.split_node(unbounded_ptr, &self.unbounded_child, pager, guard) {
                             Ok(true) => {
@@ -1024,7 +1024,7 @@ mod test {
                     InsertResult::Success => {
                         assert_eq!(internal_node.search_entry(&k, &guard), Some((&k, &k)));
                     }
-                    InsertResult::Duplicate(..) | InsertResult::Frozen(..) => unreachable!(),
+                    InsertResult::Duplicate(..) => unreachable!(),
                     InsertResult::Full(_, _) => {
                         for j in 0..k {
                             assert_eq!(internal_node.search_entry(&j, &guard), Some((&j, &j)));
@@ -1096,7 +1096,6 @@ mod test {
                                         max_key.replace(id);
                                         break;
                                     }
-                                    InsertResult::Frozen(..) => (),
                                     InsertResult::Duplicate(..) => unreachable!(),
                                 }
                             }
