@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.6.4
+
+* Minor `TreeIndex::remove_range_{async, sync}` optimization.
+
 3.6.3
 
 * Update dependencies.

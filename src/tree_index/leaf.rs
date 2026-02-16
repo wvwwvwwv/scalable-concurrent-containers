@@ -316,18 +316,13 @@ impl<K, V> Array<K, V> {
     /// Returns `true` if the [`Array`] has no reachable entry.
     #[inline]
     pub(super) fn is_empty(&self) -> bool {
-        let mut mutable_metadata = self.metadata.load(Relaxed);
-        let mut i = 0;
-        while i != DIMENSION.num_entries {
-            if mutable_metadata == 0 {
-                break;
-            }
+        let mut mutable_metadata = self.metadata.load(Relaxed) & (!Dimension::state_mask());
+        while mutable_metadata != 0 {
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
                 return false;
             }
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
-            i += 1;
         }
         true
     }
@@ -369,18 +364,17 @@ impl<K, V> Array<K, V> {
     /// Returns a reference to the max key.
     #[inline]
     pub(super) fn max_key(&self) -> Option<&K> {
-        let mut mutable_metadata = self.metadata.load(Acquire) & (!Dimension::state_mask());
         let mut max_rank = 0;
         let mut max_pos = DIMENSION.num_entries;
-        for pos in 0..DIMENSION.num_entries {
-            if mutable_metadata == 0 {
-                break;
-            }
+        let mut mutable_metadata = self.metadata.load(Acquire) & (!Dimension::state_mask());
+        let mut pos = 0;
+        while mutable_metadata != 0 {
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank > max_rank && rank != DIMENSION.removed_rank() {
                 max_rank = rank;
                 max_pos = pos;
             }
+            pos += 1;
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
         if max_pos != DIMENSION.num_entries {
@@ -488,47 +482,6 @@ impl<K, V> Array<K, V> {
             .is_ok()
     }
 
-    /// Returns the recommended number of entries that the left-side array should store when an
-    /// [`Array`] is split, and the number of valid entries in the [`Array`].
-    ///
-    /// Returns a number in `[1, len)` that represents the recommended number of entries in
-    /// the left-side node. The number is calculated as follows for each adjacent slot:
-    /// - Initial `score = len`.
-    /// - Rank increased: `score -= 1`.
-    /// - Rank decreased: `score += 1`.
-    /// - Clamp `score` in `[len / 2 + 1, len / 2 + len - 1)`.
-    /// - Take `score - len / 2`.
-    ///
-    /// For instance, when the length of an [`Array`] is 7,
-    /// - Returns 6 for `rank = [1, 2, 3, 4, 5, 6, 7]`.
-    /// - Returns 1 for `rank = [7, 6, 5, 4, 3, 2, 1]`.
-    #[inline]
-    pub(super) fn optimal_boundary(mut mutable_metadata: usize) -> (u8, usize) {
-        let mut boundary = DIMENSION.num_entries;
-        let mut prev_rank = 0;
-        let mut len = 0;
-        for _ in 0..DIMENSION.num_entries {
-            let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
-                len += 1;
-                if prev_rank >= rank {
-                    boundary -= 1;
-                } else if prev_rank != 0 {
-                    boundary += 1;
-                }
-                prev_rank = rank;
-            }
-            mutable_metadata >>= DIMENSION.num_bits_per_entry;
-        }
-        (
-            boundary.clamp(
-                DIMENSION.num_entries / 2 + 1,
-                DIMENSION.num_entries + DIMENSION.num_entries / 2 - 1,
-            ) - DIMENSION.num_entries / 2,
-            len,
-        )
-    }
-
     /// Distributes entries to other arrays.
     ///
     /// `dist` is a function to distribute entries to other containers where the first argument is
@@ -553,21 +506,67 @@ impl<K, V> Array<K, V> {
         true
     }
 
-    /// Builds a rank to position map from metadata.
+    /// Returns the recommended number of entries that the left-side array should store when an
+    /// [`Array`] is split, and the number of valid entries in the [`Array`].
+    ///
+    /// Returns a number in `[1, len)` that represents the recommended number of entries in
+    /// the left-side node. The number is calculated as follows for each adjacent slot:
+    /// - Initial `score = len`.
+    /// - Rank increased: `score -= 1`.
+    /// - Rank decreased: `score += 1`.
+    /// - Clamp `score` in `[len / 2 + 1, len / 2 + len - 1)`.
+    /// - Take `score - len / 2`.
+    ///
+    /// For instance, when the length of an [`Array`] is 7,
+    /// - Returns 6 for `rank = [1, 2, 3, 4, 5, 6, 7]`.
+    /// - Returns 1 for `rank = [7, 6, 5, 4, 3, 2, 1]`.
     #[inline]
-    const fn build_index(metadata: usize) -> [u8; DIMENSION.num_entries as usize] {
-        let mut index = [0; DIMENSION.num_entries as usize];
-        let mut mutable_metadata = metadata & (!Dimension::state_mask());
-        let mut i = 0;
-        while i != DIMENSION.num_entries {
-            if mutable_metadata == 0 {
-                break;
-            }
-            i += 1;
+    const fn optimal_boundary(mut mutable_metadata: usize) -> (u8, usize) {
+        let mut boundary = DIMENSION.num_entries;
+        let mut prev_rank = 0;
+        let mut len = 0;
+
+        mutable_metadata &= !Dimension::state_mask();
+        while mutable_metadata != 0 {
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
-                index[rank as usize - 1] = i;
+                len += 1;
+                if prev_rank >= rank {
+                    boundary -= 1;
+                } else if prev_rank != 0 {
+                    boundary += 1;
+                }
+                prev_rank = rank;
             }
+            mutable_metadata >>= DIMENSION.num_bits_per_entry;
+        }
+
+        let min = DIMENSION.num_entries / 2 + 1;
+        let max = DIMENSION.num_entries + DIMENSION.num_entries / 2 - 1;
+        let clamped_boundary = if boundary < min {
+            min
+        } else if boundary > max {
+            max
+        } else {
+            boundary
+        };
+
+        (clamped_boundary - DIMENSION.num_entries / 2, len)
+    }
+
+    /// Builds a rank to position map from metadata.
+    #[inline]
+    const fn build_index(mut mutable_metadata: usize) -> [u8; DIMENSION.num_entries as usize] {
+        let mut index = [u8::MAX; DIMENSION.num_entries as usize];
+        let mut pos = 0;
+
+        mutable_metadata &= !Dimension::state_mask();
+        while mutable_metadata != 0 {
+            let rank = DIMENSION.rank_first(mutable_metadata);
+            if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
+                index[rank as usize - 1] = pos;
+            }
+            pos += 1;
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
         index
@@ -738,18 +737,17 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        let mut mutable_metadata = self.metadata.load(Acquire);
-        for pos in 0..DIMENSION.num_entries {
-            if mutable_metadata == 0 {
-                break;
-            }
+        let mut mutable_metadata = self.metadata.load(Acquire) & (!Dimension::state_mask());
+        let mut pos = 0;
+        while mutable_metadata != 0 {
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
                 let k = self.key(pos);
                 if range_contains(range, k) {
-                    self.remove_if(k, &mut |_| true);
+                    self.remove_unchecked(self.metadata.load(Acquire), pos);
                 }
             }
+            pos += 1;
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
     }
@@ -829,11 +827,9 @@ where
         mut f: F,
     ) -> Result<usize, E> {
         let metadata = self.metadata.load(Acquire);
-        let mut mutable_metadata = metadata;
-        for pos in 0..DIMENSION.num_entries {
-            if mutable_metadata == 0 {
-                break;
-            }
+        let mut mutable_metadata = metadata & (!Dimension::state_mask());
+        let mut pos = 0;
+        while mutable_metadata != 0 {
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank == Dimension::uninit_rank() {
                 f(pos, rank, None, false)?;
@@ -845,6 +841,7 @@ where
                     f(pos, rank, Some(entry), false)?;
                 }
             }
+            pos += 1;
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
         Ok(metadata)
@@ -923,18 +920,17 @@ impl<K, V> Drop for Array<K, V> {
             let metadata = self.metadata.load(Acquire);
             let is_frozen = Dimension::is_frozen(metadata);
             let mut mutable_metadata = metadata & (!Dimension::state_mask());
-            for pos in 0..DIMENSION.num_entries {
-                if mutable_metadata == 0 {
-                    break;
-                }
+            let mut pos = 0;
+            while mutable_metadata != 0 {
                 let rank = DIMENSION.rank_first(mutable_metadata);
                 if rank != Dimension::uninit_rank()
                     && (!is_frozen || rank == DIMENSION.removed_rank())
                 {
                     // `self` being frozen means that reachable values have copied to another
                     // array, and they should not be dropped here.
-                    self.data_block.drop_in_place(pos as usize);
+                    self.data_block.drop_in_place(pos);
                 }
+                pos += 1;
                 mutable_metadata >>= DIMENSION.num_bits_per_entry;
             }
         }
@@ -1126,8 +1122,8 @@ impl Iterator for ArrayIter {
         while self.rank < DIMENSION.num_entries {
             self.rank += 1;
             let pos = self.pos[(self.rank as usize) - 1];
-            if pos != 0 {
-                return Some(pos - 1);
+            if pos != u8::MAX {
+                return Some(pos);
             }
         }
         self.rank = 0;
@@ -1175,7 +1171,7 @@ impl<'l, K, V> Iter<'l, K, V> {
         if self.array_iter.rank == 0 {
             None
         } else {
-            let pos = self.array_iter.pos[(self.array_iter.rank as usize) - 1] - 1;
+            let pos = self.array_iter.pos[(self.array_iter.rank as usize) - 1];
             Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
         }
     }
@@ -1184,8 +1180,8 @@ impl<'l, K, V> Iter<'l, K, V> {
     #[inline]
     pub(super) fn max_key(&self) -> Option<&'l K> {
         for pos in self.array_iter.pos.iter().rev() {
-            if *pos != 0 {
-                return Some(self.leaf.key(*pos - 1));
+            if *pos != u8::MAX {
+                return Some(self.leaf.key(*pos));
             }
         }
         None
@@ -1322,8 +1318,8 @@ impl Iterator for ArrayRevIter {
         while self.rev_rank < DIMENSION.num_entries {
             self.rev_rank += 1;
             let pos = self.pos[(DIMENSION.num_entries - self.rev_rank) as usize];
-            if pos != 0 {
-                return Some(pos - 1);
+            if pos != u8::MAX {
+                return Some(pos);
             }
         }
         self.rev_rank = 0;
@@ -1372,8 +1368,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
             None
         } else {
             let pos = self.array_rev_iter.pos
-                [(DIMENSION.num_entries - self.array_rev_iter.rev_rank) as usize]
-                - 1;
+                [(DIMENSION.num_entries - self.array_rev_iter.rev_rank) as usize];
             Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
         }
     }
@@ -1382,8 +1377,8 @@ impl<'l, K, V> RevIter<'l, K, V> {
     #[inline]
     pub(super) fn min_key(&self) -> Option<&'l K> {
         for pos in self.array_rev_iter.pos {
-            if pos != 0 {
-                return Some(self.leaf.key(pos - 1));
+            if pos != u8::MAX {
+                return Some(self.leaf.key(pos));
             }
         }
         None
