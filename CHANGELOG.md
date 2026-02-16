@@ -3,7 +3,11 @@
 
 ## Version 3
 
-3.6.1
+3.6.3
+
+* Update dependencies.
+
+3.6.2
 
 * Stabilize `{HashIndex, TreeIndex}::read_{async, sync}`.
 
