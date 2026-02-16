@@ -73,22 +73,22 @@ pub struct TreeIndex<K, V> {
 /// An [`Iter`] iterates over all the entries that exist during the lifetime of the [`Iter`] in
 /// monotonically increasing order.
 pub struct Iter<'t, 'g, K, V> {
-    guard: &'g Guard,
+    root: &'t AtomicShared<Node<K, V>>,
     forward: Option<LeafIter<'g, K, V>>,
     backward: Option<LeafRevIter<'g, K, V>>,
-    root: &'t AtomicShared<Node<K, V>>,
+    guard: &'g Guard,
 }
 
 /// An iterator over a sub-range of entries in a [`TreeIndex`].
 pub struct Range<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> {
-    guard: &'g Guard,
+    root: &'t AtomicShared<Node<K, V>>,
     forward: Option<LeafIter<'g, K, V>>,
     backward: Option<LeafRevIter<'g, K, V>>,
     bounds: R,
     check_upper_bound: bool,
     check_lower_bound: bool,
+    guard: &'g Guard,
     query: PhantomData<fn() -> Q>,
-    root: &'t AtomicShared<Node<K, V>>,
 }
 
 /// Proximity of the [`Iter`] to the key passed to [`TreeIndex::locate`].
@@ -885,7 +885,7 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        Range::new(range, &self.root, guard)
+        Range::new(&self.root, range, guard)
     }
 
     /// Returns a [`Proximity`] optionally containing an [`Iter`] that points to the entry with the
@@ -948,18 +948,18 @@ where
                     if comparison.is_eq() {
                         // Exact match found.
                         return Proximity::Exact(Iter {
-                            guard,
+                            root: &self.root,
                             forward: Some(iter),
                             backward: None,
-                            root: &self.root,
+                            guard,
                         });
                     } else if comparison.is_lt() {
                         // Just passed the key.
                         return Proximity::Between(Iter {
-                            guard,
+                            root: &self.root,
                             forward: Some(prev_iter),
                             backward: Some(iter.rev()),
-                            root: &self.root,
+                            guard,
                         });
                     }
                     prev_iter = iter.clone();
@@ -970,10 +970,10 @@ where
                 // No keys larger than or equal to the specified one found.
                 if prev_iter.get().is_some() {
                     return Proximity::Smaller(Iter {
-                        guard,
+                        root: &self.root,
                         forward: None,
                         backward: Some(prev_iter.rev()),
-                        root: &self.root,
+                        guard,
                     });
                 }
             }
@@ -986,18 +986,18 @@ where
                     if comparison.is_eq() {
                         // Exact match found.
                         return Proximity::Exact(Iter {
-                            guard,
+                            root: &self.root,
                             forward: Some(rev_iter.rev()),
                             backward: None,
-                            root: &self.root,
+                            guard,
                         });
                     } else if comparison.is_gt() {
                         // Just passed the key.
                         return Proximity::Between(Iter {
-                            guard,
+                            root: &self.root,
                             forward: Some(rev_iter.rev()),
                             backward: Some(prev_rev_iter),
-                            root: &self.root,
+                            guard,
                         });
                     }
                     prev_rev_iter = rev_iter.clone();
@@ -1008,10 +1008,10 @@ where
                 // No keys smaller than or equal to the specified one found.
                 if prev_rev_iter.get().is_some() {
                     return Proximity::Larger(Iter {
-                        guard,
+                        root: &self.root,
                         forward: Some(prev_rev_iter.rev()),
                         backward: None,
-                        root: &self.root,
+                        guard,
                     });
                 }
             }
@@ -1190,10 +1190,10 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     #[inline]
     const fn new(root: &'t AtomicShared<Node<K, V>>, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
         Iter::<'t, 'g, K, V> {
-            guard,
+            root,
             forward: None,
             backward: None,
-            root,
+            guard,
         }
     }
 }
@@ -1255,25 +1255,32 @@ where
 {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(rev_iter) = self.backward.as_mut() {
-                if let Some(entry) = rev_iter.next() {
-                    if self.forward.is_none() {
-                        return Some(entry);
-                    }
-                    return self.check_collision::<false>(entry);
-                }
-                // Go to the prev leaf node.
-                let entry = rev_iter.jump(self.guard)?;
+        // Start iteration.
+        if self.backward.is_none() {
+            let root = self.root.load(Acquire, self.guard).as_ref()?;
+            if let Some(rev_iter) = root.max(self.guard) {
+                self.backward.replace(rev_iter);
+            }
+        }
+
+        // Go to the prev entry.
+        if let Some(rev_iter) = self.backward.as_mut() {
+            if let Some(entry) = rev_iter.next() {
                 if self.forward.is_none() {
                     return Some(entry);
                 }
                 return self.check_collision::<false>(entry);
             }
-            let root = self.root.load(Acquire, self.guard).as_ref()?;
-            let rev_iter = root.max(self.guard)?;
-            self.backward.replace(rev_iter);
+            // Go to the prev leaf node.
+            if let Some(entry) = rev_iter.jump(self.guard) {
+                if self.forward.is_none() {
+                    return Some(entry);
+                }
+                return self.check_collision::<false>(entry);
+            }
         }
+
+        None
     }
 }
 
@@ -1286,25 +1293,32 @@ where
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(iter) = self.forward.as_mut() {
-                if let Some(entry) = iter.next() {
-                    if self.backward.is_none() {
-                        return Some(entry);
-                    }
-                    return self.check_collision::<true>(entry);
-                }
-                // Go to the next leaf node.
-                let entry = iter.jump(self.guard)?;
+        // Start iteration.
+        if self.forward.is_none() {
+            let root = self.root.load(Acquire, self.guard).as_ref()?;
+            if let Some(iter) = root.min(self.guard) {
+                self.forward.replace(iter);
+            }
+        }
+
+        // Go to the next entry.
+        if let Some(iter) = self.forward.as_mut() {
+            if let Some(entry) = iter.next() {
                 if self.backward.is_none() {
                     return Some(entry);
                 }
                 return self.check_collision::<true>(entry);
             }
-            let root = self.root.load(Acquire, self.guard).as_ref()?;
-            let iter = root.min(self.guard)?;
-            self.forward.replace(iter);
+            // Go to the next leaf node.
+            if let Some(entry) = iter.jump(self.guard) {
+                if self.backward.is_none() {
+                    return Some(entry);
+                }
+                return self.check_collision::<true>(entry);
+            }
         }
+
+        None
     }
 }
 
@@ -1336,19 +1350,19 @@ impl<K, V> UnwindSafe for Iter<'_, '_, K, V> {}
 impl<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, 'g, K, V, Q, R> {
     #[inline]
     const fn new(
-        range: R,
         root: &'t AtomicShared<Node<K, V>>,
+        range: R,
         guard: &'g Guard,
     ) -> Range<'t, 'g, K, V, Q, R> {
         Range::<'t, 'g, K, V, Q, R> {
-            guard,
+            root,
             forward: None,
             backward: None,
             bounds: range,
             check_upper_bound: false,
             check_lower_bound: false,
+            guard,
             query: PhantomData,
-            root,
         }
     }
 }
@@ -1559,33 +1573,47 @@ where
     /// Moves to the next entry without checking the bounds.
     #[inline]
     fn forward_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
+        if self.forward.is_none() {
+            return self.start_forward();
+        }
+
+        // Go to the next entry.
         if let Some(leaf_iter) = self.forward.as_mut() {
             if let Some(result) = leaf_iter.next() {
                 return Some(result);
             }
             // Go to the next leaf node.
-            let entry = leaf_iter.jump(self.guard)?;
-            let max_key = leaf_iter.max_key();
-            self.set_check_upper_bound(max_key);
-            return Some(entry);
+            if let Some(entry) = leaf_iter.jump(self.guard) {
+                let max_key = leaf_iter.max_key();
+                self.set_check_upper_bound(max_key);
+                return Some(entry);
+            }
         }
-        self.start_forward()
+
+        None
     }
 
     /// Moves to the prev entry without checking the bounds.
     #[inline]
     fn backward_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
+        if self.backward.is_none() {
+            return self.start_backward();
+        }
+
+        // Go to the next entry.
         if let Some(leaf_iter) = self.backward.as_mut() {
             if let Some(result) = leaf_iter.next() {
                 return Some(result);
             }
             // Go to the next leaf node.
-            let entry = leaf_iter.jump(self.guard)?;
-            let min_key = leaf_iter.min_key();
-            self.set_check_lower_bound(min_key);
-            return Some(entry);
+            if let Some(entry) = leaf_iter.jump(self.guard) {
+                let min_key = leaf_iter.min_key();
+                self.set_check_lower_bound(min_key);
+                return Some(entry);
+            }
         }
-        self.start_backward()
+
+        None
     }
 
     /// Sets whether to check the upper bound.
