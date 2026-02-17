@@ -1076,23 +1076,16 @@ impl ArrayIter {
     /// Rewinds the iterator to the beginning.
     #[inline]
     pub(super) const fn rewind(&mut self) {
-        self.rank = 0;
+        self.rank = DIMENSION.num_entries;
     }
 
     /// Converts itself into a [`ArrayRevIter`].
     #[inline]
     pub(super) const fn rev(self) -> ArrayRevIter {
-        // `DIMENSION.num_entries - (self.rev_rank as usize) == (self.rank as usize) - 1`.
-        #[allow(clippy::cast_possible_truncation)]
-        let rev_rank = if self.rank == 0 {
-            0
-        } else {
-            DIMENSION.num_entries + 1 - self.rank
-        };
         ArrayRevIter {
             pos: self.pos,
             metadata: self.metadata,
-            rev_rank,
+            rev_rank: self.rank,
         }
     }
 
@@ -1109,7 +1102,7 @@ impl ArrayIter {
         ArrayIter {
             metadata,
             pos,
-            rank: 0,
+            rank: DIMENSION.num_entries,
         }
     }
 }
@@ -1119,14 +1112,20 @@ impl Iterator for ArrayIter {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        while self.rank < DIMENSION.num_entries {
-            self.rank += 1;
-            let pos = self.pos[(self.rank as usize) - 1];
+        loop {
+            if self.rank == DIMENSION.num_entries {
+                self.rank = 0;
+            } else {
+                self.rank += 1;
+                if self.rank == DIMENSION.num_entries {
+                    break;
+                }
+            }
+            let pos = self.pos[self.rank as usize];
             if pos != u8::MAX {
                 return Some(pos);
             }
         }
-        self.rank = 0;
         None
     }
 }
@@ -1168,10 +1167,10 @@ impl<'l, K, V> Iter<'l, K, V> {
     /// Returns a reference to the entry that the iterator is currently pointing to.
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
-        if self.array_iter.rank == 0 {
+        if self.array_iter.rank == DIMENSION.num_entries {
             None
         } else {
-            let pos = self.array_iter.pos[(self.array_iter.rank as usize) - 1];
+            let pos = self.array_iter.pos[self.array_iter.rank as usize];
             Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
         }
     }
@@ -1272,23 +1271,16 @@ impl ArrayRevIter {
     /// Rewinds the iterator to the beginning.
     #[inline]
     pub(super) const fn rewind(&mut self) {
-        self.rev_rank = 0;
+        self.rev_rank = DIMENSION.num_entries;
     }
 
     /// Converts itself into a [`ArrayIter`].
     #[inline]
     pub(super) const fn rev(self) -> ArrayIter {
-        // `DIMENSION.num_entries - (self.rev_rank as usize) == (self.rank as usize) - 1`.
-        #[allow(clippy::cast_possible_truncation)]
-        let rank = if self.rev_rank == 0 {
-            0
-        } else {
-            DIMENSION.num_entries + 1 - self.rev_rank
-        };
         ArrayIter {
             pos: self.pos,
             metadata: self.metadata,
-            rank,
+            rank: self.rev_rank,
         }
     }
 
@@ -1305,7 +1297,7 @@ impl ArrayRevIter {
         ArrayRevIter {
             metadata,
             pos,
-            rev_rank: 0,
+            rev_rank: DIMENSION.num_entries,
         }
     }
 }
@@ -1315,14 +1307,14 @@ impl Iterator for ArrayRevIter {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        while self.rev_rank < DIMENSION.num_entries {
-            self.rev_rank += 1;
-            let pos = self.pos[(DIMENSION.num_entries - self.rev_rank) as usize];
+        while self.rev_rank != 0 {
+            self.rev_rank -= 1;
+            let pos = self.pos[self.rev_rank as usize];
             if pos != u8::MAX {
                 return Some(pos);
             }
         }
-        self.rev_rank = 0;
+        self.rev_rank = DIMENSION.num_entries;
         None
     }
 }
@@ -1364,11 +1356,10 @@ impl<'l, K, V> RevIter<'l, K, V> {
     /// Returns a reference to the entry that the iterator is currently pointing to.
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
-        if self.array_rev_iter.rev_rank == 0 {
+        if self.array_rev_iter.rev_rank == DIMENSION.num_entries {
             None
         } else {
-            let pos = self.array_rev_iter.pos
-                [(DIMENSION.num_entries - self.array_rev_iter.rev_rank) as usize];
+            let pos = self.array_rev_iter.pos[self.array_rev_iter.rev_rank as usize];
             Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
         }
     }
