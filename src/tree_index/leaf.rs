@@ -83,9 +83,7 @@ pub struct ArrayIter {
     /// Snapshot of the metadata of [`Array`].
     metadata: usize,
     /// Rank to position mapping.
-    pos: [u8; DIMENSION.num_entries as usize],
-    /// Current rank.
-    rank: u8,
+    pos: [u8; DIMENSION.num_entries as usize + 1],
 }
 
 /// Array entry iterator, reversed.
@@ -94,9 +92,7 @@ pub struct ArrayRevIter {
     /// Snapshot of the metadata of [`Array`].
     metadata: usize,
     /// Rank to position mapping.
-    pos: [u8; DIMENSION.num_entries as usize],
-    /// Current rank.
-    rev_rank: u8,
+    pos: [u8; DIMENSION.num_entries as usize + 1],
 }
 
 /// Leaf entry iterator.
@@ -556,15 +552,15 @@ impl<K, V> Array<K, V> {
 
     /// Builds a rank to position map from metadata.
     #[inline]
-    const fn build_index(mut mutable_metadata: usize) -> [u8; DIMENSION.num_entries as usize] {
-        let mut index = [u8::MAX; DIMENSION.num_entries as usize];
+    const fn build_index(mut mutable_metadata: usize) -> [u8; DIMENSION.num_entries as usize + 1] {
+        let mut index = [u8::MAX; DIMENSION.num_entries as usize + 1];
         let mut pos = 0;
-
+        *at_mut(&mut index, 0) = 0;
         mutable_metadata &= !Dimension::state_mask();
         while mutable_metadata != 0 {
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
-                index[rank as usize - 1] = pos;
+                *at_mut(&mut index, rank as usize) = pos;
             }
             pos += 1;
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
@@ -777,7 +773,7 @@ where
     ///
     /// It additionally returns the current version of its metadata so the caller can validate the
     /// correctness of the result.
-    #[allow(clippy::cast_possible_truncation, clippy::inline_always)]
+    #[allow(clippy::inline_always)]
     #[inline(always)]
     pub(super) fn min_greater_equal<Q>(&self, key: &Q) -> (Option<&V>, usize)
     where
@@ -848,7 +844,8 @@ where
     }
 
     /// Searches for a slot in which the key is stored.
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn search_slot<Q>(&self, key: &Q, mut mutable_metadata: usize) -> Option<u8>
     where
         Q: Comparable<K> + ?Sized,
@@ -1067,25 +1064,23 @@ impl ArrayIter {
     #[inline]
     pub(super) const fn clone(&self) -> ArrayIter {
         ArrayIter {
-            pos: self.pos,
             metadata: self.metadata,
-            rank: self.rank,
+            pos: self.pos,
         }
     }
 
     /// Rewinds the iterator to the beginning.
     #[inline]
     pub(super) const fn rewind(&mut self) {
-        self.rank = DIMENSION.num_entries;
+        *at_mut(&mut self.pos, 0) = 0;
     }
 
     /// Converts itself into a [`ArrayRevIter`].
     #[inline]
     pub(super) const fn rev(self) -> ArrayRevIter {
         ArrayRevIter {
-            pos: self.pos,
             metadata: self.metadata,
-            rev_rank: self.rank,
+            pos: self.pos,
         }
     }
 
@@ -1099,11 +1094,7 @@ impl ArrayIter {
     #[inline]
     const fn with_metadata(metadata: usize) -> ArrayIter {
         let pos = Array::<(), ()>::build_index(metadata);
-        ArrayIter {
-            metadata,
-            pos,
-            rank: DIMENSION.num_entries,
-        }
+        ArrayIter { metadata, pos }
     }
 }
 
@@ -1112,21 +1103,17 @@ impl Iterator for ArrayIter {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if self.rank == DIMENSION.num_entries {
-                self.rank = 0;
-            } else {
-                self.rank += 1;
-                if self.rank == DIMENSION.num_entries {
-                    return None;
-                }
+        let mut rank = *at(&self.pos, 0) + 1;
+        while rank != DIMENSION.num_entries + 1 {
+            let pos = *at(&self.pos, rank as usize);
+            if pos != u8::MAX {
+                *at_mut(&mut self.pos, 0) = rank;
+                return Some(pos);
             }
-            let pos = self.pos[self.rank as usize];
-            if pos == u8::MAX {
-                continue;
-            }
-            return Some(pos);
+            rank += 1;
         }
+        *at_mut(&mut self.pos, 0) = 0;
+        None
     }
 }
 
@@ -1167,20 +1154,25 @@ impl<'l, K, V> Iter<'l, K, V> {
     /// Returns a reference to the entry that the iterator is currently pointing to.
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
-        if self.array_iter.rank == DIMENSION.num_entries {
-            return None;
+        let rank = *at(&self.array_iter.pos, 0);
+        if rank == 0 {
+            None
+        } else {
+            let pos = *at(&self.array_iter.pos, rank as usize);
+            Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
         }
-        let pos = self.array_iter.pos[self.array_iter.rank as usize];
-        Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
     }
 
     /// Returns a reference to the max key.
     #[inline]
     pub(super) fn max_key(&self) -> Option<&'l K> {
-        for pos in self.array_iter.pos.iter().rev() {
-            if *pos != u8::MAX {
-                return Some(self.leaf.key(*pos));
+        let mut rank = DIMENSION.num_entries;
+        while rank != 0 {
+            let pos = *at(&self.array_iter.pos, rank as usize);
+            if pos != u8::MAX {
+                return Some(self.leaf.key(pos));
             }
+            rank -= 1;
         }
         None
     }
@@ -1261,25 +1253,23 @@ impl ArrayRevIter {
     #[inline]
     pub(super) const fn clone(&self) -> ArrayRevIter {
         ArrayRevIter {
-            pos: self.pos,
             metadata: self.metadata,
-            rev_rank: self.rev_rank,
+            pos: self.pos,
         }
     }
 
     /// Rewinds the iterator to the beginning.
     #[inline]
     pub(super) const fn rewind(&mut self) {
-        self.rev_rank = DIMENSION.num_entries;
+        *at_mut(&mut self.pos, 0) = 0;
     }
 
     /// Converts itself into a [`ArrayIter`].
     #[inline]
     pub(super) const fn rev(self) -> ArrayIter {
         ArrayIter {
-            pos: self.pos,
             metadata: self.metadata,
-            rank: self.rev_rank,
+            pos: self.pos,
         }
     }
 
@@ -1293,11 +1283,7 @@ impl ArrayRevIter {
     #[inline]
     const fn with_metadata(metadata: usize) -> ArrayRevIter {
         let pos = Array::<(), ()>::build_index(metadata);
-        ArrayRevIter {
-            metadata,
-            pos,
-            rev_rank: DIMENSION.num_entries,
-        }
+        ArrayRevIter { metadata, pos }
     }
 }
 
@@ -1306,14 +1292,21 @@ impl Iterator for ArrayRevIter {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        while self.rev_rank != 0 {
-            self.rev_rank -= 1;
-            let pos = self.pos[self.rev_rank as usize];
+        let mut rank = *at(&self.pos, 0);
+        if rank == 0 {
+            rank = DIMENSION.num_entries;
+        } else {
+            rank -= 1;
+        }
+        while rank != 0 {
+            let pos = *at(&self.pos, rank as usize);
             if pos != u8::MAX {
+                *at_mut(&mut self.pos, 0) = rank;
                 return Some(pos);
             }
+            rank -= 1;
         }
-        self.rev_rank = DIMENSION.num_entries;
+        *at_mut(&mut self.pos, 0) = rank;
         None
     }
 }
@@ -1355,20 +1348,25 @@ impl<'l, K, V> RevIter<'l, K, V> {
     /// Returns a reference to the entry that the iterator is currently pointing to.
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
-        if self.array_rev_iter.rev_rank == DIMENSION.num_entries {
-            return None;
+        let rank = *at(&self.array_rev_iter.pos, 0);
+        if rank == 0 {
+            None
+        } else {
+            let pos = *at(&self.array_rev_iter.pos, rank as usize);
+            Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
         }
-        let pos = self.array_rev_iter.pos[self.array_rev_iter.rev_rank as usize];
-        Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
     }
 
     /// Returns a reference to the min key entry.
     #[inline]
     pub(super) fn min_key(&self) -> Option<&'l K> {
-        for pos in self.array_rev_iter.pos {
+        let mut rank = 1;
+        while rank != DIMENSION.num_entries + 1 {
+            let pos = *at(&self.array_rev_iter.pos, rank as usize);
             if pos != u8::MAX {
                 return Some(self.leaf.key(pos));
             }
+            rank += 1;
         }
         None
     }
@@ -1428,6 +1426,18 @@ impl<'l, K, V> Iterator for RevIter<'l, K, V> {
             .next()
             .map(|i| (self.leaf.key(i), self.leaf.val(i)))
     }
+}
+
+/// Gets a reference to an entry in an array.
+#[inline]
+const fn at<T>(array: &[T], index: usize) -> &T {
+    unsafe { &*array.as_ptr().add(index) }
+}
+
+/// Gets a mutable reference to an entry in an array.
+#[inline]
+const fn at_mut<T>(array: &mut [T], index: usize) -> &mut T {
+    unsafe { &mut *array.as_mut_ptr().add(index) }
 }
 
 #[cfg(not(feature = "loom"))]
