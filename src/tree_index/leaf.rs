@@ -1118,15 +1118,15 @@ impl Iterator for ArrayIter {
             } else {
                 self.rank += 1;
                 if self.rank == DIMENSION.num_entries {
-                    break;
+                    return None;
                 }
             }
             let pos = self.pos[self.rank as usize];
-            if pos != u8::MAX {
-                return Some(pos);
+            if pos == u8::MAX {
+                continue;
             }
+            return Some(pos);
         }
-        None
     }
 }
 
@@ -1168,11 +1168,10 @@ impl<'l, K, V> Iter<'l, K, V> {
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
         if self.array_iter.rank == DIMENSION.num_entries {
-            None
-        } else {
-            let pos = self.array_iter.pos[self.array_iter.rank as usize];
-            Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
+            return None;
         }
+        let pos = self.array_iter.pos[self.array_iter.rank as usize];
+        Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
     }
 
     /// Returns a reference to the max key.
@@ -1357,11 +1356,10 @@ impl<'l, K, V> RevIter<'l, K, V> {
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
         if self.array_rev_iter.rev_rank == DIMENSION.num_entries {
-            None
-        } else {
-            let pos = self.array_rev_iter.pos[self.array_rev_iter.rev_rank as usize];
-            Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
+            return None;
         }
+        let pos = self.array_rev_iter.pos[self.array_rev_iter.rev_rank as usize];
+        Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
     }
 
     /// Returns a reference to the min key entry.
