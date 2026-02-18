@@ -31,7 +31,7 @@ pub struct LeafNode<K, V> {
 
 /// [`Locker`] holds exclusive ownership of a [`LeafNode`].
 pub(super) struct Locker<'n, K, V> {
-    pub(super) leaf_node: &'n LeafNode<K, V>,
+    pub(super) node: &'n LeafNode<K, V>,
 }
 
 /// A state machine to keep track of the progress of a bulk removal operation.
@@ -56,6 +56,16 @@ impl<K, V> LeafNode<K, V> {
         LeafNode {
             unbounded_child: AtomicShared::null(),
             children: Array::new(),
+            lock: Lock::default(),
+        }
+    }
+
+    /// Creates a new empty [`LeafNode`] in a frozen state.
+    #[inline]
+    pub(super) fn new_frozen() -> LeafNode<K, V> {
+        LeafNode {
+            unbounded_child: AtomicShared::null(),
+            children: Array::new_frozen(),
             lock: Lock::default(),
         }
     }
@@ -358,12 +368,7 @@ where
                     Acquire,
                     guard,
                 ) {
-                    Ok((_, ptr)) => {
-                        unbounded_ptr = ptr;
-                    }
-                    Err((_, actual)) => {
-                        unbounded_ptr = actual;
-                    }
+                    Ok((_, ptr)) | Err((_, ptr)) => unbounded_ptr = ptr,
                 }
             }
             if let Some(unbounded) = unbounded_ptr.as_ref() {
@@ -472,7 +477,7 @@ where
         debug_assert!(valid_lower_max_leaf.is_none() || valid_upper_min_node.is_none());
 
         let _locker = if pager.try_acquire::<false>(&self.lock)? {
-            Locker { leaf_node: self }
+            Locker { node: self }
         } else {
             // The leaf node was retired: retry.
             return Err(());
@@ -562,21 +567,19 @@ where
         pager: &mut P,
         guard: &Guard,
     ) -> Result<bool, ()> {
-        if self.is_retired() {
-            // Let the parent node clean up this node.
-            return Ok(false);
-        }
         let Some(_locker) = Locker::try_lock(self) else {
-            // Do not wait-and-acquire the lock as it is most likely that the leaf has already been
-            // split by the time it acquires the lock.
-            if pager.try_wait::<false>(&self.lock) {
+            if self.is_retired() {
+                // Let the parent node clean up this node.
+                return Ok(false);
+            } else if pager.try_wait::<false>(&self.lock) {
+                // Do not wait-and-acquire the lock as it is most likely that the leaf has already
+                // been split by the time it acquires the lock.
                 return Ok(true);
             }
             return Err(());
         };
 
         if full_leaf_ptr != full_leaf.load(Relaxed, guard) {
-            // The leaf node was already split.
             return Err(());
         }
 
@@ -606,22 +609,16 @@ where
             |k, v, _, boundary| {
                 // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
                 if i < boundary {
-                    let low_key_leaf = low_key_leaf.get_or_insert_with(|| {
-                        let new_leaf = Shared::new_with(Leaf::new);
-                        new_leaf.freeze();
-                        new_leaf
-                    });
+                    let low_key_leaf =
+                        low_key_leaf.get_or_insert_with(|| Shared::new_with(Leaf::new_frozen));
                     low_key_leaf.insert_unchecked(
                         unsafe { ptr::from_ref(k).read() },
                         unsafe { ptr::from_ref(v).read() },
                         i,
                     );
                 } else {
-                    let high_key_leaf = high_key_leaf.get_or_insert_with(|| {
-                        let new_leaf = Shared::new_with(Leaf::new);
-                        new_leaf.freeze();
-                        new_leaf
-                    });
+                    let high_key_leaf =
+                        high_key_leaf.get_or_insert_with(|| Shared::new_with(Leaf::new_frozen));
                     high_key_leaf.insert_unchecked(
                         unsafe { ptr::from_ref(k).read() },
                         unsafe { ptr::from_ref(v).read() },
@@ -634,13 +631,6 @@ where
             return Ok(false);
         }
 
-        let low_key_leaf = low_key_leaf.unwrap_or_else(|| {
-            // `target` was empty.
-            let new_leaf = Shared::new_with(Leaf::new);
-            new_leaf.freeze();
-            new_leaf
-        });
-
         // Data race with iterators if the following code is executed without new leaves locked.
         // - T1 and T2 both observe, L1 -> L2.
         // - T2 splits L1 into L1_1 and L1_2: L1_1 <-> L1_2 (not reachable via tree) <-> L2.
@@ -650,6 +640,7 @@ where
         // - T1 iterates over entries from L1 and L2, and cannot see entries in L2_1.
         //
         // The locking prevents T1 from splitting L2 until L1_2 becomes reachable via tree.
+        let low_key_leaf = low_key_leaf.unwrap_or_else(|| Shared::new_with(Leaf::new_frozen));
         low_key_leaf.lock.lock_sync();
         let low_key_leaf_lock = &low_key_leaf.get_guarded_ref(guard).lock;
 
@@ -736,7 +727,7 @@ where
             return RemoveResult::Success;
         };
 
-        let mut prev_valid_leaf = None;
+        let mut fully_empty = true;
         for i in ArrayIter::new(&self.children) {
             let child = self.children.val(i);
             let leaf_ptr = child.load(Acquire, guard);
@@ -756,29 +747,23 @@ where
                 // to enable readers to retry when they find it being null.
                 child.swap((None, Tag::None), Release);
             } else {
-                prev_valid_leaf.replace(leaf);
+                fully_empty = false;
             }
         }
 
         // The unbounded leaf becomes unreachable after all the other leaves are gone.
-        let fully_empty = if prev_valid_leaf.is_some() {
-            false
-        } else {
-            let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = unbounded_ptr.as_ref() {
+        if fully_empty {
+            if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
                 if unbounded.is_retired() {
                     unbounded.unlink(guard);
 
                     // `Tag::First` prevents `insert` from allocating a new leaf.
                     self.unbounded_child.swap((None, Tag::First), Release);
-                    true
                 } else {
-                    false
+                    fully_empty = false;
                 }
-            } else {
-                true
             }
-        };
+        }
 
         if fully_empty {
             lock.unlock_retire();
@@ -822,7 +807,7 @@ impl<'n, K, V> Locker<'n, K, V> {
     #[inline]
     pub(super) fn try_lock(leaf_node: &'n LeafNode<K, V>) -> Option<Locker<'n, K, V>> {
         if leaf_node.lock.try_lock() {
-            Some(Locker { leaf_node })
+            Some(Locker { node: leaf_node })
         } else {
             None
         }
@@ -831,7 +816,7 @@ impl<'n, K, V> Locker<'n, K, V> {
     /// Retires the leaf node by poisoning the lock.
     #[inline]
     pub(super) fn unlock_retire(self) {
-        self.leaf_node.lock.poison_lock();
+        self.node.lock.poison_lock();
         forget(self);
     }
 }
@@ -839,7 +824,7 @@ impl<'n, K, V> Locker<'n, K, V> {
 impl<K, V> Drop for Locker<'_, K, V> {
     #[inline]
     fn drop(&mut self) {
-        self.leaf_node.lock.release_lock();
+        self.node.lock.release_lock();
     }
 }
 

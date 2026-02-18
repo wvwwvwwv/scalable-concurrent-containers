@@ -32,7 +32,7 @@ pub struct InternalNode<K, V> {
 
 /// [`Locker`] holds exclusive ownership of an [`InternalNode`].
 pub(super) struct Locker<'n, K, V> {
-    pub(super) internal_node: &'n InternalNode<K, V>,
+    pub(super) node: &'n InternalNode<K, V>,
 }
 
 impl<K, V> InternalNode<K, V> {
@@ -46,12 +46,21 @@ impl<K, V> InternalNode<K, V> {
         }
     }
 
+    /// Creates a new empty internal node in a frozen state.
+    #[inline]
+    pub(super) fn new_frozen() -> InternalNode<K, V> {
+        InternalNode {
+            unbounded_child: AtomicShared::null(),
+            children: Array::new_frozen(),
+            lock: Lock::default(),
+        }
+    }
+
     /// Returns the depth of the node.
     #[inline]
     pub(super) fn depth(&self, depth: usize, guard: &Guard) -> usize {
-        let unbounded_ptr = self.unbounded_child.load(Relaxed, guard);
-        if let Some(unbounded_ref) = unbounded_ptr.as_ref() {
-            return unbounded_ref.depth(depth + 1, guard);
+        if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
+            return unbounded.depth(depth + 1, guard);
         }
         depth
     }
@@ -419,9 +428,7 @@ where
         debug_assert!(valid_lower_max_leaf.is_none() || valid_upper_min_node.is_none());
 
         let locker = if pager.try_acquire::<false>(&self.lock)? {
-            Locker {
-                internal_node: self,
-            }
+            Locker { node: self }
         } else {
             // The internal node was retired: retry.
             return Err(());
@@ -564,14 +571,13 @@ where
         pager: &mut P,
         guard: &Guard,
     ) -> Result<bool, ()> {
-        if self.is_retired() {
-            // Let the parent node clean up this node.
-            return Ok(false);
-        }
         let Some(locker) = Locker::try_lock(self) else {
-            // Do not wait-and-acquire the lock as it is most likely that the node has already been
-            // split by the time it acquires the lock.
-            if pager.try_wait::<false>(&self.lock) {
+            if self.is_retired() {
+                // Let the parent node clean up this node.
+                return Ok(false);
+            } else if pager.try_wait::<false>(&self.lock) {
+                // Do not wait-and-acquire the lock as it is most likely that the node has already
+                // been split by the time it acquires the lock.
                 return Ok(true);
             }
             return Err(());
@@ -586,9 +592,7 @@ where
         match target {
             Node::Internal(target) => {
                 let target_locker = if pager.try_acquire::<false>(&target.lock)? {
-                    Locker {
-                        internal_node: target,
-                    }
+                    Locker { node: target }
                 } else {
                     // The target node was retired.
                     if self.post_remove(Some(locker), guard).1 == RemoveResult::Success {
@@ -624,9 +628,7 @@ where
                             return;
                         } else if i < boundary {
                             let low_key_internal_node = low_key_node.get_or_insert_with(|| {
-                                let node = Shared::new_with(Node::new_internal_node);
-                                node.freeze();
-                                node
+                                Shared::new_with(Node::new_internal_node_frozen)
                             });
                             let Node::Internal(low_key_internal_node) =
                                 low_key_internal_node.as_ref()
@@ -650,9 +652,7 @@ where
                         } else {
                             debug_assert!(!is_full);
                             let high_key_node = high_key_node.get_or_insert_with(|| {
-                                let node = Shared::new_with(Node::new_internal_node);
-                                node.freeze();
-                                node
+                                Shared::new_with(Node::new_internal_node_frozen)
                             });
                             let Node::Internal(high_key_internal_node) = high_key_node.as_ref()
                             else {
@@ -670,11 +670,8 @@ where
                     return Ok(false);
                 }
 
-                let low_key_node = low_key_node.unwrap_or_else(|| {
-                    let node = Shared::new_with(Node::new_internal_node);
-                    node.freeze();
-                    node
-                });
+                let low_key_node = low_key_node
+                    .unwrap_or_else(|| Shared::new_with(Node::new_internal_node_frozen));
                 let Node::Internal(low_key_internal_node) = low_key_node.as_ref() else {
                     // Technically unreachable.
                     return Err(());
@@ -693,11 +690,8 @@ where
                     );
                     full_node.swap((Some(low_key_node), Tag::None), AcqRel);
                 } else {
-                    let high_key_node = high_key_node.unwrap_or_else(|| {
-                        let node = Shared::new_with(Node::new_internal_node);
-                        node.freeze();
-                        node
-                    });
+                    let high_key_node = high_key_node
+                        .unwrap_or_else(|| Shared::new_with(Node::new_internal_node_frozen));
                     let (Node::Internal(high_key_internal_node), Some(key)) =
                         (high_key_node.as_ref(), boundary_key)
                     else {
@@ -733,7 +727,7 @@ where
             }
             Node::Leaf(target) => {
                 let target_locker = if pager.try_acquire::<false>(&target.lock)? {
-                    LeafNodeLocker { leaf_node: target }
+                    LeafNodeLocker { node: target }
                 } else {
                     // The target node was retired.
                     if self.post_remove(Some(locker), guard).1 == RemoveResult::Success {
@@ -758,9 +752,7 @@ where
                     |k, v, _, boundary| {
                         if i < boundary {
                             let low_key_node = low_key_node.get_or_insert_with(|| {
-                                let node = Shared::new_with(Node::new_leaf_node);
-                                node.freeze();
-                                node
+                                Shared::new_with(Node::new_leaf_node_frozen)
                             });
                             let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
                                 return;
@@ -782,9 +774,7 @@ where
                         } else {
                             debug_assert!(!is_full);
                             let high_key_node = high_key_node.get_or_insert_with(|| {
-                                let node = Shared::new_with(Node::new_leaf_node);
-                                node.freeze();
-                                node
+                                Shared::new_with(Node::new_leaf_node_frozen)
                             });
                             let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
                                 return;
@@ -801,11 +791,8 @@ where
                     return Ok(false);
                 }
 
-                let low_key_node = low_key_node.unwrap_or_else(|| {
-                    let node = Shared::new_with(Node::new_leaf_node);
-                    node.freeze();
-                    node
-                });
+                let low_key_node =
+                    low_key_node.unwrap_or_else(|| Shared::new_with(Node::new_leaf_node_frozen));
                 let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
                     // Technically unreachable.
                     return Err(());
@@ -824,11 +811,8 @@ where
                     );
                     full_node.swap((Some(low_key_node), Tag::None), AcqRel);
                 } else {
-                    let high_key_node = high_key_node.unwrap_or_else(|| {
-                        let node = Shared::new_with(Node::new_leaf_node);
-                        node.freeze();
-                        node
-                    });
+                    let high_key_node = high_key_node
+                        .unwrap_or_else(|| Shared::new_with(Node::new_leaf_node_frozen));
                     let (Node::Leaf(high_key_leaf_node), Some(key)) =
                         (high_key_node.as_ref(), boundary_key)
                     else {
@@ -971,7 +955,9 @@ impl<'n, K, V> Locker<'n, K, V> {
     #[inline]
     pub(super) fn try_lock(internal_node: &'n InternalNode<K, V>) -> Option<Locker<'n, K, V>> {
         if internal_node.lock.try_lock() {
-            Some(Locker { internal_node })
+            Some(Locker {
+                node: internal_node,
+            })
         } else {
             None
         }
@@ -980,7 +966,7 @@ impl<'n, K, V> Locker<'n, K, V> {
     /// Retires the leaf node by poisoning the lock.
     #[inline]
     pub(super) fn unlock_retire(self) {
-        self.internal_node.lock.poison_lock();
+        self.node.lock.poison_lock();
         forget(self);
     }
 }
@@ -988,7 +974,7 @@ impl<'n, K, V> Locker<'n, K, V> {
 impl<K, V> Drop for Locker<'_, K, V> {
     #[inline]
     fn drop(&mut self) {
-        self.internal_node.lock.release_lock();
+        self.node.lock.release_lock();
     }
 }
 

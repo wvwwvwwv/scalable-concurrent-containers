@@ -26,10 +26,22 @@ impl<K, V> Node<K, V> {
         Self::Internal(InternalNode::new())
     }
 
+    /// Creates a new [`InternalNode`] in a frozen state.
+    #[inline]
+    pub(super) fn new_internal_node_frozen() -> Self {
+        Self::Internal(InternalNode::new_frozen())
+    }
+
     /// Creates a new [`LeafNode`].
     #[inline]
     pub(super) fn new_leaf_node() -> Self {
         Self::Leaf(LeafNode::new())
+    }
+
+    /// Creates a new [`LeafNode`] in a frozen state.
+    #[inline]
+    pub(super) fn new_leaf_node_frozen() -> Self {
+        Self::Leaf(LeafNode::new_frozen())
     }
 
     /// Returns the depth of the node.
@@ -47,15 +59,6 @@ impl<K, V> Node<K, V> {
         match &self {
             Self::Internal(internal_node) => internal_node.is_retired(),
             Self::Leaf(leaf_node) => leaf_node.is_retired(),
-        }
-    }
-
-    /// Freezes children nodes or leaves.
-    #[inline]
-    pub(super) fn freeze(&self) -> bool {
-        match &self {
-            Self::Internal(internal_node) => internal_node.children.freeze(),
-            Self::Leaf(leaf_node) => leaf_node.children.freeze(),
         }
     }
 }
@@ -284,7 +287,9 @@ where
             }
 
             let locker = match pager.try_acquire::<false>(&internal_node.lock) {
-                Ok(true) => InternalNodeLocker { internal_node },
+                Ok(true) => InternalNodeLocker {
+                    node: internal_node,
+                },
                 Ok(false) => {
                     // The root was retired.
                     continue;

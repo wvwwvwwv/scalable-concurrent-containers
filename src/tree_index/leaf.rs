@@ -153,6 +153,30 @@ impl<K, V> Leaf<K, V> {
         }
     }
 
+    /// Creates a new empty [`Leaf`] in a frozen state.
+    #[inline]
+    #[cfg(not(feature = "loom"))]
+    pub(super) const fn new_frozen() -> Leaf<K, V> {
+        Leaf {
+            prev: AtomicPtr::new(ptr::null_mut()),
+            next: AtomicPtr::new(ptr::null_mut()),
+            array: Array::new_frozen(),
+            lock: Lock::new(),
+        }
+    }
+
+    /// Creates a new empty [`Leaf`].
+    #[inline]
+    #[cfg(feature = "loom")]
+    pub(super) fn new_frozen() -> Leaf<K, V> {
+        Leaf {
+            prev: AtomicPtr::new(ptr::null_mut()),
+            next: AtomicPtr::new(ptr::null_mut()),
+            array: Array::new_frozen(),
+            lock: Lock::new(),
+        }
+    }
+
     /// Replaces itself in the linked list with others as defined in the specified closure.
     #[inline]
     pub(super) fn replace_link<
@@ -291,6 +315,7 @@ impl<K, V> Deref for Leaf<K, V> {
 }
 
 impl<K, V> Array<K, V> {
+    /// Creates a new [`Array`].
     #[cfg(not(feature = "loom"))]
     #[inline]
     pub(super) const fn new() -> Array<K, V> {
@@ -305,6 +330,25 @@ impl<K, V> Array<K, V> {
     pub(super) fn new() -> Array<K, V> {
         Array {
             metadata: AtomicUsize::new(0),
+            data_block: DataBlock::new(),
+        }
+    }
+
+    /// Creates a new [`Array`] in a frozen state.
+    #[cfg(not(feature = "loom"))]
+    #[inline]
+    pub(super) const fn new_frozen() -> Array<K, V> {
+        Array {
+            metadata: AtomicUsize::new(Dimension::FROZEN),
+            data_block: DataBlock::new(),
+        }
+    }
+
+    #[cfg(feature = "loom")]
+    #[inline]
+    pub(super) fn new_frozen() -> Array<K, V> {
+        Array {
+            metadata: AtomicUsize::new(Dimension::FROZEN),
             data_block: DataBlock::new(),
         }
     }
@@ -363,14 +407,15 @@ impl<K, V> Array<K, V> {
         let mut max_rank = 0;
         let mut max_pos = DIMENSION.num_entries;
         let mut mutable_metadata = self.metadata.load(Acquire) & (!Dimension::state_mask());
-        let mut pos = 0;
-        while mutable_metadata != 0 {
+        for pos in 0..DIMENSION.num_entries {
+            if mutable_metadata == 0 {
+                break;
+            }
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank > max_rank && rank != DIMENSION.removed_rank() {
                 max_rank = rank;
                 max_pos = pos;
             }
-            pos += 1;
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
         if max_pos != DIMENSION.num_entries {
@@ -481,9 +526,8 @@ impl<K, V> Array<K, V> {
     /// Distributes entries to other arrays.
     ///
     /// `dist` is a function to distribute entries to other containers where the first argument is
-    /// the key, the second argument is the value, the third argument is the position, the fourth
-    /// argument is the boundary, and the fifth argument is the length. Stops distribution if the
-    /// function returns `false`, and this method returns `false`.
+    /// the key, the second argument is the value, the third argument is the position, and the
+    /// fourth argument is the boundary.
     #[inline]
     pub(super) fn distribute<P: FnOnce(u8, usize) -> bool, F: FnMut(&K, &V, u8, u8)>(
         &self,
@@ -734,8 +778,10 @@ where
         Q: Comparable<K> + ?Sized,
     {
         let mut mutable_metadata = self.metadata.load(Acquire) & (!Dimension::state_mask());
-        let mut pos = 0;
-        while mutable_metadata != 0 {
+        for pos in 0..DIMENSION.num_entries {
+            if mutable_metadata == 0 {
+                break;
+            }
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
                 let k = self.key(pos);
@@ -743,7 +789,6 @@ where
                     self.remove_unchecked(self.metadata.load(Acquire), pos);
                 }
             }
-            pos += 1;
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
     }
@@ -790,30 +835,24 @@ where
             }
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank < min_max_rank && rank > max_min_rank {
-                let k = self.key(pos);
-                match key.compare(k) {
-                    Ordering::Greater => {
-                        if max_min_rank < rank {
-                            max_min_rank = rank;
-                        }
-                    }
+                match key.compare(self.key(pos)) {
+                    Ordering::Greater => max_min_rank = max_min_rank.max(rank),
                     Ordering::Less => {
                         if min_max_rank > rank {
                             min_max_rank = rank;
                             min_max_pos = pos;
                         }
                     }
-                    Ordering::Equal => {
-                        return (Some(self.val(pos)), metadata);
-                    }
+                    Ordering::Equal => return (Some(self.val(pos)), metadata),
                 }
             }
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
-        if min_max_pos != DIMENSION.num_entries {
-            return (Some(self.val(min_max_pos)), metadata);
+        if min_max_pos == DIMENSION.num_entries {
+            (None, metadata)
+        } else {
+            (Some(self.val(min_max_pos)), metadata)
         }
-        (None, metadata)
     }
 
     /// Iterates over initialized entries.
@@ -824,8 +863,10 @@ where
     ) -> Result<usize, E> {
         let metadata = self.metadata.load(Acquire);
         let mut mutable_metadata = metadata & (!Dimension::state_mask());
-        let mut pos = 0;
-        while mutable_metadata != 0 {
+        for pos in 0..DIMENSION.num_entries {
+            if mutable_metadata == 0 {
+                break;
+            }
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank == Dimension::uninit_rank() {
                 f(pos, rank, None, false)?;
@@ -837,7 +878,6 @@ where
                     f(pos, rank, Some(entry), false)?;
                 }
             }
-            pos += 1;
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
         Ok(metadata)
@@ -850,6 +890,7 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
+        mutable_metadata &= !Dimension::state_mask();
         let mut min_max_rank = DIMENSION.removed_rank();
         let mut max_min_rank = 0;
         for pos in 0..DIMENSION.num_entries {
@@ -859,19 +900,9 @@ where
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank < min_max_rank && rank > max_min_rank {
                 match self.compare(pos, key) {
-                    Ordering::Less => {
-                        if max_min_rank < rank {
-                            max_min_rank = rank;
-                        }
-                    }
-                    Ordering::Greater => {
-                        if min_max_rank > rank {
-                            min_max_rank = rank;
-                        }
-                    }
-                    Ordering::Equal => {
-                        return Some(pos);
-                    }
+                    Ordering::Less => max_min_rank = max_min_rank.max(rank),
+                    Ordering::Greater => min_max_rank = min_max_rank.min(rank),
+                    Ordering::Equal => return Some(pos),
                 }
             }
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
@@ -917,17 +948,18 @@ impl<K, V> Drop for Array<K, V> {
             let metadata = self.metadata.load(Acquire);
             let is_frozen = Dimension::is_frozen(metadata);
             let mut mutable_metadata = metadata & (!Dimension::state_mask());
-            let mut pos = 0;
-            while mutable_metadata != 0 {
+            for pos in 0..DIMENSION.num_entries {
+                if mutable_metadata == 0 {
+                    break;
+                }
                 let rank = DIMENSION.rank_first(mutable_metadata);
                 if rank != Dimension::uninit_rank()
                     && (!is_frozen || rank == DIMENSION.removed_rank())
                 {
                     // `self` being frozen means that reachable values have copied to another
                     // array, and they should not be dropped here.
-                    self.data_block.drop_in_place(pos);
+                    self.data_block.drop_in_place(pos as usize);
                 }
-                pos += 1;
                 mutable_metadata >>= DIMENSION.num_bits_per_entry;
             }
         }
@@ -1112,12 +1144,17 @@ impl Iterator for ArrayIter {
             }
             rank += 1;
         }
-        *at_mut(&mut self.pos, 0) = 0;
         None
     }
 }
 
 impl<'l, K, V> Iter<'l, K, V> {
+    /// Rewinds the iterator to the beginning.
+    #[inline]
+    pub(crate) const fn rewind(&mut self) {
+        self.array_iter.rewind();
+    }
+
     /// Creates a new [`Iter`].
     #[inline]
     pub(super) fn new(leaf: &'l Leaf<K, V>) -> Iter<'l, K, V> {
@@ -1134,12 +1171,6 @@ impl<'l, K, V> Iter<'l, K, V> {
             leaf: self.leaf,
             array_iter: self.array_iter.clone(),
         }
-    }
-
-    /// Rewinds the iterator to the beginning.
-    #[inline]
-    pub(super) const fn rewind(&mut self) {
-        self.array_iter.rewind();
     }
 
     /// Converts itself into a [`RevIter`].
@@ -1183,11 +1214,10 @@ impl<'l, K, V> Iter<'l, K, V> {
     where
         K: Ord,
     {
-        let max_key = self.max_key();
+        let max_key = self.get().map(|(k, _)| k);
         let mut found_unlinked = false;
         loop {
-            let next_leaf_ptr = self.leaf.next.load(Acquire);
-            let Some(leaf) = (unsafe { next_leaf_ptr.as_ref() }) else {
+            let Some(leaf) = (unsafe { self.leaf.next.load(Acquire).as_ref() }) else {
                 break;
             };
             let metadata = leaf.metadata.load(Acquire);
@@ -1196,22 +1226,18 @@ impl<'l, K, V> Iter<'l, K, V> {
             self.leaf = leaf;
             self.array_iter = ArrayIter::with_metadata(metadata);
 
-            if found_unlinked {
-                // Data race resolution:
-                //  - T1:                remove(L1) -> range(L0) ->              traverse(L1)
-                //  - T2: unlink(L0) ->                             delete(L0)
-                //  - T3:                                                        insertSmall(L1)
-                //
-                // T1 must not see T3's insertion while it still needs to observe its own deletion.
-                // Therefore, keys that are smaller than the max key in the current leaf should be
-                // filtered out here.
-                for (k, v) in self.by_ref() {
-                    if max_key.is_none_or(|max| max < k) {
-                        return Some((k, v));
-                    }
+            // Data race resolution:
+            //  - T1:                remove(L1) -> range(L0) ->              traverse(L1)
+            //  - T2: unlink(L0) ->                             delete(L0)
+            //  - T3:                                                        insertSmall(L1)
+            //
+            // T1 must not see T3's insertion while it still needs to observe its own deletion.
+            // Therefore, keys that are smaller than the max key in the current leaf should be
+            // filtered out here.
+            for (k, v) in self.by_ref() {
+                if !found_unlinked || max_key.is_none_or(|max| max < k) {
+                    return Some((k, v));
                 }
-            } else if let Some((k, v)) = self.next() {
-                return Some((k, v));
             }
         }
         None
@@ -1306,12 +1332,17 @@ impl Iterator for ArrayRevIter {
             }
             rank -= 1;
         }
-        *at_mut(&mut self.pos, 0) = rank;
         None
     }
 }
 
 impl<'l, K, V> RevIter<'l, K, V> {
+    /// Rewinds the iterator to the beginning.
+    #[inline]
+    pub(crate) const fn rewind(&mut self) {
+        self.array_rev_iter.rewind();
+    }
+
     /// Creates a new [`RevIter`].
     #[inline]
     pub(super) fn new(leaf: &'l Leaf<K, V>) -> RevIter<'l, K, V> {
@@ -1328,12 +1359,6 @@ impl<'l, K, V> RevIter<'l, K, V> {
             leaf: self.leaf,
             array_rev_iter: self.array_rev_iter.clone(),
         }
-    }
-
-    /// Rewinds the iterator to the beginning.
-    #[inline]
-    pub(super) const fn rewind(&mut self) {
-        self.array_rev_iter.rewind();
     }
 
     /// Converts itself into an [`Iter`].
@@ -1377,11 +1402,10 @@ impl<'l, K, V> RevIter<'l, K, V> {
     where
         K: Ord,
     {
-        let min_key = self.min_key();
+        let min_key = self.get().map(|(k, _)| k);
         let mut found_unlinked = false;
         loop {
-            let prev_leaf_ptr = self.leaf.prev.load(Acquire);
-            let Some(leaf) = (unsafe { prev_leaf_ptr.as_ref() }) else {
+            let Some(leaf) = (unsafe { self.leaf.prev.load(Acquire).as_ref() }) else {
                 break;
             };
             let metadata = leaf.metadata.load(Acquire);
@@ -1390,15 +1414,11 @@ impl<'l, K, V> RevIter<'l, K, V> {
             self.leaf = leaf;
             self.array_rev_iter = ArrayRevIter::with_metadata(metadata);
 
-            if found_unlinked {
-                // See `Iter::jump`.
-                for (k, v) in self.by_ref() {
-                    if min_key.is_none_or(|min| min > k) {
-                        return Some((k, v));
-                    }
+            // See `Iter::jump`.
+            for (k, v) in self.by_ref() {
+                if !found_unlinked || min_key.is_none_or(|min| min > k) {
+                    return Some((k, v));
                 }
-            } else if let Some((k, v)) = self.next() {
-                return Some((k, v));
             }
         }
         None

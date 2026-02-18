@@ -233,7 +233,7 @@ where
                     (Some(Shared::new_with(Node::new_leaf_node)), Tag::None),
                     AcqRel,
                     Acquire,
-                    &Guard::new(),
+                    &guard,
                 ) {
                     unsafe {
                         let _: bool = new_node.drop_in_place();
@@ -290,7 +290,7 @@ where
                 (Some(Shared::new_with(Node::new_leaf_node)), Tag::None),
                 AcqRel,
                 Acquire,
-                &Guard::new(),
+                &guard,
             ) {
                 unsafe {
                     let _: bool = new_node.drop_in_place();
@@ -963,8 +963,8 @@ where
                         });
                     }
                     prev_iter = iter.clone();
-                    if iter.next().is_none() {
-                        iter.jump(guard);
+                    if iter.next().is_none() && iter.jump(guard).is_none() {
+                        break;
                     }
                 }
                 // No keys larger than or equal to the specified one found.
@@ -1001,8 +1001,8 @@ where
                         });
                     }
                     prev_rev_iter = rev_iter.clone();
-                    if rev_iter.next().is_none() {
-                        rev_iter.jump(guard);
+                    if rev_iter.next().is_none() && rev_iter.jump(guard).is_none() {
+                        break;
                     }
                 }
                 // No keys smaller than or equal to the specified one found.
@@ -1278,6 +1278,9 @@ where
                 }
                 return self.check_collision::<false>(entry);
             }
+
+            // Fuse the iterator.
+            rev_iter.rewind();
         }
 
         None
@@ -1316,6 +1319,9 @@ where
                 }
                 return self.check_collision::<true>(entry);
             }
+
+            // Fuse the iterator.
+            iter.rewind();
         }
 
         None
@@ -1588,6 +1594,9 @@ where
                 self.set_check_upper_bound(max_key);
                 return Some(entry);
             }
+
+            // Fuse the iterator.
+            leaf_iter.rewind();
         }
 
         None
@@ -1611,6 +1620,9 @@ where
                 self.set_check_lower_bound(min_key);
                 return Some(entry);
             }
+
+            // Fuse the iterator.
+            leaf_iter.rewind();
         }
 
         None
