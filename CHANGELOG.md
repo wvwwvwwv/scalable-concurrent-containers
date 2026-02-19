@@ -6,6 +6,7 @@
 3.6.4
 
 * Minor `TreeIndex::remove_range_{async, sync}` optimization.
+* More robust `OOM` handling.
 
 3.6.3
 

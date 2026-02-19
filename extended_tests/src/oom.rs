@@ -1,8 +1,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::any::Any;
+use std::hash::Hash;
 use std::panic::{UnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
+use std::thread::{self, ThreadId};
 
 use scc::{Guard, HashCache, HashIndex, HashMap, Shared, TreeIndex};
 
@@ -22,15 +24,19 @@ unsafe impl GlobalAlloc for OOMAllocator {
     }
 }
 
+fn thread_id() -> u64 {
+    unsafe { std::mem::transmute::<ThreadId, u64>(thread::current().id()) }
+}
+
 #[global_allocator]
 static GLOBAL: OOMAllocator = OOMAllocator;
 
-static OOM_TEST: AtomicBool = const { AtomicBool::new(false) };
+static OOM_TEST: AtomicU64 = const { AtomicU64::new(0) };
 static IN_PANIC: AtomicBool = const { AtomicBool::new(false) };
 static PANIC_COUNT: AtomicU32 = const { AtomicU32::new(0) };
 
 fn panic_if<F: FnOnce() -> bool>(f: F) {
-    if OOM_TEST.load(Acquire) && !IN_PANIC.load(Acquire) {
+    if OOM_TEST.load(Acquire) == thread_id() && !IN_PANIC.load(Acquire) {
         IN_PANIC.swap(true, Release);
         if f() {
             IN_PANIC.swap(true, Release);
@@ -85,13 +91,58 @@ impl Drop for R {
     }
 }
 
+#[allow(clippy::redundant_allocation)]
+struct K(usize, Box<&'static AtomicUsize>);
+impl K {
+    fn new(key: usize, cnt: &'static AtomicUsize) -> K {
+        let boxed = Box::new(cnt);
+        cnt.fetch_add(1, AcqRel);
+        eprintln!("NEW {key}");
+        K(key, boxed)
+    }
+}
+impl Clone for K {
+    fn clone(&self) -> Self {
+        let cnt: &'static AtomicUsize = *self.1;
+        eprintln!("CLONE {}", self.0);
+        K::new(self.0, cnt)
+    }
+}
+impl Drop for K {
+    fn drop(&mut self) {
+        eprintln!("DROP {}", self.0);
+        self.1.fetch_sub(1, AcqRel);
+    }
+}
+impl Eq for K {}
+impl Hash for K {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+impl Ord for K {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+impl PartialEq for K {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl PartialOrd for K {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 static INST_CNT: AtomicUsize = AtomicUsize::new(0);
 
 fn test_oom<F: FnOnce() + Send + UnwindSafe>(f: F) -> Result<(), Box<dyn Any + Send>> {
     let result = catch_unwind(|| {
-        OOM_TEST.swap(true, Release);
+        OOM_TEST.swap(thread_id(), Release);
         let _guard = ExitGuard::new(|| {
-            OOM_TEST.swap(false, Release);
+            OOM_TEST.swap(0, Release);
         });
         f();
     });
@@ -105,16 +156,16 @@ fn run_test<F: FnOnce(usize)>(f: F, repeat: usize) {
 
     while INST_CNT.load(Acquire) != 0 {
         let _: Result<(), Box<dyn Any + Send>> = catch_unwind(|| {
-            OOM_TEST.swap(true, Release);
+            OOM_TEST.swap(thread_id(), Release);
             let _guard = ExitGuard::new(|| {
-                OOM_TEST.swap(false, Release);
+                OOM_TEST.swap(0, Release);
             });
-            drop(Guard::new());
+            Guard::new().accelerate();
         });
     }
 }
 
-fn ebr_panic_oom(repeat: usize) {
+fn ebr(repeat: usize) {
     for _ in 0..repeat {
         let _result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
             // `sdd` implementation is not ready for this: may lead to a memory leak if the
@@ -127,118 +178,174 @@ fn ebr_panic_oom(repeat: usize) {
     }
 }
 
-fn hashmap_panic_oom_1(repeat: usize) {
-    let hashmap: HashMap<usize, R> = HashMap::default();
+fn hash_map_1(repeat: usize) {
+    let hashmap: HashMap<K, R> = HashMap::default();
+    let mut key = K::new(0, &INST_CNT);
     for k in 0..repeat {
+        key.0 = k;
         let result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
             hashmap
-                .entry_sync(k)
+                .entry_sync(K::new(k, &INST_CNT))
                 .or_insert_with(|| R::new(&INST_CNT, true));
         });
-        assert_eq!(hashmap.read_sync(&k, |_, _| ()).is_some(), result.is_ok());
+        assert_eq!(hashmap.read_sync(&key, |_, _| ()).is_some(), result.is_ok());
     }
     drop(hashmap);
 }
 
-fn hashmap_panic_oom_2(repeat: usize) {
-    let hashmap: HashMap<usize, R> = HashMap::default();
+fn hash_map_2(repeat: usize) {
+    let hashmap: HashMap<K, R> = HashMap::default();
+    let mut key = K::new(0, &INST_CNT);
     for k in 0..repeat {
+        key.0 = k;
         let result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
-            let scc::hash_map::Entry::<usize, R>::Vacant(entry) = hashmap.entry_sync(k) else {
+            let scc::hash_map::Entry::<K, R>::Vacant(entry) =
+                hashmap.entry_sync(K::new(k, &INST_CNT))
+            else {
                 return;
             };
             entry.insert_entry(R::new(&INST_CNT, true));
         });
-        assert_eq!(hashmap.read_sync(&k, |_, _| ()).is_some(), result.is_ok());
+        assert_eq!(hashmap.read_sync(&key, |_, _| ()).is_some(), result.is_ok());
     }
     drop(hashmap);
 }
 
-fn hashindex_panic_oom_1(repeat: usize) {
-    let hashindex: HashIndex<usize, R> = HashIndex::default();
+fn hash_index_1(repeat: usize) {
+    let hashindex: HashIndex<K, R> = HashIndex::default();
+    let mut key = K::new(0, &INST_CNT);
     for k in 0..repeat {
+        key.0 = k;
         let result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
             hashindex
-                .entry_sync(k)
+                .entry_sync(K::new(k, &INST_CNT))
                 .or_insert_with(|| R::new(&INST_CNT, true));
         });
-        assert_eq!(hashindex.peek_with(&k, |_, _| ()).is_some(), result.is_ok());
+        assert_eq!(
+            hashindex.peek_with(&key, |_, _| ()).is_some(),
+            result.is_ok()
+        );
     }
     drop(hashindex);
 }
 
-fn hashindex_panic_oom_2(repeat: usize) {
-    let hashindex: HashIndex<usize, R> = HashIndex::default();
+fn hash_index_2(repeat: usize) {
+    let hashindex: HashIndex<K, R> = HashIndex::default();
+    let mut key = K::new(0, &INST_CNT);
     for k in 0..repeat {
+        key.0 = k;
         let result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
-            let scc::hash_index::Entry::<usize, R>::Vacant(entry) = hashindex.entry_sync(k) else {
+            let scc::hash_index::Entry::<K, R>::Vacant(entry) =
+                hashindex.entry_sync(K::new(k, &INST_CNT))
+            else {
                 return;
             };
             entry.insert_entry(R::new(&INST_CNT, true));
         });
-        assert_eq!(hashindex.peek_with(&k, |_, _| ()).is_some(), result.is_ok());
+        assert_eq!(
+            hashindex.peek_with(&key, |_, _| ()).is_some(),
+            result.is_ok()
+        );
     }
     drop(hashindex);
 }
 
-fn hashcache_panic_oom(repeat: usize) {
-    let hashcache: HashCache<usize, R> = HashCache::default();
+fn hash_cache(repeat: usize) {
+    let hashcache: HashCache<K, R> = HashCache::default();
+    let mut key = K::new(0, &INST_CNT);
     for k in 0..repeat {
+        key.0 = k;
         let result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
-            assert!(hashcache.put_sync(k, R::new(&INST_CNT, true)).is_ok());
+            assert!(
+                hashcache
+                    .put_sync(K::new(k, &INST_CNT), R::new(&INST_CNT, true))
+                    .is_ok()
+            );
         });
-        assert_eq!(hashcache.get_sync(&k).is_some(), result.is_ok());
+        assert_eq!(hashcache.get_sync(&key).is_some(), result.is_ok());
     }
     drop(hashcache);
 }
 
-fn treeindex_panic_oom_1(repeat: usize) {
-    PANIC_COUNT.swap(0, Release);
-    let treeindex: TreeIndex<usize, R> = TreeIndex::default();
+fn tree_index_1(repeat: usize) {
+    let treeindex: TreeIndex<K, R> = TreeIndex::default();
+    let mut key = K::new(0, &INST_CNT);
     for k in 0..repeat {
+        key.0 = k;
         let result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
-            assert!(treeindex.insert_sync(k, R::new(&INST_CNT, true)).is_ok());
+            assert!(
+                treeindex
+                    .insert_sync(K::new(k, &INST_CNT), R::new(&INST_CNT, true))
+                    .is_ok()
+            );
         });
-        assert_eq!(treeindex.peek_with(&k, |_, _| ()).is_some(), result.is_ok());
+        assert_eq!(
+            treeindex.peek_with(&key, |_, _| ()).is_some(),
+            result.is_ok()
+        );
     }
     drop(treeindex);
 }
 
-fn treeindex_panic_oom_2(repeat: usize) {
-    let treeindex: TreeIndex<usize, R> = TreeIndex::default();
+fn tree_index_2(repeat: usize) {
+    let treeindex: TreeIndex<K, R> = TreeIndex::default();
+    let mut key = K::new(0, &INST_CNT);
     for k in 0..repeat {
-        assert!(treeindex.insert_sync(k, R::new(&INST_CNT, true)).is_ok());
+        assert!(
+            treeindex
+                .insert_sync(K::new(k, &INST_CNT), R::new(&INST_CNT, true))
+                .is_ok()
+        );
     }
     for k in 0..repeat {
+        key.0 = k;
         let result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
-            treeindex.remove_sync(&k);
+            treeindex.remove_sync(&key);
         });
-        assert!(result.is_err() || treeindex.peek_with(&k, |_, _| ()).is_none());
+        assert!(result.is_err() || treeindex.peek_with(&key, |_, _| ()).is_none());
     }
     drop(treeindex);
 }
 
 #[cfg_attr(miri, ignore)]
 #[test]
-fn oom_panic_safety() {
+fn oom_ebr() {
     let _guard = SERIALIZER.lock().unwrap();
-    let repeat = 512;
+    let repeat = 256;
+    run_test(ebr, repeat);
+}
 
-    // EBR.
-    run_test(ebr_panic_oom, repeat);
+#[cfg_attr(miri, ignore)]
+#[test]
+fn oom_hash_map() {
+    let _guard = SERIALIZER.lock().unwrap();
+    let repeat = 1024;
+    run_test(hash_map_1, repeat);
+    run_test(hash_map_2, repeat);
+}
 
-    // HashMap.
-    run_test(hashmap_panic_oom_1, repeat);
-    run_test(hashmap_panic_oom_2, repeat);
+#[cfg_attr(miri, ignore)]
+#[test]
+fn oom_hash_index() {
+    let _guard = SERIALIZER.lock().unwrap();
+    let repeat = 1024;
+    run_test(hash_index_1, repeat);
+    run_test(hash_index_2, repeat);
+}
 
-    // HashIndex.
-    run_test(hashindex_panic_oom_1, repeat);
-    run_test(hashindex_panic_oom_2, repeat);
+#[cfg_attr(miri, ignore)]
+#[test]
+fn oom_hash_cache() {
+    let _guard = SERIALIZER.lock().unwrap();
+    let repeat = 1024;
+    run_test(hash_cache, repeat);
+}
 
-    // HashCache.
-    run_test(hashcache_panic_oom, repeat);
-
-    // TreeIndex.
-    run_test(treeindex_panic_oom_1, repeat);
-    run_test(treeindex_panic_oom_2, repeat);
+#[cfg_attr(miri, ignore)]
+#[test]
+fn oom_tree_index() {
+    let _guard = SERIALIZER.lock().unwrap();
+    let repeat = 4096;
+    run_test(tree_index_1, repeat);
+    run_test(tree_index_2, repeat);
 }

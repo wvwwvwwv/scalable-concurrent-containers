@@ -1,4 +1,4 @@
-use std::mem::forget;
+use std::mem::{ManuallyDrop, forget};
 use std::ops::RangeBounds;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::{fmt, ptr};
@@ -641,7 +641,8 @@ where
                                 low_key_internal_node
                                     .unbounded_child
                                     .swap((v.get_shared(Acquire, guard), Tag::None), Relaxed);
-                                boundary_key.replace(k.clone());
+                                boundary_key
+                                    .replace(ManuallyDrop::new(unsafe { ptr::from_ref(k).read() }));
                             } else {
                                 low_key_internal_node.children.insert_unchecked(
                                     unsafe { ptr::from_ref(k).read() },
@@ -714,7 +715,10 @@ where
                         unsafe { ptr::from_ref(&low_key_internal_node.unbounded_child).read() };
                     drop(unbounded_child);
 
-                    let result = self.children.insert(key, AtomicShared::from(low_key_node));
+                    let result = self.children.insert(
+                        ManuallyDrop::into_inner(key),
+                        AtomicShared::from(low_key_node),
+                    );
                     debug_assert!(matches!(result, InsertResult::Success));
                     full_node.swap((Some(high_key_node), Tag::None), Release);
                 }
@@ -763,7 +767,8 @@ where
                                 low_key_leaf_node
                                     .unbounded_child
                                     .swap((v.get_shared(Acquire, guard), Tag::None), Relaxed);
-                                boundary_key.replace(k.clone());
+                                boundary_key
+                                    .replace(ManuallyDrop::new(unsafe { ptr::from_ref(k).read() }));
                             } else {
                                 low_key_leaf_node.children.insert_unchecked(
                                     unsafe { ptr::from_ref(k).read() },
@@ -835,7 +840,10 @@ where
                         unsafe { ptr::from_ref(&low_key_leaf_node.unbounded_child).read() };
                     drop(unbounded_child);
 
-                    let result = self.children.insert(key, AtomicShared::from(low_key_node));
+                    let result = self.children.insert(
+                        ManuallyDrop::into_inner(key),
+                        AtomicShared::from(low_key_node),
+                    );
                     debug_assert!(matches!(result, InsertResult::Success));
                     full_node.swap((Some(high_key_node), Tag::None), Release);
                 }

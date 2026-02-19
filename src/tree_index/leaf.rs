@@ -401,29 +401,6 @@ impl<K, V> Array<K, V> {
         unsafe { &*self.data_block.val_ptr(pos as usize) }
     }
 
-    /// Returns a reference to the max key.
-    #[inline]
-    pub(super) fn max_key(&self) -> Option<&K> {
-        let mut max_rank = 0;
-        let mut max_pos = DIMENSION.num_entries;
-        let mut mutable_metadata = self.metadata.load(Acquire) & (!Dimension::state_mask());
-        for pos in 0..DIMENSION.num_entries {
-            if mutable_metadata == 0 {
-                break;
-            }
-            let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank > max_rank && rank != DIMENSION.removed_rank() {
-                max_rank = rank;
-                max_pos = pos;
-            }
-            mutable_metadata >>= DIMENSION.num_bits_per_entry;
-        }
-        if max_pos != DIMENSION.num_entries {
-            return Some(self.key(max_pos));
-        }
-        None
-    }
-
     /// Inserts a key-value pair at the specified position without checking the metadata when the
     /// leaf is frozen.
     ///
@@ -1688,13 +1665,7 @@ mod test {
             for i in 0..insert {
                 assert!(matches!(array.insert(i, i), InsertResult::Success));
             }
-            if insert == 0 {
-                assert_eq!(array.max_key(), None);
-                assert!(array.is_empty());
-            } else {
-                assert_eq!(array.max_key(), Some(&(insert - 1)));
-                assert!(!array.is_empty());
-            }
+            assert!(array.is_empty() == (insert == 0));
             for i in 0..insert {
                 assert!(matches!(array.insert(i, i), InsertResult::Duplicate(..)));
                 assert!(!array.is_empty());

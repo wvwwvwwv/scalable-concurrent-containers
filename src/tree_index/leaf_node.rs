@@ -596,6 +596,7 @@ where
         let mut low_key_leaf = None;
         let mut high_key_leaf = None;
         let mut i = 0;
+        let mut boundary_pos = 0;
         if !target.distribute(
             |boundary, len| {
                 // E.g., `boundary == 2, len == 2`, then `i` can be as large as `1`: `high_key_leaf`
@@ -616,6 +617,7 @@ where
                         unsafe { ptr::from_ref(v).read() },
                         i,
                     );
+                    boundary_pos = i;
                 } else {
                     let high_key_leaf =
                         high_key_leaf.get_or_insert_with(|| Shared::new_with(Leaf::new_frozen));
@@ -645,7 +647,7 @@ where
         let low_key_leaf_lock = &low_key_leaf.get_guarded_ref(guard).lock;
 
         if let Some(high_key_leaf) = high_key_leaf {
-            let low_key_max = low_key_leaf.max_key().unwrap().clone();
+            let low_key_max = low_key_leaf.key(boundary_pos).clone();
 
             // Unfreeze the leaves; those leaves now take ownership of the copied values.
             let unfrozen_low = low_key_leaf.unfreeze();

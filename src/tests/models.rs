@@ -251,7 +251,7 @@ fn tree_index_split_leaf_node() {
 fn tree_index_split_internal_node() {
     let _guard = SERIALIZER.lock().unwrap();
 
-    let keys = 365;
+    let keys = 365; // `13 * 14 + 14` + 1 will trigger an internal node split.
     let key_to_remove = 0;
     let mut model_builder_new_internal_node = Builder::new();
     model_builder_new_internal_node.max_branches = 1_048_576 * 16;

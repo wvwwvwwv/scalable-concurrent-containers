@@ -35,7 +35,7 @@ steps:
       - rustup target add i686-unknown-linux-gnu
       - cargo test --target i686-unknown-linux-gnu
       - cargo test --target i686-unknown-linux-gnu -p examples
-      - cargo test --target i686-unknown-linux-gnu -p extended_tests
+      - RUST_BACKTRACE=0 cargo test --target i686-unknown-linux-gnu -p extended_tests
   linter:
     when:
       event: [push, pull_request]
