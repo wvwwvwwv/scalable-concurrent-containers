@@ -97,20 +97,17 @@ impl K {
     fn new(key: usize, cnt: &'static AtomicUsize) -> K {
         let boxed = Box::new(cnt);
         cnt.fetch_add(1, AcqRel);
-        eprintln!("NEW {key}");
         K(key, boxed)
     }
 }
 impl Clone for K {
     fn clone(&self) -> Self {
         let cnt: &'static AtomicUsize = *self.1;
-        eprintln!("CLONE {}", self.0);
         K::new(self.0, cnt)
     }
 }
 impl Drop for K {
     fn drop(&mut self) {
-        eprintln!("DROP {}", self.0);
         self.1.fetch_sub(1, AcqRel);
     }
 }
