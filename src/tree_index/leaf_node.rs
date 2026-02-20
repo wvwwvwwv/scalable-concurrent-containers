@@ -75,15 +75,6 @@ impl<K, V> LeafNode<K, V> {
     pub(super) fn is_retired(&self) -> bool {
         self.lock.is_poisoned(Acquire)
     }
-
-    /// Clears all the leaves before dropping the tree index.
-    #[inline]
-    pub(super) fn prepare_drop(&self) {
-        for i in ArrayIter::new(&self.children) {
-            self.children.val(i).swap((None, Tag::None), Acquire);
-        }
-        self.unbounded_child.swap((None, Tag::None), Acquire);
-    }
 }
 
 impl<K, V> LeafNode<K, V>

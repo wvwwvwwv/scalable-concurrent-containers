@@ -1067,9 +1067,7 @@ impl<K, V> Default for TreeIndex<K, V> {
 impl<K, V> Drop for TreeIndex<K, V> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(root) = self.root.swap((None, Tag::None), Acquire).0 {
-            root.prepare_drop();
-        }
+        self.clear();
         for _ in 0..4 {
             Guard::new().accelerate();
         }

@@ -70,19 +70,6 @@ impl<K, V> InternalNode<K, V> {
     pub(super) fn is_retired(&self) -> bool {
         self.lock.is_poisoned(Acquire)
     }
-
-    /// Clears all the children before dropping the tree index.
-    #[inline]
-    pub(super) fn prepare_drop(&self) {
-        for i in ArrayIter::new(&self.children) {
-            if let Some(child) = self.children.val(i).swap((None, Tag::None), Acquire).0 {
-                child.prepare_drop();
-            }
-        }
-        if let Some(child) = self.unbounded_child.swap((None, Tag::None), Acquire).0 {
-            child.prepare_drop();
-        }
-    }
 }
 
 impl<K, V> InternalNode<K, V>

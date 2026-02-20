@@ -61,15 +61,6 @@ impl<K, V> Node<K, V> {
             Self::Leaf(leaf_node) => leaf_node.is_retired(),
         }
     }
-
-    /// Clears all the children before dropping the tree index.
-    #[inline]
-    pub(super) fn prepare_drop(&self) {
-        match &self {
-            Self::Internal(internal_node) => internal_node.prepare_drop(),
-            Self::Leaf(leaf_node) => leaf_node.prepare_drop(),
-        }
-    }
 }
 
 impl<K, V> Node<K, V>
