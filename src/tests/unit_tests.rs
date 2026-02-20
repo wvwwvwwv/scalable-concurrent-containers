@@ -73,10 +73,10 @@ mod hashmap {
 
     use super::common::{EqTest, MaybeEq, R};
     use crate::HashMap;
-    use crate::async_helper::AsyncGuard;
     use crate::data_block::DataBlock;
     use crate::hash_map::{self, Entry, ReplaceResult, Reserve};
     use crate::hash_table::bucket::{MAP, Writer};
+    use crate::utils::AsyncGuard;
 
     static_assertions::assert_eq_size!(DataBlock<u8, u64, 32>, [u64; 36]);
     static_assertions::assert_eq_size!(Option<Writer<usize, usize, (), MAP>>, usize);

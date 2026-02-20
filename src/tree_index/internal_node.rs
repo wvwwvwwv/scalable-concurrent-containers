@@ -12,7 +12,7 @@ use super::leaf::{
 use super::leaf_node::Locker as LeafNodeLocker;
 use super::leaf_node::RemoveRangeState;
 use super::node::Node;
-use crate::async_helper::LockPager;
+use crate::utils::{LockPager, deref_unchecked};
 use crate::{Comparable, Guard};
 
 /// Internal node.
@@ -59,7 +59,7 @@ impl<K, V> InternalNode<K, V> {
     /// Returns the depth of the node.
     #[inline]
     pub(super) fn depth(&self, depth: usize, guard: &Guard) -> usize {
-        if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
+        if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
             return unbounded.depth(depth + 1, guard);
         }
         depth
@@ -69,6 +69,19 @@ impl<K, V> InternalNode<K, V> {
     #[inline]
     pub(super) fn is_retired(&self) -> bool {
         self.lock.is_poisoned(Acquire)
+    }
+
+    /// Clears all the children before dropping the tree index.
+    #[inline]
+    pub(super) fn prepare_drop(&self) {
+        for i in ArrayIter::new(&self.children) {
+            if let Some(child) = self.children.val(i).swap((None, Tag::None), Acquire).0 {
+                child.prepare_drop();
+            }
+        }
+        if let Some(child) = self.unbounded_child.swap((None, Tag::None), Acquire).0 {
+            child.prepare_drop();
+        }
     }
 }
 
@@ -87,7 +100,7 @@ where
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
             if let Some(child) = child {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
                         return child.search_entry(key, guard);
@@ -95,7 +108,7 @@ where
                 }
             } else {
                 let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-                if let Some(unbounded) = unbounded_ptr.as_ref() {
+                if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                     if self.children.validate(metadata) {
                         return unbounded.search_entry(key, guard);
                     }
@@ -116,7 +129,7 @@ where
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
             if let Some(child) = child {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
                         return child.search_value(key, guard);
@@ -124,7 +137,7 @@ where
                 }
             } else {
                 let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-                if let Some(unbounded) = unbounded_ptr.as_ref() {
+                if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                     if self.children.validate(metadata) {
                         return unbounded.search_value(key, guard);
                     }
@@ -150,7 +163,7 @@ where
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
             if let Some(child) = child {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
                         return child.read_entry(key, reader, pager, guard);
@@ -158,7 +171,7 @@ where
                 }
             } else {
                 let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-                if let Some(unbounded) = unbounded_ptr.as_ref() {
+                if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                     if self.children.validate(metadata) {
                         return unbounded.read_entry(key, reader, pager, guard);
                     }
@@ -173,11 +186,11 @@ where
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
         let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-        while let Some(unbounded) = unbounded_ptr.as_ref() {
+        while let Some(unbounded) = deref_unchecked(unbounded_ptr) {
             let mut iter = ArrayIter::new(&self.children);
             for i in iter.by_ref() {
                 let child_ptr = self.children.val(i).load(Acquire, guard);
-                if let Some(child) = child_ptr.as_ref() {
+                if let Some(child) = deref_unchecked(child_ptr) {
                     if let Some(iter) = child.min(guard) {
                         return Some(iter);
                     }
@@ -202,7 +215,7 @@ where
     #[inline]
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
         let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-        while let Some(unbounded) = unbounded_ptr.as_ref() {
+        while let Some(unbounded) = deref_unchecked(unbounded_ptr) {
             let mut rev_iter = ArrayRevIter::new(&self.children);
             if let Some(iter) = unbounded.max(guard) {
                 return Some(iter);
@@ -210,7 +223,7 @@ where
             // `post_remove` may be replacing the retired unbounded child with an existing child.
             for i in rev_iter.by_ref() {
                 let child_ptr = self.children.val(i).load(Acquire, guard);
-                if let Some(child) = child_ptr.as_ref() {
+                if let Some(child) = deref_unchecked(child_ptr) {
                     if let Some(iter) = child.max(guard) {
                         return Some(iter);
                     }
@@ -242,7 +255,7 @@ where
             // Firstly, try to find a key in the optimal child.
             let (child, metadata) = self.children.min_greater_equal(key);
             if let Some(child) = child {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
                         if let Some(iter) = child.approximate::<_, LE>(key, guard) {
                             return Some(iter);
@@ -259,7 +272,7 @@ where
 
             // Secondly, check the unbounded child.
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = unbounded_ptr.as_ref() {
+            if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                 if self.children.validate(metadata) {
                     if let Some(iter) = unbounded.approximate::<_, LE>(key, guard) {
                         return Some(iter);
@@ -275,7 +288,7 @@ where
             // Lastly, try to find a key in any child.
             for i in ArrayIter::new(&self.children) {
                 let child_ptr = self.children.val(i).load(Acquire, guard);
-                if let Some(child) = child_ptr.as_ref() {
+                if let Some(child) = deref_unchecked(child_ptr) {
                     if let Some(iter) = child.approximate::<_, LE>(key, guard) {
                         return Some(iter);
                     }
@@ -304,7 +317,7 @@ where
             let (child, metadata) = self.children.min_greater_equal(&key);
             if let Some(child) = child {
                 let child_ptr = child.load(Acquire, guard);
-                if let Some(child_ref) = child_ptr.as_ref() {
+                if let Some(child_ref) = deref_unchecked(child_ptr) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
                         let insert_result = child_ref.insert(key, val, pager, guard)?;
@@ -331,7 +344,7 @@ where
             }
 
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = unbounded_ptr.as_ref() {
+            if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                 if !self.children.validate(metadata) {
                     continue;
                 }
@@ -378,7 +391,7 @@ where
             let (child, metadata) = self.children.min_greater_equal(key);
             if let Some(child) = child {
                 let child_ptr = child.load(Acquire, guard);
-                if let Some(child) = child_ptr.as_ref() {
+                if let Some(child) = deref_unchecked(child_ptr) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
                         let result = child.remove_if::<_, _, _>(key, condition, pager, guard)?;
@@ -392,7 +405,7 @@ where
                 continue;
             }
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = unbounded_ptr.as_ref() {
+            if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                 if !self.children.validate(metadata) {
                     // Data race resolution - see `LeafNode::search_entry`.
                     continue;
@@ -507,7 +520,9 @@ where
         if let Some(lower_leaf) = valid_lower_max_leaf {
             // It is currently in the middle of a recursive call: pass `lower_leaf` to connect leaves.
             debug_assert!(start_unbounded && lower_border.is_none() && upper_border.is_some());
-            if let Some(upper_node) = upper_border.and_then(|n| n.load(Acquire, guard).as_ref()) {
+            if let Some(upper_node) =
+                upper_border.and_then(|n| deref_unchecked(n.load(Acquire, guard)))
+            {
                 upper_node.remove_range(range, true, Some(lower_leaf), None, pager, guard)?;
             }
         } else if let Some(upper_node) = valid_upper_min_node {
@@ -521,7 +536,7 @@ where
                     .swap((lower_node.get_shared(Acquire, guard), Tag::None), AcqRel);
                 lower_node.swap((None, Tag::None), Release);
             }
-            if let Some(lower_node) = self.unbounded_child.load(Acquire, guard).as_ref() {
+            if let Some(lower_node) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
                 lower_node.remove_range(
                     range,
                     start_unbounded,
@@ -532,8 +547,8 @@ where
                 )?;
             }
         } else {
-            let lower_node = lower_border.and_then(|n| n.1.load(Acquire, guard).as_ref());
-            let upper_node = upper_border.and_then(|n| n.load(Acquire, guard).as_ref());
+            let lower_node = lower_border.and_then(|n| deref_unchecked(n.1.load(Acquire, guard)));
+            let upper_node = upper_border.and_then(|n| deref_unchecked(n.load(Acquire, guard)));
             match (lower_node, upper_node) {
                 (_, None) => (),
                 (None, Some(upper_node)) => {
@@ -587,7 +602,7 @@ where
             return Err(());
         }
 
-        let target = full_node_ptr.as_ref().unwrap();
+        let target = deref_unchecked(full_node_ptr).unwrap();
         let is_full = self.children.is_full();
         match target {
             Node::Internal(target) => {
@@ -615,10 +630,7 @@ where
                         true
                     },
                     |k, v, pos, boundary| {
-                        if v.load(Acquire, guard)
-                            .as_ref()
-                            .is_some_and(Node::is_retired)
-                        {
+                        if deref_unchecked(v.load(Acquire, guard)).is_some_and(Node::is_retired) {
                             // See `post_remove` for this operation ordering.
                             let result = target
                                 .children
@@ -678,7 +690,7 @@ where
                     return Err(());
                 };
 
-                if low_key_internal_node.unbounded_child.is_null(Relaxed) {
+                if low_key_internal_node.unbounded_child.load(Relaxed, guard) == Ptr::null() {
                     // `low_key_internal_node` now owns the children.
                     let unfrozen = low_key_internal_node.children.unfreeze();
                     debug_assert!(unfrozen);
@@ -803,7 +815,7 @@ where
                     return Err(());
                 };
 
-                if low_key_leaf_node.unbounded_child.is_null(Relaxed) {
+                if low_key_leaf_node.unbounded_child.load(Relaxed, guard) == Ptr::null() {
                     // `low_key_leaf_node` now owns the children.
                     let unfrozen = low_key_leaf_node.children.unfreeze();
                     debug_assert!(unfrozen);
@@ -876,7 +888,7 @@ where
         for pos in ArrayIter::new(&self.children) {
             let node = self.children.val(pos);
             let node_ptr = node.load(Acquire, guard);
-            let node_ref = node_ptr.as_ref().unwrap();
+            let node_ref = deref_unchecked(node_ptr).unwrap();
             if node_ref.is_retired() {
                 let result = self
                     .children
@@ -893,7 +905,7 @@ where
 
         // The unbounded node is replaced with the maximum key node if retired.
         let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-        let fully_empty = if let Some(unbounded) = unbounded_ptr.as_ref() {
+        let fully_empty = if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
             if unbounded.is_retired() {
                 if let Some((max_key_child, pos)) = max_key_entry {
                     self.unbounded_child.swap(
@@ -905,13 +917,7 @@ where
                     max_key_child.swap((None, Tag::None), Release);
                     false
                 } else {
-                    // `Tag::First` prevents `insert` from allocating a new node.
-                    if let Some(obsolete_node) =
-                        self.unbounded_child.swap((None, Tag::First), Release).0
-                    {
-                        debug_assert!(obsolete_node.is_retired());
-                        let _: bool = obsolete_node.release();
-                    }
+                    self.unbounded_child.swap((None, Tag::None), Release);
                     true
                 }
             } else {
@@ -941,7 +947,7 @@ where
         write!(f, "retired: {}, ", self.is_retired())?;
         self.children.for_each(|i, rank, entry, removed| {
             if let Some((k, l)) = entry {
-                if let Some(l) = l.load(Acquire, &guard).as_ref() {
+                if let Some(l) = deref_unchecked(l.load(Acquire, &guard)) {
                     write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, {l:?}), ")?;
                 } else {
                     write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, null), ")?;
@@ -949,7 +955,7 @@ where
             }
             Ok(())
         })?;
-        if let Some(unbounded) = self.unbounded_child.load(Acquire, &guard).as_ref() {
+        if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, &guard)) {
             write!(f, "unbounded: {unbounded:?}")?;
         } else {
             write!(f, "unbounded: null")?;

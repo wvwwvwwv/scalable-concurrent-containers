@@ -16,10 +16,10 @@ use bucket_array::BucketArray;
 use loom::sync::atomic::AtomicUsize;
 use sdd::{AtomicShared, Ptr, Shared, Tag};
 
-use super::async_helper::AsyncGuard;
 use super::data_block::DataBlock;
 use super::exit_guard::ExitGuard;
 use super::hash_table::bucket::Bucket;
+use super::utils::AsyncGuard;
 use super::{Equivalent, Guard};
 
 /// `HashTable` defines common functions for hash table implementations.

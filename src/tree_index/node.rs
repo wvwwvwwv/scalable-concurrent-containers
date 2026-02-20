@@ -8,7 +8,7 @@ use super::internal_node::InternalNode;
 use super::internal_node::Locker as InternalNodeLocker;
 use super::leaf::{InsertResult, Iter, Leaf, RemoveResult, RevIter};
 use super::leaf_node::LeafNode;
-use crate::async_helper::LockPager;
+use crate::utils::{LockPager, deref_unchecked};
 use crate::{Comparable, Guard};
 
 /// [`Node`] is either [`Self::Internal`] or [`Self::Leaf`].
@@ -59,6 +59,15 @@ impl<K, V> Node<K, V> {
         match &self {
             Self::Internal(internal_node) => internal_node.is_retired(),
             Self::Leaf(leaf_node) => leaf_node.is_retired(),
+        }
+    }
+
+    /// Clears all the children before dropping the tree index.
+    #[inline]
+    pub(super) fn prepare_drop(&self) {
+        match &self {
+            Self::Internal(internal_node) => internal_node.prepare_drop(),
+            Self::Leaf(leaf_node) => leaf_node.prepare_drop(),
         }
     }
 }
@@ -264,7 +273,7 @@ where
         guard: &Guard,
     ) -> bool {
         let mut root_ptr = root.load(Acquire, guard);
-        while let Some(root_ref) = root_ptr.as_ref() {
+        while let Some(root_ref) = deref_unchecked(root_ptr) {
             if root_ref.is_retired() {
                 if let Err((_, new_root_ptr)) =
                     root.compare_exchange(root_ptr, (None, Tag::None), AcqRel, Acquire, guard)

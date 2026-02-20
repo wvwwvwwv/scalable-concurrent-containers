@@ -10,8 +10,8 @@ use sdd::{AtomicShared, Ptr, Shared, Tag};
 use super::Leaf;
 use super::leaf::{Array, ArrayIter, InsertResult, Iter, RemoveResult, RevIter, range_contains};
 use super::node::Node;
-use crate::async_helper::LockPager;
 use crate::exit_guard::ExitGuard;
+use crate::utils::{LockPager, deref_unchecked};
 use crate::{Comparable, Guard};
 
 /// [`LeafNode`] contains a list of instances of `K, V` [`Leaf`].
@@ -75,6 +75,15 @@ impl<K, V> LeafNode<K, V> {
     pub(super) fn is_retired(&self) -> bool {
         self.lock.is_poisoned(Acquire)
     }
+
+    /// Clears all the leaves before dropping the tree index.
+    #[inline]
+    pub(super) fn prepare_drop(&self) {
+        for i in ArrayIter::new(&self.children) {
+            self.children.val(i).swap((None, Tag::None), Acquire);
+        }
+        self.unbounded_child.swap((None, Tag::None), Acquire);
+    }
 }
 
 impl<K, V> LeafNode<K, V>
@@ -92,7 +101,7 @@ where
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
             if let Some(child) = child {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
                         // Data race with split.
                         //  - Writer: start to insert an intermediate low key leaf.
@@ -134,7 +143,7 @@ where
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
             if let Some(child) = child {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
                         return child.search_val(key);
@@ -182,7 +191,7 @@ where
         });
 
         let (child, _) = self.children.min_greater_equal(key);
-        if let Some(child) = child.and_then(|c| c.load(Acquire, guard).as_ref()) {
+        if let Some(child) = child.and_then(|c| deref_unchecked(c.load(Acquire, guard))) {
             if let Some((k, v)) = child.search_entry(key) {
                 return Ok(Some(reader(k, v)));
             }
@@ -203,7 +212,7 @@ where
         let mut min_leaf = None;
         for i in ArrayIter::new(&self.children) {
             let child_ptr = self.children.val(i).load(Acquire, guard);
-            if let Some(child) = child_ptr.as_ref() {
+            if let Some(child) = deref_unchecked(child_ptr) {
                 min_leaf.replace(child);
                 break;
             }
@@ -255,7 +264,7 @@ where
             let (child, metadata) = self.children.min_greater_equal(key);
             if let Some(child) = child {
                 if self.children.validate(metadata) {
-                    if let Some(child) = child.load(Acquire, guard).as_ref() {
+                    if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                         break child;
                     }
                 }
@@ -333,7 +342,7 @@ where
             let (child, metadata) = self.children.min_greater_equal(&key);
             if let Some(child) = child {
                 let child_ptr = child.load(Acquire, guard);
-                if let Some(child_ref) = child_ptr.as_ref() {
+                if let Some(child_ref) = deref_unchecked(child_ptr) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
                         let insert_result = child_ref.insert(key, val);
@@ -360,7 +369,7 @@ where
             }
 
             let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if unbounded_ptr.is_null() {
+            if unbounded_ptr == Ptr::null() {
                 match self.unbounded_child.compare_exchange(
                     Ptr::null(),
                     (Some(Shared::new_with(Leaf::new)), Tag::None),
@@ -416,7 +425,7 @@ where
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
             if let Some(child) = child {
-                if let Some(child) = child.load(Acquire, guard).as_ref() {
+                if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
                         let result = child.remove_if(key, condition);
@@ -492,7 +501,7 @@ where
             let child = self.children.val(i);
             match current_state {
                 RemoveRangeState::Below | RemoveRangeState::MaybeBelow => {
-                    if let Some(leaf) = child.load(Acquire, guard).as_ref() {
+                    if let Some(leaf) = deref_unchecked(child.load(Acquire, guard)) {
                         leaf.remove_range(range);
                     }
                     num_leaves += 1;
@@ -509,7 +518,7 @@ where
                     self.children.remove_unchecked(self.children.metadata(), i);
                 }
                 RemoveRangeState::MaybeAbove => {
-                    if let Some(leaf) = child.load(Acquire, guard).as_ref() {
+                    if let Some(leaf) = deref_unchecked(child.load(Acquire, guard)) {
                         leaf.remove_range(range);
                     }
                     num_leaves += 1;
@@ -733,7 +742,7 @@ where
         for i in ArrayIter::new(&self.children) {
             let child = self.children.val(i);
             let leaf_ptr = child.load(Acquire, guard);
-            let leaf = leaf_ptr.as_ref().unwrap();
+            let leaf = deref_unchecked(leaf_ptr).unwrap();
             if leaf.is_retired() {
                 leaf.unlink(guard);
 
@@ -787,7 +796,7 @@ where
         write!(f, "retired: {}, ", self.is_retired())?;
         self.children.for_each(|i, rank, entry, removed| {
             if let Some((k, l)) = entry {
-                if let Some(l) = l.load(Acquire, &guard).as_ref() {
+                if let Some(l) = deref_unchecked(l.load(Acquire, &guard)) {
                     write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, {l:?}), ")?;
                 } else {
                     write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, null), ")?;
@@ -1007,9 +1016,10 @@ mod test {
                             if let Ok(r) = leaf_node_clone.insert(id, id, &mut (), &guard) {
                                 match r {
                                     InsertResult::Success => {
-                                        match leaf_node_clone.insert(id, id, &mut (), &guard) {
-                                            Ok(InsertResult::Duplicate(..)) | Err(_) => (),
-                                            _ => unreachable!(),
+                                        if let Ok(InsertResult::Success) =
+                                            leaf_node_clone.insert(id, id, &mut (), &guard)
+                                        {
+                                            unreachable!()
                                         }
                                         break;
                                     }

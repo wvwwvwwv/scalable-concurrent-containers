@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering::Acquire;
 
 use saa::lock::Mode;
 use saa::{Lock, Pager};
-use sdd::AtomicShared;
+use sdd::{AtomicShared, Ptr};
 
 use crate::Guard;
 
@@ -14,13 +14,12 @@ use crate::Guard;
 /// references.
 ///
 /// The validity of those references must be checked and verified by the user.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct AsyncGuard {
     /// [`Guard`] that can be dropped without invalidating any references.
     guard: UnsafeCell<Option<Guard>>,
 }
 
-#[derive(Debug)]
 pub(crate) struct AsyncPager {
     /// Allows the user to await the lock anywhere in the code.
     pager: Pager<'static, Lock>,
@@ -38,6 +37,12 @@ pub(crate) trait LockPager {
     /// Tries to acquire the [`Lock`] synchronously, or registers the [`Pager`] in the [`Lock`] and
     /// returns an error.
     fn try_acquire<const READ: bool>(&mut self, lock: &Lock) -> Result<bool, ()>;
+}
+
+/// Dereferences a pointer without checking the tag bits.
+#[inline]
+pub(crate) const fn deref_unchecked<T>(ptr: Ptr<'_, T>) -> Option<&'_ T> {
+    unsafe { ptr.as_ref_unchecked() }
 }
 
 impl AsyncGuard {

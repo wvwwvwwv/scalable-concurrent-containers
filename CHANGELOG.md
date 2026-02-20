@@ -3,6 +3,11 @@
 
 ## Version 3
 
+3.6.5
+
+* Faster memory reclamation after dropping a container
+* Minor branch prediction optimization.
+
 3.6.4
 
 * Minor `TreeIndex::remove_range_{async, sync}` optimization.
