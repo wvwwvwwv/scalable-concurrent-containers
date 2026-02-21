@@ -47,10 +47,6 @@ impl<K, V> Node<K, V> {
     /// Clears the node.
     #[inline]
     pub(super) fn clear(&self, guard: &Guard) {
-        if cfg!(feature = "loom") {
-            // This operation explodes the search space.
-            return;
-        }
         match self {
             Self::Internal(internal_node) => internal_node.clear(guard),
             Self::Leaf(leaf_node) => leaf_node.clear(guard),

@@ -5,8 +5,8 @@
 
 3.6.5
 
-* Faster memory reclamation after dropping a container
-* Minor branch prediction optimization.
+* Faster memory reclamation after dropping a container at the cost of slower `fn drop`.
+* Minor branch optimization.
 
 3.6.4
 

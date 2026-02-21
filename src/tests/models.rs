@@ -325,16 +325,20 @@ fn tree_index_remove_leaf_node() {
             assert!(tree_index_clone.remove_sync(key_to_remove.borrow()));
         });
 
+        let tree_index_clone = tree_index.clone();
         let thread_read = spawn(move || {
             let key = key_to_remove;
             assert_eq!(
-                tree_index.peek_with(&key, |_key, value| value.0).unwrap(),
+                tree_index_clone
+                    .peek_with(&key, |_key, value| value.0)
+                    .unwrap(),
                 key
             );
         });
 
         assert!(thread_remove.join().is_ok());
         assert!(thread_read.join().is_ok());
+        drop(tree_index);
 
         while cnt.load(Relaxed) != 0 {
             Guard::new().accelerate();
@@ -374,12 +378,14 @@ fn tree_index_remove_internal_node() {
             );
         });
 
+        let tree_index_clone = tree_index.clone();
         let thread_remove = spawn(move || {
-            assert!(tree_index.remove_sync(key_to_remove.borrow()));
+            assert!(tree_index_clone.remove_sync(key_to_remove.borrow()));
         });
 
         assert!(thread_read.join().is_ok());
         assert!(thread_remove.join().is_ok());
+        drop(tree_index);
 
         while cnt.load(Relaxed) != 0 {
             Guard::new().accelerate();
