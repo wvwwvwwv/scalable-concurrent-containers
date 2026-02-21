@@ -54,7 +54,7 @@ impl<K, V> LeafNode<K, V> {
     #[inline]
     pub(super) fn new() -> LeafNode<K, V> {
         LeafNode {
-            unbounded_child: AtomicShared::null(),
+            unbounded_child: AtomicShared::from(unsafe { Shared::new_with_unchecked(Leaf::new) }),
             children: Array::new(),
             lock: Lock::default(),
         }
@@ -113,7 +113,7 @@ where
                 // the new `metadata` will be different from the current `metadata`.
             } else {
                 let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-                if let Some(unbounded) = unbounded_ptr.as_ref() {
+                if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                     if self.children.validate(metadata) {
                         return unbounded.search_entry(key);
                     }
@@ -143,7 +143,7 @@ where
                 // Data race resolution - see `LeafNode::search_entry`.
             } else {
                 let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-                if let Some(unbounded) = unbounded_ptr.as_ref() {
+                if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                     if self.children.validate(metadata) {
                         return unbounded.search_val(key);
                     }
@@ -188,7 +188,7 @@ where
             }
         } else {
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = unbounded_ptr.as_ref() {
+            if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                 if let Some((k, v)) = unbounded.search_entry(key) {
                     return Ok(Some(reader(k, v)));
                 }
@@ -210,7 +210,7 @@ where
         }
         if min_leaf.is_none() {
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = unbounded_ptr.as_ref() {
+            if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                 min_leaf.replace(unbounded);
             }
         }
@@ -230,7 +230,7 @@ where
     #[inline]
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
         let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-        if let Some(unbounded) = unbounded_ptr.as_ref() {
+        if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
             let mut iter = Iter::new(unbounded);
             while iter.jump(guard).is_some() {}
             iter.rewind();
@@ -262,7 +262,7 @@ where
                 // It is not a hot loop - see `LeafNode::search_entry`.
                 continue;
             }
-            if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
+            if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
                 if self.children.validate(metadata) {
                     break unbounded;
                 }
@@ -359,19 +359,8 @@ where
                 continue;
             }
 
-            let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if unbounded_ptr == Ptr::null() {
-                match self.unbounded_child.compare_exchange(
-                    Ptr::null(),
-                    (Some(Shared::new_with(Leaf::new)), Tag::None),
-                    AcqRel,
-                    Acquire,
-                    guard,
-                ) {
-                    Ok((_, ptr)) | Err((_, ptr)) => unbounded_ptr = ptr,
-                }
-            }
-            if let Some(unbounded) = unbounded_ptr.as_ref() {
+            let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
+            if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                 if !self.children.validate(metadata) {
                     continue;
                 }
@@ -437,7 +426,7 @@ where
                 // It is not a hot loop - see `LeafNode::search_entry`.
                 continue;
             }
-            if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
+            if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
                 if !self.children.validate(metadata) {
                     // Data race resolution - see `LeafNode::search_entry`.
                     continue;
@@ -521,7 +510,7 @@ where
             }
         }
 
-        if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
+        if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
             unbounded.remove_range(range);
         }
 
@@ -530,13 +519,13 @@ where
             let min_max = min_max_leaf
                 .unwrap_or(&self.unbounded_child)
                 .load(Acquire, guard);
-            Leaf::<K, V>::splice_link(Some(valid_lower_max_leaf), min_max.as_ref(), guard);
+            Leaf::<K, V>::splice_link(Some(valid_lower_max_leaf), deref_unchecked(min_max), guard);
         } else if let Some(valid_upper_min_node) = valid_upper_min_node {
             // Connect the unbounded child with the minimum valid leaf in the node.
             valid_upper_min_node.remove_range(
                 range,
                 true,
-                self.unbounded_child.load(Acquire, guard).as_ref(),
+                deref_unchecked(self.unbounded_child.load(Acquire, guard)),
                 None,
                 pager,
                 guard,
@@ -546,7 +535,7 @@ where
             let min_max = min_max_leaf
                 .unwrap_or(&self.unbounded_child)
                 .load(Acquire, guard);
-            Leaf::<K, V>::splice_link(None, min_max.as_ref(), guard);
+            Leaf::<K, V>::splice_link(None, deref_unchecked(min_max), guard);
         }
 
         Ok(num_leaves)
@@ -584,7 +573,7 @@ where
         }
 
         let is_full = self.children.is_full();
-        let target = full_leaf_ptr.as_ref().unwrap();
+        let target = deref_unchecked(full_leaf_ptr).unwrap();
 
         // The metadata of `target` should be frozen for stable distribution of entries.
         let frozen = target.freeze();
@@ -755,12 +744,10 @@ where
 
         // The unbounded leaf becomes unreachable after all the other leaves are gone.
         if fully_empty {
-            if let Some(unbounded) = self.unbounded_child.load(Acquire, guard).as_ref() {
+            if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
                 if unbounded.is_retired() {
                     unbounded.unlink(guard);
-
-                    // `Tag::First` prevents `insert` from allocating a new leaf.
-                    self.unbounded_child.swap((None, Tag::First), Release);
+                    self.unbounded_child.swap((None, Tag::None), Release);
                 } else {
                     fully_empty = false;
                 }
@@ -795,7 +782,7 @@ where
             }
             Ok(())
         })?;
-        if let Some(unbounded) = self.unbounded_child.load(Acquire, &guard).as_ref() {
+        if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, &guard)) {
             write!(f, "unbounded: {unbounded:?}")?;
         } else {
             write!(f, "unbounded: null")?;
