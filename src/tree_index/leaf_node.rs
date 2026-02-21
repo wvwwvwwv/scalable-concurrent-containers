@@ -1,5 +1,5 @@
 use std::cmp::Ordering::{Equal, Greater, Less};
-use std::mem::forget;
+use std::mem::{ManuallyDrop, forget};
 use std::ops::{Bound, RangeBounds};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::{fmt, ptr};
@@ -68,6 +68,28 @@ impl<K, V> LeafNode<K, V> {
             children: Array::new_frozen(),
             lock: Lock::default(),
         }
+    }
+
+    /// Clears the node.
+    #[inline]
+    pub(super) fn clear(&self, guard: &Guard) {
+        let Some(locker) = Locker::try_lock(self) else {
+            // Let the garbage collector clear the leaf node.
+            return;
+        };
+
+        for pos in ArrayIter::new(&self.children) {
+            self.children
+                .remove_unchecked(self.children.metadata(), pos);
+            let (Some(node), _) = self.children.val(pos).swap((None, Tag::None), Acquire) else {
+                continue;
+            };
+            node.unlink(guard);
+        }
+        if let (Some(unbounded), _) = self.unbounded_child.swap((None, Tag::None), Acquire) {
+            unbounded.unlink(guard);
+        }
+        locker.unlock_retire();
     }
 
     /// Returns `true` if the [`LeafNode`] has retired.
@@ -788,6 +810,17 @@ where
             write!(f, "unbounded: null")?;
         }
         f.write_str(" }")
+    }
+}
+
+impl<K, V> Drop for LeafNode<K, V> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.is_retired() {
+            // The ownership of `unbounded_child` was moved to new nodes.
+            let _unbounded =
+                ManuallyDrop::new(self.unbounded_child.swap((None, Tag::None), Acquire).0);
+        }
     }
 }
 

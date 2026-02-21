@@ -28,7 +28,6 @@
 3.6.0
 
 * *Breaking change / API update*.
-
   * `{HashMap, HashCache}::ConsumableEntry` returns key and value references separately to prevent accidental key field modification.
   * `{HashMap, HashCache}::iter_mut_{async, sync}` methods are affected by the breaking change.
   * Example:
@@ -48,7 +47,6 @@
     });
     assert_eq!(consumed, Some(3));
     ```
-  
 * Update the storage format of `Hash*` containers for better memory utilization: `K` and `V` are stored separately.
 * Minor `TreeIndex::insert_*` performance improvement.
 

@@ -56,6 +56,28 @@ impl<K, V> InternalNode<K, V> {
         }
     }
 
+    /// Clears the node and its children.
+    #[inline]
+    pub(super) fn clear(&self, guard: &Guard) {
+        let Some(locker) = Locker::try_lock(self) else {
+            // Let the garbage collector clear the internal node.
+            return;
+        };
+
+        for pos in ArrayIter::new(&self.children) {
+            self.children
+                .remove_unchecked(self.children.metadata(), pos);
+            let (Some(node), _) = self.children.val(pos).swap((None, Tag::None), Acquire) else {
+                continue;
+            };
+            node.clear(guard);
+        }
+        if let (Some(unbounded), _) = self.unbounded_child.swap((None, Tag::None), Acquire) {
+            unbounded.clear(guard);
+        }
+        locker.unlock_retire();
+    }
+
     /// Returns the depth of the node.
     #[inline]
     pub(super) fn depth(&self, depth: usize, guard: &Guard) -> usize {
@@ -684,10 +706,10 @@ where
                     debug_assert!(high_key_node.is_none());
 
                     // The target will be replaced with `low_key_node`.
-                    low_key_internal_node.unbounded_child.swap(
-                        (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
-                        Relaxed,
-                    );
+                    let target_unbounded = unsafe { ptr::from_ref(&target.unbounded_child).read() };
+                    low_key_internal_node
+                        .unbounded_child
+                        .swap((target_unbounded.into_shared(Acquire), Tag::None), Relaxed);
                     full_node.swap((Some(low_key_node), Tag::None), AcqRel);
                 } else {
                     let high_key_node = high_key_node
@@ -704,10 +726,10 @@ where
                     let unfrozen_high = high_key_internal_node.children.unfreeze();
                     debug_assert!(unfrozen_low && unfrozen_high);
 
-                    high_key_internal_node.unbounded_child.swap(
-                        (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
-                        Relaxed,
-                    );
+                    let target_unbounded = unsafe { ptr::from_ref(&target.unbounded_child).read() };
+                    high_key_internal_node
+                        .unbounded_child
+                        .swap((target_unbounded.into_shared(Acquire), Tag::None), Relaxed);
 
                     // Adjust the reference count of `low_key_internal_node.unbounded_child`.
                     let unbounded_child =
@@ -809,10 +831,10 @@ where
                     debug_assert!(high_key_node.is_none());
 
                     // The target will be replaced with `low_key_node`.
-                    low_key_leaf_node.unbounded_child.swap(
-                        (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
-                        Relaxed,
-                    );
+                    let target_unbounded = unsafe { ptr::from_ref(&target.unbounded_child).read() };
+                    low_key_leaf_node
+                        .unbounded_child
+                        .swap((target_unbounded.into_shared(Acquire), Tag::None), Relaxed);
                     full_node.swap((Some(low_key_node), Tag::None), AcqRel);
                 } else {
                     let high_key_node = high_key_node
@@ -829,10 +851,10 @@ where
                     let unfrozen_high = high_key_leaf_node.children.unfreeze();
                     debug_assert!(unfrozen_low && unfrozen_high);
 
-                    high_key_leaf_node.unbounded_child.swap(
-                        (target.unbounded_child.get_shared(Acquire, guard), Tag::None),
-                        Relaxed,
-                    );
+                    let target_unbounded = unsafe { ptr::from_ref(&target.unbounded_child).read() };
+                    high_key_leaf_node
+                        .unbounded_child
+                        .swap((target_unbounded.into_shared(Acquire), Tag::None), Relaxed);
 
                     // Adjust the reference count of `low_key_leaf_node.unbounded_child`.
                     let unbounded_child =
@@ -948,6 +970,17 @@ where
             write!(f, "unbounded: null")?;
         }
         f.write_str(" }")
+    }
+}
+
+impl<K, V> Drop for InternalNode<K, V> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.is_retired() {
+            // The ownership of `unbounded_child` was moved to new nodes.
+            let _unbounded =
+                ManuallyDrop::new(self.unbounded_child.swap((None, Tag::None), Acquire).0);
+        }
     }
 }
 
