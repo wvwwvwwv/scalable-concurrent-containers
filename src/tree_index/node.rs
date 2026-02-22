@@ -8,7 +8,7 @@ use super::internal_node::InternalNode;
 use super::internal_node::Locker as InternalNodeLocker;
 use super::leaf::{InsertResult, Iter, Leaf, RemoveResult, RevIter};
 use super::leaf_node::LeafNode;
-use crate::utils::{LockPager, deref_unchecked};
+use crate::utils::{LockPager, deref_unchecked, drop_in_place};
 use crate::{Comparable, Guard};
 
 /// [`Node`] is either [`Self::Internal`] or [`Self::Leaf`].
@@ -30,12 +30,6 @@ impl<K, V> Node<K, V> {
     #[inline]
     pub(super) fn new_internal_node_frozen() -> Self {
         Self::Internal(InternalNode::new_frozen())
-    }
-
-    /// Creates a new [`LeafNode`].
-    #[inline]
-    pub(super) fn new_leaf_node() -> Self {
-        Self::Leaf(LeafNode::new())
     }
 
     /// Creates a new [`LeafNode`] in a frozen state.
@@ -77,6 +71,12 @@ where
     K: 'static + Clone + Ord,
     V: 'static,
 {
+    /// Creates a new [`LeafNode`].
+    #[inline]
+    pub(super) fn new_leaf_node() -> Self {
+        Self::Leaf(LeafNode::new())
+    }
+
     /// Searches for an entry containing the specified key.
     #[inline]
     pub(super) fn search_entry<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>
@@ -254,8 +254,7 @@ where
             if let Err((Some(new_root), _)) =
                 root.compare_exchange(root_ptr, (new_root, Tag::None), AcqRel, Acquire, guard)
             {
-                let dropped = unsafe { new_root.drop_in_place() };
-                debug_assert!(dropped);
+                drop_in_place(new_root);
             }
         }
     }

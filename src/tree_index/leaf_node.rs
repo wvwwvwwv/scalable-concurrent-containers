@@ -1,8 +1,8 @@
 use std::cmp::Ordering::{Equal, Greater, Less};
+use std::fmt;
 use std::mem::{ManuallyDrop, forget};
 use std::ops::{Bound, RangeBounds};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
-use std::{fmt, ptr};
 
 use saa::Lock;
 use sdd::{AtomicShared, Ptr, Shared, Tag};
@@ -11,7 +11,7 @@ use super::Leaf;
 use super::leaf::{Array, ArrayIter, InsertResult, Iter, RemoveResult, RevIter, range_contains};
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
-use crate::utils::{LockPager, deref_unchecked};
+use crate::utils::{LockPager, deref_unchecked, take_snapshot, unwrap_unchecked};
 use crate::{Comparable, Guard};
 
 /// [`LeafNode`] contains a list of instances of `K, V` [`Leaf`].
@@ -50,16 +50,6 @@ pub(super) enum RemoveRangeState {
 }
 
 impl<K, V> LeafNode<K, V> {
-    /// Creates a new empty [`LeafNode`].
-    #[inline]
-    pub(super) fn new() -> LeafNode<K, V> {
-        LeafNode {
-            unbounded_child: AtomicShared::from(unsafe { Shared::new_with_unchecked(Leaf::new) }),
-            children: Array::new(),
-            lock: Lock::default(),
-        }
-    }
-
     /// Creates a new empty [`LeafNode`] in a frozen state.
     #[inline]
     pub(super) fn new_frozen() -> LeafNode<K, V> {
@@ -104,6 +94,16 @@ where
     K: 'static + Clone + Ord,
     V: 'static,
 {
+    /// Creates a new empty [`LeafNode`].
+    #[inline]
+    pub(super) fn new() -> LeafNode<K, V> {
+        LeafNode {
+            unbounded_child: AtomicShared::from(Shared::new_with(Leaf::new)),
+            children: Array::new(),
+            lock: Lock::default(),
+        }
+    }
+
     /// Searches for an entry containing the specified key.
     #[inline]
     pub(super) fn search_entry<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>
@@ -595,7 +595,7 @@ where
         }
 
         let is_full = self.children.is_full();
-        let target = deref_unchecked(full_leaf_ptr).unwrap();
+        let target = unwrap_unchecked(deref_unchecked(full_leaf_ptr));
 
         // The metadata of `target` should be frozen for stable distribution of entries.
         let frozen = target.freeze();
@@ -624,8 +624,8 @@ where
                     let low_key_leaf =
                         low_key_leaf.get_or_insert_with(|| Shared::new_with(Leaf::new_frozen));
                     low_key_leaf.insert_unchecked(
-                        unsafe { ptr::from_ref(k).read() },
-                        unsafe { ptr::from_ref(v).read() },
+                        ManuallyDrop::into_inner(take_snapshot(k)),
+                        ManuallyDrop::into_inner(take_snapshot(v)),
                         i,
                     );
                     boundary_pos = i;
@@ -633,8 +633,8 @@ where
                     let high_key_leaf =
                         high_key_leaf.get_or_insert_with(|| Shared::new_with(Leaf::new_frozen));
                     high_key_leaf.insert_unchecked(
-                        unsafe { ptr::from_ref(k).read() },
-                        unsafe { ptr::from_ref(v).read() },
+                        ManuallyDrop::into_inner(take_snapshot(k)),
+                        ManuallyDrop::into_inner(take_snapshot(v)),
                         i - boundary,
                     );
                 }
@@ -744,7 +744,7 @@ where
         for i in ArrayIter::new(&self.children) {
             let child = self.children.val(i);
             let leaf_ptr = child.load(Acquire, guard);
-            let leaf = deref_unchecked(leaf_ptr).unwrap();
+            let leaf = unwrap_unchecked(deref_unchecked(leaf_ptr));
             if leaf.is_retired() {
                 leaf.unlink(guard);
 

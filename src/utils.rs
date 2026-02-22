@@ -1,4 +1,5 @@
 use std::cell::UnsafeCell;
+use std::mem::ManuallyDrop;
 use std::pin::{Pin, pin};
 use std::ptr;
 use std::sync::atomic::Ordering;
@@ -6,7 +7,7 @@ use std::sync::atomic::Ordering::Acquire;
 
 use saa::lock::Mode;
 use saa::{Lock, Pager};
-use sdd::{AtomicShared, Ptr};
+use sdd::{AtomicShared, Ptr, Shared};
 
 use crate::Guard;
 
@@ -43,6 +44,26 @@ pub(crate) trait LockPager {
 #[inline]
 pub(crate) const fn deref_unchecked<T>(ptr: Ptr<'_, T>) -> Option<&'_ T> {
     unsafe { ptr.as_ref_unchecked() }
+}
+
+/// Unwraps an optional value without checking the state.
+#[inline]
+pub(crate) const fn unwrap_unchecked<T>(v: Option<T>) -> T {
+    unsafe { v.unwrap_unchecked() }
+}
+
+/// Takes the current snapshot of the value.
+#[inline]
+pub(crate) const fn take_snapshot<T>(v: &T) -> ManuallyDrop<T> {
+    ManuallyDrop::new(unsafe { ptr::from_ref(v).read() })
+}
+
+/// Drops the supplied [`Shared`] in-place.
+#[inline]
+pub(crate) fn drop_in_place<T>(v: Shared<T>) {
+    unsafe {
+        let _: bool = v.drop_in_place();
+    }
 }
 
 impl AsyncGuard {

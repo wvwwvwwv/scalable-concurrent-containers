@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire};
 
 use sdd::{AtomicShared, Ptr, Shared, Tag};
 
-use crate::utils::{AsyncPager, deref_unchecked};
+use crate::utils::{AsyncPager, deref_unchecked, drop_in_place};
 use crate::{Comparable, Guard};
 use leaf::Iter as LeafIter;
 use leaf::RevIter as LeafRevIter;
@@ -237,9 +237,7 @@ where
                     Acquire,
                     &guard,
                 ) {
-                    unsafe {
-                        let _: bool = new_node.drop_in_place();
-                    }
+                    drop_in_place(new_node);
                     continue;
                 }
             };
@@ -294,9 +292,7 @@ where
                 Acquire,
                 &guard,
             ) {
-                unsafe {
-                    let _: bool = new_node.drop_in_place();
-                }
+                drop_in_place(new_node);
             }
         }
     }
