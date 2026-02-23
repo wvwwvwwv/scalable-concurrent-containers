@@ -108,7 +108,7 @@ where
                 Ok(_) => {
                     let guard = Guard::new();
                     if let Some(current_array) = self.bucket_array(&guard) {
-                        if !current_array.has_linked_array() {
+                        if !current_array.has_linked_array(&guard) {
                             self.try_resize(current_array, &guard);
                         }
                     }
@@ -270,7 +270,7 @@ where
         let async_guard = AsyncGuard::default();
         while let Some(current_array) = async_guard.load_unchecked(self.bucket_array_var(), Acquire)
         {
-            if current_array.has_linked_array() {
+            if current_array.has_linked_array(async_guard.guard()) {
                 self.incremental_rehash_async(current_array, &async_guard)
                     .await;
                 if !self
@@ -338,7 +338,7 @@ where
         }
         loop {
             let current_array = self.get_or_create_bucket_array(async_guard.guard());
-            if current_array.has_linked_array() {
+            if current_array.has_linked_array(async_guard.guard()) {
                 self.incremental_rehash_async(current_array, &async_guard)
                     .await;
                 if !self
@@ -416,7 +416,7 @@ where
         }
         while let Some(current_array) = async_guard.load_unchecked(self.bucket_array_var(), Acquire)
         {
-            if current_array.has_linked_array() {
+            if current_array.has_linked_array(async_guard.guard()) {
                 self.incremental_rehash_async(current_array, &async_guard)
                     .await;
                 if !self
@@ -479,7 +479,7 @@ where
         guard: &Guard,
     ) -> Option<LockedBucket<K, V, L, TYPE>> {
         if let Some(current_array) = self.bucket_array(guard) {
-            if current_array.has_linked_array() {
+            if current_array.has_linked_array(guard) {
                 return None;
             }
             let bucket_index = current_array.bucket_index(hash);
@@ -522,7 +522,7 @@ where
             prev_len = current_array.len();
 
             while start_index < current_array.len() {
-                if current_array.has_linked_array() {
+                if current_array.has_linked_array(async_guard.guard()) {
                     self.incremental_rehash_async(current_array, &async_guard)
                         .await;
                     if !self
@@ -634,7 +634,7 @@ where
 
             while start_index < current_array_len {
                 let bucket_index = start_index;
-                if current_array.has_linked_array() {
+                if current_array.has_linked_array(async_guard.guard()) {
                     self.incremental_rehash_async(current_array, &async_guard)
                         .await;
                     if !self
@@ -836,7 +836,7 @@ where
                 }
 
                 // The old bucket array was removed, no point in trying to move entries from it.
-                if !current_array.has_linked_array() {
+                if !current_array.has_linked_array(async_guard.guard()) {
                     break;
                 }
             }
@@ -1177,7 +1177,7 @@ where
                         )
                         .await;
                     }
-                    debug_assert!(current_array.has_linked_array());
+                    debug_assert!(current_array.has_linked_array(async_guard.guard()));
                 }
 
                 if Self::end_incremental_rehash(rehashing_guard.0, rehashing_guard.1, true) {
@@ -1248,7 +1248,7 @@ where
 
     /// Tries to enlarge [`HashTable`].
     fn try_enlarge(&self, current_array: &BucketArray<K, V, L, TYPE>, index: usize, guard: &Guard) {
-        if !current_array.has_linked_array() {
+        if !current_array.has_linked_array(guard) {
             let sample_size = current_array.small_sample_size();
             let sample_capacity = sample_size * BUCKET_LEN;
             let mut num_entries = 0;
@@ -1265,7 +1265,8 @@ where
 
     /// Tries to shrink the [`HashTable`] to fit.
     fn try_shrink(&self, current_array: &BucketArray<K, V, L, TYPE>, index: usize, guard: &Guard) {
-        if !current_array.has_linked_array() && current_array.num_slots() > self.minimum_capacity()
+        if !current_array.has_linked_array(guard)
+            && current_array.num_slots() > self.minimum_capacity()
         {
             let sample_size = current_array.small_sample_size();
             let sample_capacity = sample_size * BUCKET_LEN;
@@ -1297,7 +1298,7 @@ where
         if !ptr::eq(current_array, sampled_array) {
             // The preliminary sampling result cannot be trusted anymore.
             return;
-        } else if current_array.has_linked_array() {
+        } else if current_array.has_linked_array(guard) {
             // Cannot resize with a bucket array linked to the current bucket array.
             return;
         } else if self.minimum_capacity_var().load(Relaxed) >= RESIZING {
