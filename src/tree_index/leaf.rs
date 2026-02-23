@@ -943,10 +943,10 @@ impl<K, V> Drop for Array<K, V> {
 }
 
 impl Dimension {
-    /// Flags indicating that the [`Array`] is frozen.
+    /// Flag indicating that the [`Array`] is frozen.
     const FROZEN: usize = 1_usize << (usize::BITS - 1);
 
-    /// Flags indicating that the [`Array`] is retired.
+    /// Flag indicating that the [`Array`] is retired.
     const RETIRED: usize = 1_usize << (usize::BITS - 2);
 
     /// Returns a bit mask for an array state.
