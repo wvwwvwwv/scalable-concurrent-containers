@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering::Acquire;
 
 use saa::lock::Mode;
 use saa::{Lock, Pager};
-use sdd::{AtomicShared, Owned, Ptr};
+use sdd::{AtomicShared, Ptr, Shared};
 
 use crate::Guard;
 
@@ -60,9 +60,9 @@ pub(crate) const fn take_snapshot<T>(v: &T) -> ManuallyDrop<T> {
 
 /// Drops the supplied [`Shared`] in-place.
 #[inline]
-pub(crate) fn drop_in_place<T>(v: Owned<T>) {
+pub(crate) fn drop_in_place<T>(v: Shared<T>) {
     unsafe {
-        v.drop_in_place();
+        let _: bool = v.drop_in_place();
     }
 }
 

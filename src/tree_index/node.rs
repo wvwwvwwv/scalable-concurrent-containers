@@ -1,15 +1,14 @@
 use std::fmt;
-use std::mem::{ManuallyDrop, forget};
 use std::ops::RangeBounds;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 
-use sdd::{AtomicOwned, Owned, Ptr, Tag};
+use sdd::{AtomicShared, Ptr, Shared, Tag};
 
 use super::internal_node::InternalNode;
 use super::internal_node::Locker as InternalNodeLocker;
 use super::leaf::{InsertResult, Iter, Leaf, RemoveResult, RevIter};
 use super::leaf_node::LeafNode;
-use crate::utils::{LockPager, deref_unchecked, drop_in_place, take_snapshot};
+use crate::utils::{LockPager, deref_unchecked, drop_in_place};
 use crate::{Comparable, Guard};
 
 /// [`Node`] is either [`Self::Internal`] or [`Self::Leaf`].
@@ -236,44 +235,26 @@ where
     #[inline]
     pub(super) fn split_root(
         root_ptr: Ptr<Node<K, V>>,
-        root: &AtomicOwned<Node<K, V>>,
+        root: &AtomicShared<Node<K, V>>,
         guard: &Guard,
     ) {
-        if let Some(old_root) = root_ptr.as_ref() {
+        if let Some(old_root) = root_ptr.get_shared() {
             let new_root = if old_root.is_retired() {
-                Some(Owned::new_with(Node::new_leaf_node))
+                Some(Shared::new_with(Node::new_leaf_node))
             } else {
-                let to_promote = ManuallyDrop::into_inner(take_snapshot(root)).into_owned(Acquire);
-                if to_promote
-                    .as_ref()
-                    .is_none_or(|r| r.as_ptr() != root_ptr.as_ptr())
-                {
-                    forget(to_promote);
-                    return;
-                }
-                let internal_node = Owned::new_with(Node::new_internal_node);
+                let internal_node = Shared::new_with(Node::new_internal_node);
                 let Node::Internal(node) = internal_node.as_ref() else {
                     return;
                 };
-                node.unbounded_child.swap((to_promote, Tag::None), Relaxed);
+                node.unbounded_child
+                    .swap((Some(old_root), Tag::None), Relaxed);
                 Some(internal_node)
             };
             // Updates the pointer before unlocking the root.
-            match root.compare_exchange(root_ptr, (new_root, Tag::None), AcqRel, Acquire, guard) {
-                Ok((Some(old_root), _)) => {
-                    // `old_root` was moved to `new_root` without reference counting.
-                    forget(old_root);
-                }
-                Err((Some(new_root), _)) => {
-                    let Node::Internal(node) = new_root.as_ref() else {
-                        return;
-                    };
-                    let moved: Option<Owned<_>> =
-                        node.unbounded_child.swap((None, Tag::None), Relaxed).0;
-                    forget(moved);
-                    drop_in_place(new_root);
-                }
-                _ => (),
+            if let Err((Some(new_root), _)) =
+                root.compare_exchange(root_ptr, (new_root, Tag::None), AcqRel, Acquire, guard)
+            {
+                drop_in_place(new_root);
             }
         }
     }
@@ -286,7 +267,7 @@ where
     /// Returns `false` if a conflict is detected.
     #[inline]
     pub(super) fn cleanup_root<P: LockPager>(
-        root: &AtomicOwned<Node<K, V>>,
+        root: &AtomicShared<Node<K, V>>,
         pager: &mut P,
         guard: &Guard,
     ) -> bool {
@@ -326,28 +307,18 @@ where
 
             let new_root = if internal_node.children.is_empty() {
                 // Replace the root with the unbounded child.
-                take_snapshot(&internal_node.unbounded_child)
+                internal_node.unbounded_child.get_shared(Acquire, guard)
             } else {
                 // The internal node is not empty.
                 break;
             };
-            match root.compare_exchange(
-                root_ptr,
-                (
-                    ManuallyDrop::into_inner(new_root).into_owned(Acquire),
-                    Tag::None,
-                ),
-                AcqRel,
-                Acquire,
-                guard,
-            ) {
+            match root.compare_exchange(root_ptr, (new_root, Tag::None), AcqRel, Acquire, guard) {
                 Ok((_, new_root_ptr)) => {
                     locker.unlock_retire();
                     root_ptr = new_root_ptr;
                 }
-                Err((new_root, new_root_ptr)) => {
+                Err((_, new_root_ptr)) => {
                     // The root node has been changed.
-                    forget(new_root);
                     root_ptr = new_root_ptr;
                 }
             }

@@ -5,7 +5,7 @@ use std::ops::{Bound, RangeBounds};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
 use saa::Lock;
-use sdd::{AtomicOwned, Owned, Ptr, Tag};
+use sdd::{AtomicShared, Ptr, Shared, Tag};
 
 use super::Leaf;
 use super::leaf::{Array, ArrayIter, InsertResult, Iter, RemoveResult, RevIter, range_contains};
@@ -22,9 +22,9 @@ pub struct LeafNode<K, V> {
     ///
     /// It stores the maximum key in the node, and key-value pairs are first pushed to this
     /// [`Leaf`] until it splits.
-    pub(super) unbounded_child: AtomicOwned<Leaf<K, V>>,
+    pub(super) unbounded_child: AtomicShared<Leaf<K, V>>,
     /// Children of the [`LeafNode`].
-    pub(super) children: Array<K, AtomicOwned<Leaf<K, V>>>,
+    pub(super) children: Array<K, AtomicShared<Leaf<K, V>>>,
     /// [`Lock`] to protect the [`LeafNode`].
     pub(super) lock: Lock,
 }
@@ -54,7 +54,7 @@ impl<K, V> LeafNode<K, V> {
     #[inline]
     pub(super) fn new_frozen() -> LeafNode<K, V> {
         LeafNode {
-            unbounded_child: AtomicOwned::null(),
+            unbounded_child: AtomicShared::null(),
             children: Array::new_frozen(),
             lock: Lock::default(),
         }
@@ -98,7 +98,7 @@ where
     #[inline]
     pub(super) fn new() -> LeafNode<K, V> {
         LeafNode {
-            unbounded_child: AtomicOwned::from(Owned::new_with(Leaf::new)),
+            unbounded_child: AtomicShared::from(Shared::new_with(Leaf::new)),
             children: Array::new(),
             lock: Lock::default(),
         }
@@ -574,7 +574,7 @@ where
     fn split_leaf<P: LockPager>(
         &self,
         full_leaf_ptr: Ptr<Leaf<K, V>>,
-        full_leaf: &AtomicOwned<Leaf<K, V>>,
+        full_leaf: &AtomicShared<Leaf<K, V>>,
         pager: &mut P,
         guard: &Guard,
     ) -> Result<bool, ()> {
@@ -622,7 +622,7 @@ where
                 // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
                 if i < boundary {
                     let low_key_leaf =
-                        low_key_leaf.get_or_insert_with(|| Owned::new_with(Leaf::new_frozen));
+                        low_key_leaf.get_or_insert_with(|| Shared::new_with(Leaf::new_frozen));
                     low_key_leaf.insert_unchecked(
                         ManuallyDrop::into_inner(take_snapshot(k)),
                         ManuallyDrop::into_inner(take_snapshot(v)),
@@ -631,7 +631,7 @@ where
                     boundary_pos = i;
                 } else {
                     let high_key_leaf =
-                        high_key_leaf.get_or_insert_with(|| Owned::new_with(Leaf::new_frozen));
+                        high_key_leaf.get_or_insert_with(|| Shared::new_with(Leaf::new_frozen));
                     high_key_leaf.insert_unchecked(
                         ManuallyDrop::into_inner(take_snapshot(k)),
                         ManuallyDrop::into_inner(take_snapshot(v)),
@@ -653,7 +653,7 @@ where
         // - T1 iterates over entries from L1 and L2, and cannot see entries in L2_1.
         //
         // The locking prevents T1 from splitting L2 until L1_2 becomes reachable via tree.
-        let low_key_leaf = low_key_leaf.unwrap_or_else(|| Owned::new_with(Leaf::new_frozen));
+        let low_key_leaf = low_key_leaf.unwrap_or_else(|| Shared::new_with(Leaf::new_frozen));
         low_key_leaf.lock.lock_sync();
         let low_key_leaf_lock = &low_key_leaf.get_guarded_ref(guard).lock;
 
@@ -692,7 +692,7 @@ where
             // Take the max key-value stored in the low key leaf as the leaf key.
             let result = self
                 .children
-                .insert(low_key_max, AtomicOwned::from(low_key_leaf));
+                .insert(low_key_max, AtomicShared::from(low_key_leaf));
             debug_assert!(matches!(result, InsertResult::Success));
             let released = low_key_leaf_lock.release_lock();
             debug_assert!(released);
@@ -901,7 +901,6 @@ impl RemoveRangeState {
 #[cfg(test)]
 mod test {
     use super::*;
-    use sdd::Shared;
     use std::sync::atomic::AtomicBool;
     use tokio::sync::Barrier;
 
