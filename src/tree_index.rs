@@ -14,7 +14,7 @@ use std::panic::UnwindSafe;
 use std::pin::pin;
 use std::sync::atomic::Ordering::{AcqRel, Acquire};
 
-use sdd::{AtomicShared, Ptr, Shared, Tag};
+use sdd::{AtomicOwned, Owned, Ptr, Tag};
 
 use crate::utils::{AsyncPager, deref_unchecked, drop_in_place};
 use crate::{Comparable, Guard};
@@ -65,7 +65,7 @@ use node::Node;
 /// [`TreeIndex`] is impervious to out-of-memory errors and panics in user-specified code under one
 /// condition; `K::drop` and `V::drop` must not panic.
 pub struct TreeIndex<K, V> {
-    root: AtomicShared<Node<K, V>>,
+    root: AtomicOwned<Node<K, V>>,
 }
 
 /// An iterator over the entries of a [`TreeIndex`].
@@ -73,7 +73,7 @@ pub struct TreeIndex<K, V> {
 /// An [`Iter`] iterates over all the entries that exist during the lifetime of the [`Iter`] in
 /// monotonically increasing order.
 pub struct Iter<'t, 'g, K, V> {
-    root: &'t AtomicShared<Node<K, V>>,
+    root: &'t AtomicOwned<Node<K, V>>,
     forward: Option<LeafIter<'g, K, V>>,
     backward: Option<LeafRevIter<'g, K, V>>,
     guard: &'g Guard,
@@ -81,7 +81,7 @@ pub struct Iter<'t, 'g, K, V> {
 
 /// An iterator over a sub-range of entries in a [`TreeIndex`].
 pub struct Range<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> {
-    root: &'t AtomicShared<Node<K, V>>,
+    root: &'t AtomicOwned<Node<K, V>>,
     forward: Option<LeafIter<'g, K, V>>,
     backward: Option<LeafRevIter<'g, K, V>>,
     bounds: R,
@@ -131,7 +131,7 @@ impl<K, V> TreeIndex<K, V> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            root: AtomicShared::null(),
+            root: AtomicOwned::null(),
         }
     }
 
@@ -232,7 +232,7 @@ where
                     }
                 } else if let Err((Some(new_node), _)) = self.root.compare_exchange(
                     Ptr::null(),
-                    (Some(Shared::new_with(Node::new_leaf_node)), Tag::None),
+                    (Some(Owned::new_with(Node::new_leaf_node)), Tag::None),
                     AcqRel,
                     Acquire,
                     &guard,
@@ -287,7 +287,7 @@ where
                 }
             } else if let Err((Some(new_node), _)) = self.root.compare_exchange(
                 Ptr::null(),
-                (Some(Shared::new_with(Node::new_leaf_node)), Tag::None),
+                (Some(Owned::new_with(Node::new_leaf_node)), Tag::None),
                 AcqRel,
                 Acquire,
                 &guard,
@@ -1196,7 +1196,7 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     }
 
     #[inline]
-    const fn new(root: &'t AtomicShared<Node<K, V>>, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
+    const fn new(root: &'t AtomicOwned<Node<K, V>>, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
         Iter::<'t, 'g, K, V> {
             root,
             forward: None,
@@ -1364,7 +1364,7 @@ impl<K, V> UnwindSafe for Iter<'_, '_, K, V> {}
 impl<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, 'g, K, V, Q, R> {
     #[inline]
     const fn new(
-        root: &'t AtomicShared<Node<K, V>>,
+        root: &'t AtomicOwned<Node<K, V>>,
         range: R,
         guard: &'g Guard,
     ) -> Range<'t, 'g, K, V, Q, R> {
