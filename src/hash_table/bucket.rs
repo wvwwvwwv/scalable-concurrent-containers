@@ -1,5 +1,5 @@
 use std::cell::UnsafeCell;
-use std::mem::{forget, needs_drop};
+use std::mem::{ManuallyDrop, forget, needs_drop};
 use std::ops::Deref;
 use std::ptr::{self, NonNull, from_ref};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -9,7 +9,7 @@ use saa::Lock;
 use sdd::{AtomicShared, Epoch, Shared, Tag};
 
 use crate::data_block::DataBlock;
-use crate::utils::AsyncGuard;
+use crate::utils::{AsyncGuard, take_snapshot};
 use crate::{Equivalent, Guard};
 
 /// [`Bucket`] is a lock-protected fixed-size entry array.
@@ -422,14 +422,17 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         }
 
         // Insert a new `LinkedBucket` at the linked list head.
-        let head = self.metadata.link.get_shared(Relaxed, fake_ref(self));
+        let head =
+            ManuallyDrop::into_inner(take_snapshot(&self.metadata.link)).into_shared(Relaxed);
         let link = LinkedBucket::new(head);
         self.insert_entry(&link.metadata, &link.data_block, 0, partial_hash, 1, entry);
         if let Some(head) = link_ref(link.metadata.load_link()) {
             head.prev_link.store(link.as_ptr().cast_mut(), Relaxed);
         }
         let link_ptr = link.as_ptr();
-        self.metadata.link.swap((Some(link), Tag::None), Release);
+        let moved: Option<Shared<_>> = self.metadata.link.swap((Some(link), Tag::None), Release).0;
+        forget(moved);
+
         EntryPtr { link_ptr, pos: 0 }
     }
 

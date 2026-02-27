@@ -3,6 +3,11 @@
 
 ## Version 3
 
+3.6.6
+
+* Minor ref-counting optimization.
+* Minor `TreeIndex` parameter adjustment: `B = 14 -> 15`.
+
 3.6.5
 
 * Faster memory reclamation after dropping a container at the cost of slower `fn drop`.

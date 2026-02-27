@@ -910,13 +910,14 @@ where
         let fully_empty = if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
             if unbounded.is_retired() {
                 if let Some((max_key_child, pos)) = max_key_entry {
-                    self.unbounded_child.swap(
-                        (max_key_child.get_shared(Relaxed, guard), Tag::None),
-                        Release,
-                    );
+                    let new_unbounded =
+                        ManuallyDrop::into_inner(take_snapshot(max_key_child)).into_shared(Relaxed);
+                    self.unbounded_child
+                        .swap((new_unbounded, Tag::None), Release);
                     self.children
                         .remove_unchecked(self.children.metadata(), pos);
-                    max_key_child.swap((None, Tag::None), Release);
+                    let moved: Option<Shared<_>> = max_key_child.swap((None, Tag::None), Release).0;
+                    forget(moved);
                     false
                 } else {
                     self.unbounded_child.swap((None, Tag::None), Release);

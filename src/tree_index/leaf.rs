@@ -974,20 +974,20 @@ pub const DIMENSION: Dimension = match usize::BITS / 8 {
     4 => Dimension {
         len: 7,
         bit_len: 4, // `3` is sufficient, but `4` is more efficient.
-        priority_slot_mask: 0b111_0011,
-        priority_slot_bit_range: (8, 16),
+        priority_slot_mask: 0b111_0001,
+        priority_slot_bit_range: (4, 16),
     },
     8 => Dimension {
         len: 15,
         bit_len: 4,
-        priority_slot_mask: 0b111_1100_0000_0011,
-        priority_slot_bit_range: (8, 40),
+        priority_slot_mask: 0b111_1111_0000_0001,
+        priority_slot_bit_range: (4, 32),
     },
     _ => Dimension {
         len: 25,
         bit_len: 5,
-        priority_slot_mask: 0b1_1111_1111_1111_0000_0000_0011,
-        priority_slot_bit_range: (10, 60),
+        priority_slot_mask: 0b1_1111_1111_1111_0000_0000_0001,
+        priority_slot_bit_range: (5, 60),
     },
 };
 

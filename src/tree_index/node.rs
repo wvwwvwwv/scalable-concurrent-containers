@@ -1,4 +1,5 @@
 use std::fmt;
+use std::mem::{ManuallyDrop, forget};
 use std::ops::RangeBounds;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 
@@ -8,7 +9,7 @@ use super::internal_node::InternalNode;
 use super::internal_node::Locker as InternalNodeLocker;
 use super::leaf::{InsertResult, Iter, Leaf, RemoveResult, RevIter};
 use super::leaf_node::LeafNode;
-use crate::utils::{LockPager, deref_unchecked, drop_in_place};
+use crate::utils::{LockPager, deref_unchecked, drop_in_place, take_snapshot};
 use crate::{Comparable, Guard};
 
 /// [`Node`] is either [`Self::Internal`] or [`Self::Leaf`].
@@ -285,7 +286,7 @@ where
             }
 
             // Try to lower the tree.
-            let Self::Internal(internal_node) = root_ref else {
+            let Node::Internal(internal_node) = root_ref else {
                 break;
             };
 
@@ -307,7 +308,8 @@ where
 
             let new_root = if internal_node.children.is_empty() {
                 // Replace the root with the unbounded child.
-                internal_node.unbounded_child.get_shared(Acquire, guard)
+                ManuallyDrop::into_inner(take_snapshot(&internal_node.unbounded_child))
+                    .into_shared(Acquire)
             } else {
                 // The internal node is not empty.
                 break;
@@ -316,10 +318,12 @@ where
                 Ok((_, new_root_ptr)) => {
                     locker.unlock_retire();
                     root_ptr = new_root_ptr;
+                    guard.accelerate();
                 }
-                Err((_, new_root_ptr)) => {
+                Err((moved, new_root_ptr)) => {
                     // The root node has been changed.
                     root_ptr = new_root_ptr;
+                    forget(moved);
                 }
             }
         }
