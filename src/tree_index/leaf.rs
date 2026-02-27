@@ -609,9 +609,11 @@ where
             let mut min_max_rank = u8::MAX;
             let mut max_min_rank = 0;
             let mut new_metadata = metadata;
-            let mut pos = 0;
             let mut mutable_metadata = metadata;
-            while mutable_metadata != 0 {
+            for pos in 0..DIMENSION.len {
+                if mutable_metadata == 0 {
+                    break;
+                }
                 let rank = DIMENSION.rank_first(mutable_metadata);
                 if rank < min_max_rank && rank > max_min_rank {
                     match self.compare(pos, &key) {
@@ -630,7 +632,6 @@ where
                 } else if rank > min_max_rank {
                     new_metadata += 1 << (pos * DIMENSION.bit_len);
                 }
-                pos += 1;
                 mutable_metadata >>= DIMENSION.bit_len;
             }
 
@@ -779,11 +780,10 @@ where
             }
             mutable_metadata >>= DIMENSION.bit_len;
         }
-        if min_max_pos == DIMENSION.len {
-            (None, metadata)
-        } else {
-            (Some(self.val(min_max_pos)), metadata)
-        }
+        (
+            (min_max_pos != DIMENSION.len).then(|| self.val(min_max_pos)),
+            metadata,
+        )
     }
 
     /// Iterates over initialized entries.

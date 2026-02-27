@@ -6,7 +6,7 @@
 3.6.6
 
 * Minor ref-counting optimization.
-* Minor `TreeIndex` parameter adjustment: `B = 14 -> 15`.
+* `TreeIndex` parameter adjustment: `B: 14 -> 15`.
 
 3.6.5
 

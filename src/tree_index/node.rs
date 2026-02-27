@@ -13,6 +13,7 @@ use crate::utils::{LockPager, deref_unchecked, drop_in_place, take_snapshot};
 use crate::{Comparable, Guard};
 
 /// [`Node`] is either [`Self::Internal`] or [`Self::Leaf`].
+#[repr(align(64))]
 pub enum Node<K, V> {
     /// Internal node.
     Internal(InternalNode<K, V>),
