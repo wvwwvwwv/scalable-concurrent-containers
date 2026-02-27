@@ -318,7 +318,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         // Allocate additional overflow buckets.
         for _ in 0..(required - capacity).div_ceil(LINKED_BUCKET_LEN) {
-            let new_link = LinkedBucket::new(None);
+            let new_link = LinkedBucket::new();
             let new_link_ptr = new_link.as_ptr();
             if let Some(link) = link_ref(link_ptr) {
                 new_link.prev_link.store(link_ptr.cast_mut(), Relaxed);
@@ -422,9 +422,10 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         }
 
         // Insert a new `LinkedBucket` at the linked list head.
+        let link = LinkedBucket::new();
         let head =
             ManuallyDrop::into_inner(take_snapshot(&self.metadata.link)).into_shared(Relaxed);
-        let link = LinkedBucket::new(head);
+        link.metadata.link.swap((head, Tag::None), Relaxed);
         self.insert_entry(&link.metadata, &link.data_block, 0, partial_hash, 1, entry);
         if let Some(head) = link_ref(link.metadata.load_link()) {
             head.prev_link.store(link.as_ptr().cast_mut(), Relaxed);
@@ -1196,23 +1197,17 @@ unsafe impl<K: Send + Sync, V: Send + Sync, const LEN: usize> Sync for Metadata<
 impl<K, V> LinkedBucket<K, V> {
     /// Creates an empty [`LinkedBucket`].
     #[inline]
-    fn new(next: Option<Shared<LinkedBucket<K, V>>>) -> Shared<Self> {
+    fn new() -> Shared<Self> {
         unsafe {
-            Shared::new_with_unchecked(|| {
-                let mut bucket = Self {
-                    metadata: Metadata {
-                        occupied_bitmap: AtomicU32::default(),
-                        removed_bitmap: AtomicU32::default(),
-                        partial_hash_array: UnsafeCell::new(Default::default()),
-                        link: AtomicShared::default(),
-                    },
-                    prev_link: AtomicPtr::default(),
-                    data_block: DataBlock::new(),
-                };
-                if let Some(next) = next {
-                    bucket.metadata.link = AtomicShared::from(next);
-                }
-                bucket
+            Shared::new_with_unchecked(|| Self {
+                metadata: Metadata {
+                    occupied_bitmap: AtomicU32::default(),
+                    removed_bitmap: AtomicU32::default(),
+                    partial_hash_array: UnsafeCell::new(Default::default()),
+                    link: AtomicShared::default(),
+                },
+                prev_link: AtomicPtr::default(),
+                data_block: DataBlock::new(),
             })
         }
     }
