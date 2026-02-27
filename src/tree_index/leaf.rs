@@ -4,6 +4,7 @@ use std::mem::{ManuallyDrop, forget, needs_drop};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::{Deref, RangeBounds};
 use std::ptr;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::{AtomicPtr, AtomicUsize};
@@ -35,15 +36,16 @@ pub struct Array<K, V> {
     /// Metadata for entry and array states.
     ///
     /// The state of each entry is as follows.
-    /// * `0`: `uninit`.
+    /// * `0`: `unreachable`.
     /// * `1 - array_size`: `rank`.
-    /// * `max`: `removed`.
     ///
     /// The entry state transitions as follows.
-    /// * `uninit -> removed -> rank -> removed`.
+    /// * `unreachable -> rank -> unreachable`.
     metadata: AtomicUsize,
     /// [`DataBlock`] containing the key-value pairs.
     data_block: DataBlock<K, V, { DIMENSION.num_entries as usize }>,
+    /// Bitmap indicating whether the entry contains a value.
+    bitmap: AtomicU32,
 }
 
 /// The number of entries and number of state bits per entry.
@@ -323,6 +325,7 @@ impl<K, V> Array<K, V> {
         Array {
             metadata: AtomicUsize::new(0),
             data_block: DataBlock::new(),
+            bitmap: AtomicU32::new(0),
         }
     }
 
@@ -332,6 +335,7 @@ impl<K, V> Array<K, V> {
         Array {
             metadata: AtomicUsize::new(0),
             data_block: DataBlock::new(),
+            bitmap: AtomicU32::new(0),
         }
     }
 
@@ -342,6 +346,7 @@ impl<K, V> Array<K, V> {
         Array {
             metadata: AtomicUsize::new(Dimension::FROZEN),
             data_block: DataBlock::new(),
+            bitmap: AtomicU32::new(0),
         }
     }
 
@@ -351,21 +356,14 @@ impl<K, V> Array<K, V> {
         Array {
             metadata: AtomicUsize::new(Dimension::FROZEN),
             data_block: DataBlock::new(),
+            bitmap: AtomicU32::new(0),
         }
     }
 
     /// Returns `true` if the [`Array`] has no reachable entry.
     #[inline]
     pub(super) fn is_empty(&self) -> bool {
-        let mut mutable_metadata = self.metadata.load(Relaxed) & (!Dimension::state_mask());
-        while mutable_metadata != 0 {
-            let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
-                return false;
-            }
-            mutable_metadata >>= DIMENSION.num_bits_per_entry;
-        }
-        true
+        self.metadata.load(Relaxed) & (!Dimension::state_mask()) == 0
     }
 
     /// Returns `true` if the [`Array`] is full or retired.
@@ -373,9 +371,8 @@ impl<K, V> Array<K, V> {
     /// This may return `true` even when there is a slot if there was an insertion failure.
     #[inline]
     pub(super) fn is_full(&self) -> bool {
-        let metadata = self.metadata.load(Relaxed);
-        let rank = DIMENSION.rank(metadata, DIMENSION.num_entries - 1);
-        rank != Dimension::uninit_rank() || Dimension::is_retired(metadata)
+        self.bitmap.load(Relaxed).trailing_ones() == u32::from(DIMENSION.num_entries)
+            || Dimension::is_retired(self.metadata.load(Relaxed))
     }
 
     /// Returns `true` if the [`Array`] has retired.
@@ -411,56 +408,43 @@ impl<K, V> Array<K, V> {
         debug_assert!(pos < DIMENSION.num_entries);
 
         self.data_block.write(pos as usize, key, val);
+        self.bitmap
+            .store(self.bitmap.load(Relaxed) | (1 << pos), Relaxed);
 
         let metadata = self.metadata.load(Relaxed);
         debug_assert!(Dimension::is_frozen(metadata));
 
-        let new_metadata = DIMENSION.augment(metadata, pos, pos + 1);
-        self.metadata.store(new_metadata, Release);
+        self.metadata.store(
+            metadata | ((pos as usize + 1) << (pos * DIMENSION.num_bits_per_entry)),
+            Release,
+        );
     }
 
     /// Removes the entry at the specified position without checking the metadata.
     #[inline]
     pub(super) fn remove_unchecked(&self, mut metadata: usize, pos: u8) -> RemoveResult {
         loop {
-            let mut empty = true;
-            let mut mutable_metadata = metadata;
-            for j in 0..DIMENSION.num_entries {
-                if mutable_metadata == 0 {
-                    break;
-                }
-                if pos != j {
-                    let rank = DIMENSION.rank_first(mutable_metadata);
-                    if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
-                        empty = false;
-                        break;
-                    }
-                }
-                mutable_metadata >>= DIMENSION.num_bits_per_entry;
-            }
-
-            let mut new_metadata = metadata | DIMENSION.rank_mask(pos);
-            if empty {
-                new_metadata = Dimension::retire(new_metadata);
+            let mut new_metadata = metadata & !DIMENSION.rank_mask(pos);
+            if new_metadata == 0 {
+                new_metadata |= Dimension::RETIRED;
             }
             match self
                 .metadata
                 .compare_exchange(metadata, new_metadata, AcqRel, Acquire)
             {
                 Ok(_) => {
-                    if empty {
+                    if new_metadata == Dimension::RETIRED {
                         return RemoveResult::Retired;
                     }
                     return RemoveResult::Success;
                 }
-                Err(actual) => {
-                    if DIMENSION.rank(actual, pos) == DIMENSION.removed_rank() {
+                Err(current_metadata) => {
+                    if current_metadata & DIMENSION.rank_mask(pos) == 0 {
                         return RemoveResult::Fail;
-                    }
-                    if Dimension::is_frozen(actual) {
+                    } else if Dimension::is_frozen(current_metadata) {
                         return RemoveResult::Frozen;
                     }
-                    metadata = actual;
+                    metadata = current_metadata;
                 }
             }
         }
@@ -477,11 +461,11 @@ impl<K, V> Array<K, V> {
     #[inline]
     pub(super) fn freeze(&self) -> bool {
         self.metadata
-            .fetch_update(AcqRel, Acquire, |p| {
-                if Dimension::is_frozen(p) {
+            .fetch_update(AcqRel, Acquire, |metadata| {
+                if Dimension::is_frozen(metadata) {
                     None
                 } else {
-                    Some(Dimension::freeze(p))
+                    Some(metadata | Dimension::FROZEN)
                 }
             })
             .is_ok()
@@ -491,9 +475,9 @@ impl<K, V> Array<K, V> {
     #[inline]
     pub(super) fn unfreeze(&self) -> bool {
         self.metadata
-            .fetch_update(Release, Relaxed, |p| {
-                if Dimension::is_frozen(p) {
-                    Some(Dimension::unfreeze(p))
+            .fetch_update(Release, Relaxed, |metadata| {
+                if Dimension::is_frozen(metadata) {
+                    Some(Dimension::unfreeze(metadata))
                 } else {
                     None
                 }
@@ -547,7 +531,7 @@ impl<K, V> Array<K, V> {
         mutable_metadata &= !Dimension::state_mask();
         while mutable_metadata != 0 {
             let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
+            if rank != 0 {
                 len += 1;
                 if prev_rank >= rank {
                     boundary -= 1;
@@ -581,7 +565,7 @@ impl<K, V> Array<K, V> {
         mutable_metadata &= !Dimension::state_mask();
         while mutable_metadata != 0 {
             let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
+            if rank != 0 {
                 *at_mut(&mut index, rank as usize) = pos;
             }
             pos += 1;
@@ -599,93 +583,77 @@ where
     /// Inserts a key-value pair.
     #[inline]
     pub(super) fn insert(&self, key: K, val: V) -> InsertResult<K, V> {
-        let mut free_pos = DIMENSION.num_entries;
-        let mut reserved = false;
+        let mut reserved_pos = DIMENSION.num_entries;
         let mut metadata = self.metadata.load(Acquire);
         loop {
-            if Dimension::is_frozen(metadata) || Dimension::is_retired(metadata) {
-                if reserved {
-                    self.metadata
-                        .fetch_and(!DIMENSION.rank_mask(free_pos), Release);
+            if (metadata & Dimension::state_mask()) != 0 {
+                if reserved_pos != DIMENSION.num_entries {
+                    self.bitmap.fetch_and(!(1 << reserved_pos), Release);
                 }
                 return InsertResult::Full(key, val);
             }
 
-            let mut min_max_rank = DIMENSION.removed_rank();
+            let mut min_max_rank = u8::MAX;
             let mut max_min_rank = 0;
             let mut new_metadata = metadata;
+            let mut pos = 0;
             let mut mutable_metadata = metadata;
-            for pos in 0..DIMENSION.num_entries {
-                if mutable_metadata == 0 {
-                    if free_pos == DIMENSION.num_entries {
-                        free_pos = pos;
-                    }
-                    break;
-                }
+            while mutable_metadata != 0 {
                 let rank = DIMENSION.rank_first(mutable_metadata);
                 if rank < min_max_rank && rank > max_min_rank {
                     match self.compare(pos, &key) {
-                        Ordering::Less => {
-                            if max_min_rank < rank {
-                                max_min_rank = rank;
-                            }
-                        }
+                        Ordering::Less => max_min_rank = max_min_rank.max(rank),
                         Ordering::Greater => {
-                            if min_max_rank > rank {
-                                min_max_rank = rank;
-                            }
-                            new_metadata = DIMENSION.augment(new_metadata, pos, rank + 1);
+                            min_max_rank = min_max_rank.min(rank);
+                            new_metadata += 1 << (pos * DIMENSION.num_bits_per_entry);
                         }
                         Ordering::Equal => {
-                            if reserved {
-                                self.metadata
-                                    .fetch_and(!DIMENSION.rank_mask(free_pos), Release);
+                            if reserved_pos != DIMENSION.num_entries {
+                                self.bitmap.fetch_and(!(1 << reserved_pos), Release);
                             }
                             return InsertResult::Duplicate(key, val);
                         }
                     }
-                } else if rank != DIMENSION.removed_rank() && rank > min_max_rank {
-                    new_metadata = DIMENSION.augment(new_metadata, pos, rank + 1);
-                } else if free_pos == DIMENSION.num_entries && rank == Dimension::uninit_rank() {
-                    free_pos = pos;
+                } else if rank > min_max_rank {
+                    new_metadata += 1 << (pos * DIMENSION.num_bits_per_entry);
                 }
+                pos += 1;
                 mutable_metadata >>= DIMENSION.num_bits_per_entry;
             }
 
-            if free_pos == DIMENSION.num_entries {
-                return InsertResult::Full(key, val);
-            }
-
-            if !reserved {
-                // Reserve the slot by marking it as removed.
-                let interim_metadata =
-                    DIMENSION.augment(metadata, free_pos, DIMENSION.removed_rank());
-                if let Err(actual) =
-                    self.metadata
-                        .compare_exchange(metadata, interim_metadata, Acquire, Acquire)
+            if reserved_pos == DIMENSION.num_entries {
+                // `Acquire` is needed to synchronize with previous failed insertion attempts.
+                #[allow(clippy::cast_possible_truncation)]
+                if self
+                    .bitmap
+                    .fetch_update(AcqRel, Acquire, |bitmap| {
+                        reserved_pos = bitmap.trailing_ones() as u8;
+                        if reserved_pos == DIMENSION.num_entries {
+                            None
+                        } else {
+                            Some(bitmap | (1 << reserved_pos))
+                        }
+                    })
+                    .is_err()
                 {
-                    free_pos = DIMENSION.num_entries;
-                    metadata = actual;
-                    continue;
+                    return InsertResult::Full(key, val);
                 }
-                metadata = interim_metadata;
 
                 // Write the key and value into the data block.
                 self.data_block.write(
-                    free_pos as usize,
+                    reserved_pos as usize,
                     ManuallyDrop::into_inner(take_snapshot(&key)),
                     ManuallyDrop::into_inner(take_snapshot(&val)),
                 );
-                reserved = true;
             }
 
-            // Finalize the insertion.
-            let final_metadata = DIMENSION.augment(new_metadata, free_pos, max_min_rank + 1);
-            if let Err(actual) =
+            new_metadata |=
+                (max_min_rank as usize + 1) << (reserved_pos * DIMENSION.num_bits_per_entry);
+            if let Err(current_metadata) =
                 self.metadata
-                    .compare_exchange(metadata, final_metadata, AcqRel, Acquire)
+                    .compare_exchange(metadata, new_metadata, AcqRel, Acquire)
             {
-                metadata = actual;
+                metadata = current_metadata;
                 continue;
             }
 
@@ -709,39 +677,11 @@ where
         if Dimension::is_frozen(metadata) {
             return RemoveResult::Frozen;
         }
-        let mut min_max_rank = DIMENSION.removed_rank();
-        let mut max_min_rank = 0;
-        let mut mutable_metadata = metadata;
-        for pos in 0..DIMENSION.num_entries {
-            if mutable_metadata == 0 {
-                break;
+        if let Some(pos) = self.search_slot(key, metadata) {
+            if condition(self.val(pos)) {
+                return self.remove_unchecked(metadata, pos);
             }
-            let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank < min_max_rank && rank > max_min_rank {
-                match self.compare(pos, key) {
-                    Ordering::Less => {
-                        if max_min_rank < rank {
-                            max_min_rank = rank;
-                        }
-                    }
-                    Ordering::Greater => {
-                        if min_max_rank > rank {
-                            min_max_rank = rank;
-                        }
-                    }
-                    Ordering::Equal => {
-                        // Found the key.
-                        if !condition(self.val(pos)) {
-                            // The given condition is not met.
-                            return RemoveResult::Fail;
-                        }
-                        return self.remove_unchecked(metadata, pos);
-                    }
-                }
-            }
-            mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
-
         RemoveResult::Fail
     }
 
@@ -759,7 +699,7 @@ where
                 break;
             }
             let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank != Dimension::uninit_rank() && rank != DIMENSION.removed_rank() {
+            if rank != 0 {
                 let k = self.key(pos);
                 if range_contains(range, k) {
                     self.remove_unchecked(self.metadata.load(Acquire), pos);
@@ -801,7 +741,7 @@ where
         Q: Comparable<K> + ?Sized,
     {
         let metadata = self.metadata.load(Acquire);
-        let mut min_max_rank = DIMENSION.removed_rank();
+        let mut min_max_rank = u8::MAX;
         let mut max_min_rank = 0;
         let mut min_max_pos = DIMENSION.num_entries;
         let mut mutable_metadata = metadata;
@@ -838,22 +778,24 @@ where
         mut f: F,
     ) -> Result<usize, E> {
         let metadata = self.metadata.load(Acquire);
+        let mut bitmap = self.bitmap.load(Relaxed);
         let mut mutable_metadata = metadata & (!Dimension::state_mask());
         for pos in 0..DIMENSION.num_entries {
             if mutable_metadata == 0 {
                 break;
             }
             let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank == Dimension::uninit_rank() {
+            if (bitmap & 1) == 0 {
                 f(pos, rank, None, false)?;
             } else {
                 let entry = (self.key(pos), self.val(pos));
-                if rank == DIMENSION.removed_rank() {
+                if rank == 0 {
                     f(pos, rank, Some(entry), true)?;
                 } else {
                     f(pos, rank, Some(entry), false)?;
                 }
             }
+            bitmap >>= 1;
             mutable_metadata >>= DIMENSION.num_bits_per_entry;
         }
         Ok(metadata)
@@ -867,7 +809,7 @@ where
         Q: Comparable<K> + ?Sized,
     {
         mutable_metadata &= !Dimension::state_mask();
-        let mut min_max_rank = DIMENSION.removed_rank();
+        let mut min_max_rank = u8::MAX;
         let mut max_min_rank = 0;
         for pos in 0..DIMENSION.num_entries {
             if mutable_metadata == 0 {
@@ -923,19 +865,21 @@ impl<K, V> Drop for Array<K, V> {
         if needs_drop::<(K, V)>() {
             let metadata = self.metadata.load(Acquire);
             let is_frozen = Dimension::is_frozen(metadata);
+            let mut bitmap = self.bitmap.load(Relaxed);
             let mut mutable_metadata = metadata & (!Dimension::state_mask());
             for pos in 0..DIMENSION.num_entries {
-                if mutable_metadata == 0 {
+                if mutable_metadata == 0 && bitmap == 0 {
                     break;
                 }
-                let rank = DIMENSION.rank_first(mutable_metadata);
-                if rank != Dimension::uninit_rank()
-                    && (!is_frozen || rank == DIMENSION.removed_rank())
-                {
-                    // `self` being frozen means that reachable values have copied to another
-                    // array, and they should not be dropped here.
-                    self.data_block.drop_in_place(pos as usize);
+                if (bitmap & 1) == 1 {
+                    let rank = DIMENSION.rank_first(mutable_metadata);
+                    if !is_frozen || rank == 0 {
+                        // `self` being frozen means that reachable values have copied to another
+                        // array, and they should not be dropped here.
+                        self.data_block.drop_in_place(pos as usize);
+                    }
                 }
+                bitmap >>= 1;
                 mutable_metadata >>= DIMENSION.num_bits_per_entry;
             }
         }
@@ -961,12 +905,6 @@ impl Dimension {
         metadata & Self::FROZEN != 0
     }
 
-    /// Updates the metadata to represent a frozen state.
-    #[inline]
-    const fn freeze(metadata: usize) -> usize {
-        metadata | Self::FROZEN
-    }
-
     /// Updates the metadata to represent a non-frozen state.
     #[inline]
     const fn unfreeze(metadata: usize) -> usize {
@@ -979,23 +917,10 @@ impl Dimension {
         metadata & Self::RETIRED != 0
     }
 
-    /// Updates the metadata to represent a retired state.
-    #[inline]
-    const fn retire(metadata: usize) -> usize {
-        metadata | Self::RETIRED
-    }
-
     /// Returns a bit mask for an entry.
     #[inline]
     const fn rank_mask(self, pos: u8) -> usize {
         ((1_usize << self.num_bits_per_entry) - 1) << (pos * self.num_bits_per_entry)
-    }
-
-    /// Returns the rank of an entry.
-    #[allow(clippy::cast_possible_truncation)]
-    #[inline]
-    const fn rank(self, metadata: usize, pos: u8) -> u8 {
-        ((metadata >> (pos * self.num_bits_per_entry)) % (1_usize << self.num_bits_per_entry)) as u8
     }
 
     /// Returns the rank of the first entry.
@@ -1004,39 +929,20 @@ impl Dimension {
     const fn rank_first(self, metadata: usize) -> u8 {
         (metadata % (1_usize << self.num_bits_per_entry)) as u8
     }
-
-    /// Returns the uninitialized rank value which is smaller than all the valid rank values.
-    #[inline]
-    const fn uninit_rank() -> u8 {
-        0
-    }
-
-    /// Returns the removed rank value which is greater than all the valid rank values.
-    #[allow(clippy::cast_possible_truncation)]
-    #[inline]
-    const fn removed_rank(self) -> u8 {
-        ((1_usize << self.num_bits_per_entry) - 1) as u8
-    }
-
-    /// Augments the rank to the given metadata.
-    #[inline]
-    const fn augment(self, metadata: usize, pos: u8, rank: u8) -> usize {
-        (metadata & (!self.rank_mask(pos))) | ((rank as usize) << (pos * self.num_bits_per_entry))
-    }
 }
 
 /// The maximum number of entries and the number of metadata bits per entry in a [`Leaf`].
 ///
 /// * `M`: The maximum number of entries.
 /// * `B`: The minimum number of bits to express the state of an entry.
-/// * `2`: The number of special states of an entry: uninitialized, removed.
-/// * `3`: The number of special states of an [`Array`]: frozen, and retired.
+/// * `1`: The number of special states of an entry: unreachable.
+/// * `2`: The number of special states of an [`Array`]: frozen, and retired.
 /// * `U`: `usize::BITS`.
-/// * `Eq1 = M + 2 <= 2^B`: `B` bits represent at least `M + 2` states.
+/// * `Eq1 = M + 1 <= 2^B`: `B` bits represent at least `M + 1` states.
 /// * `Eq2 = B * M + 2 <= U`: `M entries + 2` special state.
 /// * `Eq3 = Ceil(Log2(M + 2)) * M + 2 <= U`: derived from `Eq1` and `Eq2`.
 ///
-/// Therefore, when `U = 64 => M = 14 / B = 4`, and `U = 32 => M = 7 / B = 4`.
+/// Therefore, when `U = 64 => M = 15 / B = 4`, and `U = 32 => M = 7 / B = 3`.
 pub const DIMENSION: Dimension = match usize::BITS / 8 {
     1 => Dimension {
         num_entries: 2,
@@ -1048,10 +954,10 @@ pub const DIMENSION: Dimension = match usize::BITS / 8 {
     },
     4 => Dimension {
         num_entries: 7,
-        num_bits_per_entry: 4,
+        num_bits_per_entry: 4, // `3` is sufficient, but `4` is more efficient.
     },
     8 => Dimension {
-        num_entries: 14,
+        num_entries: 15,
         num_bits_per_entry: 4,
     },
     _ => Dimension {
@@ -1608,7 +1514,7 @@ mod test {
         } else {
             assert_eq!(
                 Array::<usize, usize>::optimal_boundary(leaf.metadata.load(Relaxed)),
-                (6, DIMENSION.num_entries as usize)
+                (8, DIMENSION.num_entries as usize)
             );
         }
     }

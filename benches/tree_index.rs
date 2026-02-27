@@ -116,6 +116,26 @@ fn peek(c: &mut Criterion) {
     });
 }
 
+fn peek_long_key(c: &mut Criterion) {
+    c.bench_function("TreeIndex: peek_long_key", |b| {
+        b.iter_custom(|iters| {
+            let treeindex: TreeIndex<[u64; 8], u64> = TreeIndex::default();
+            let mut long_key_buffer: [u64; 8] = [0; 8];
+            for i in 0..iters {
+                long_key_buffer[3] = i;
+                assert!(treeindex.insert_sync(long_key_buffer, i).is_ok());
+            }
+            let start = Instant::now();
+            let guard = Guard::new();
+            for i in 0..iters {
+                long_key_buffer[3] = i;
+                assert_eq!(treeindex.peek(&long_key_buffer, &guard), Some(&i));
+            }
+            start.elapsed()
+        })
+    });
+}
+
 criterion_group!(
     tree_index,
     insert_async,
@@ -124,6 +144,7 @@ criterion_group!(
     iter,
     range,
     range_rev,
-    peek
+    peek,
+    peek_long_key,
 );
 criterion_main!(tree_index);
