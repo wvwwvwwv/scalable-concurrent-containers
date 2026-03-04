@@ -9,13 +9,13 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::{AtomicPtr, AtomicUsize};
 
+#[cfg(feature = "loom")]
+use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 use saa::Lock;
 
 use crate::data_block::DataBlock;
 use crate::utils::take_snapshot;
 use crate::{Comparable, Guard};
-#[cfg(feature = "loom")]
-use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 
 /// [`Leaf`] is an ordered array of key-value pairs.
 ///
@@ -512,6 +512,46 @@ impl<K, V> Array<K, V> {
         true
     }
 
+    /// Iterates over initialized entries.
+    #[inline]
+    pub(crate) fn for_each<
+        E,
+        P: FnOnce(bool, bool) -> bool,
+        F: FnMut(u8, u8, Option<(&K, &V)>, bool) -> Result<(), E>,
+    >(
+        &self,
+        p: P,
+        mut f: F,
+    ) -> Result<(), E> {
+        let metadata = self.metadata.load(Acquire);
+        if p(
+            Dimension::is_frozen(metadata),
+            Dimension::is_retired(metadata),
+        ) {
+            let mut bitmap = self.bitmap.load(Relaxed);
+            let mut mutable_metadata = metadata & (!Dimension::state_mask());
+            for pos in 0..DIMENSION.len {
+                if mutable_metadata == 0 && bitmap == 0 {
+                    break;
+                }
+                let rank = DIMENSION.rank_first(mutable_metadata);
+                if (bitmap & 1) == 0 {
+                    f(pos, rank, None, false)?;
+                } else {
+                    let entry = (self.key(pos), self.val(pos));
+                    if rank == 0 {
+                        f(pos, rank, Some(entry), true)?;
+                    } else {
+                        f(pos, rank, Some(entry), false)?;
+                    }
+                }
+                bitmap >>= 1;
+                mutable_metadata >>= DIMENSION.bit_len;
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the recommended number of entries that the left-side array should store when an
     /// [`Array`] is split, and the number of valid entries in the [`Array`].
     ///
@@ -786,36 +826,6 @@ where
         )
     }
 
-    /// Iterates over initialized entries.
-    #[inline]
-    pub(crate) fn for_each<E, F: FnMut(u8, u8, Option<(&K, &V)>, bool) -> Result<(), E>>(
-        &self,
-        mut f: F,
-    ) -> Result<usize, E> {
-        let metadata = self.metadata.load(Acquire);
-        let mut bitmap = self.bitmap.load(Relaxed);
-        let mut mutable_metadata = metadata & (!Dimension::state_mask());
-        for pos in 0..DIMENSION.len {
-            if mutable_metadata == 0 {
-                break;
-            }
-            let rank = DIMENSION.rank_first(mutable_metadata);
-            if (bitmap & 1) == 0 {
-                f(pos, rank, None, false)?;
-            } else {
-                let entry = (self.key(pos), self.val(pos));
-                if rank == 0 {
-                    f(pos, rank, Some(entry), true)?;
-                } else {
-                    f(pos, rank, Some(entry), false)?;
-                }
-            }
-            bitmap >>= 1;
-            mutable_metadata >>= DIMENSION.bit_len;
-        }
-        Ok(metadata)
-    }
-
     /// Searches for a slot in which the key is stored.
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -860,16 +870,23 @@ where
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Array { ")?;
-        let metadata = self.for_each(|i, rank, entry, removed| {
-            if let Some(entry) = entry {
-                write!(f, "{i}: ({rank}, removed: {removed}, {entry:?}), ")?;
-            } else {
-                write!(f, "{i}: (none), ")?;
-            }
-            Ok(())
-        })?;
-        write!(f, "frozen: {}, ", Dimension::is_frozen(metadata))?;
-        write!(f, "retired: {}", Dimension::is_retired(metadata))?;
+        let mut state = (false, false);
+        self.for_each(
+            |frozen, retired| {
+                state = (frozen, retired);
+                true
+            },
+            |i, rank, entry, removed| {
+                if let Some(entry) = entry {
+                    write!(f, "{i}: ({rank}, removed: {removed}, {entry:?}), ")?;
+                } else {
+                    write!(f, "{i}: (none), ")?;
+                }
+                Ok(())
+            },
+        )?;
+        write!(f, "frozen: {}, ", state.0)?;
+        write!(f, "retired: {}", state.1)?;
         f.write_str(" }")
     }
 }
@@ -1370,11 +1387,13 @@ const fn at_mut<T>(array: &mut [T], index: usize) -> &mut T {
 #[cfg(not(feature = "loom"))]
 #[cfg(test)]
 mod test {
-    use super::*;
-    use proptest::prelude::*;
-    use sdd::Shared;
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
+
+    use proptest::prelude::*;
     use tokio::sync::Barrier;
+
+    use super::*;
 
     #[test]
     fn array() {
@@ -1580,6 +1599,33 @@ mod test {
         assert!(matches!(leaf.insert(1, 7), InsertResult::Success));
 
         assert_eq!(leaf.remove_if(&1, &mut |_| true), RemoveResult::Success);
+
+        let mut invalid = 0;
+        let mut valid = 0;
+        assert!(
+            leaf.for_each(
+                |frozen, retired| {
+                    assert!(!frozen && !retired);
+                    true
+                },
+                |_, _, entry, removed| -> Result<(), ()> {
+                    if removed {
+                        assert_eq!(*entry.unwrap().0, 1);
+                        assert_eq!(*entry.unwrap().1, 7);
+                        invalid += 1;
+                    } else if let Some((k, v)) = entry {
+                        assert!(*k == 11 || *k == 17);
+                        assert!(*v == 11 || *v == 17);
+                        valid += 1;
+                    }
+                    Ok(())
+                }
+            )
+            .is_ok()
+        );
+        assert_eq!(invalid, 1);
+        assert_eq!(valid, 2);
+
         assert_eq!(leaf.remove_if(&17, &mut |_| true), RemoveResult::Success);
         assert_eq!(leaf.remove_if(&11, &mut |_| true), RemoveResult::Retired);
 
@@ -1647,10 +1693,10 @@ mod test {
         let num_excess = 3;
         let num_tasks = DIMENSION.len as usize + num_excess;
         for _ in 0..256 {
-            let barrier = Shared::new(Barrier::new(num_tasks));
-            let leaf: Shared<Leaf<usize, usize>> = Shared::new(Leaf::new());
-            let full: Shared<AtomicUsize> = Shared::new(AtomicUsize::new(0));
-            let retire: Shared<AtomicUsize> = Shared::new(AtomicUsize::new(0));
+            let barrier = Arc::new(Barrier::new(num_tasks));
+            let leaf: Arc<Leaf<usize, usize>> = Arc::new(Leaf::new());
+            let full: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
+            let retire: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
             let mut task_handles = Vec::with_capacity(num_tasks);
             for t in 1..=num_tasks {
                 let barrier_clone = barrier.clone();
@@ -1719,9 +1765,9 @@ mod test {
         let workload_size = 8_usize;
         for _ in 0..16 {
             for k in 0..=workload_size {
-                let barrier = Shared::new(Barrier::new(num_tasks));
-                let leaf: Shared<Leaf<usize, usize>> = Shared::new(Leaf::new());
-                let inserted: Shared<AtomicBool> = Shared::new(AtomicBool::new(false));
+                let barrier = Arc::new(Barrier::new(num_tasks));
+                let leaf: Arc<Leaf<usize, usize>> = Arc::new(Leaf::new());
+                let inserted: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
                 let mut task_handles = Vec::with_capacity(num_tasks);
                 for _ in 0..num_tasks {
                     let barrier_clone = barrier.clone();

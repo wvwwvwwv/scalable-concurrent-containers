@@ -5,13 +5,13 @@ use std::ptr::NonNull;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
-use sdd::{AtomicShared, Ptr, Tag};
+use sdd::{AtomicRaw, RawPtr};
 
 use super::bucket::{BUCKET_LEN, Bucket, INDEX, LruList};
 use crate::Guard;
 use crate::data_block::DataBlock;
 use crate::exit_guard::ExitGuard;
-use crate::utils::unwrap_unchecked;
+use crate::utils::{fake_ref, get_owned, unwrap_unchecked};
 
 /// [`BucketArray`] is a special purpose array to manage [`Bucket`] and [`DataBlock`].
 pub struct BucketArray<K, V, L: LruList, const TYPE: char> {
@@ -21,7 +21,7 @@ pub struct BucketArray<K, V, L: LruList, const TYPE: char> {
     hash_offset: u8,
     sample_size: u8,
     bucket_ptr_offset: u16,
-    linked_array: AtomicShared<BucketArray<K, V, L, TYPE>>,
+    linked_array: AtomicRaw<BucketArray<K, V, L, TYPE>>,
     num_cleared_buckets: AtomicUsize,
 }
 
@@ -31,7 +31,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
     /// `capacity` is the desired number of entries, not the length of the bucket array.
     pub(crate) fn new(
         capacity: usize,
-        linked_array: AtomicShared<BucketArray<K, V, L, TYPE>>,
+        linked_array: AtomicRaw<BucketArray<K, V, L, TYPE>>,
     ) -> Self {
         let adjusted_capacity = capacity
             .min(1_usize << (usize::BITS - 2))
@@ -222,12 +222,12 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
     /// Returns `true` if an linked bucket array exists.
     #[inline]
     pub(crate) fn has_linked_array(&self, guard: &Guard) -> bool {
-        self.linked_array.load(Acquire, guard) != Ptr::null()
+        self.linked_array.load(Acquire, guard) != RawPtr::null()
     }
 
     /// Returns a reference to the linked bucket array pointer.
     #[inline]
-    pub(crate) const fn linked_array_var(&self) -> &AtomicShared<BucketArray<K, V, L, TYPE>> {
+    pub(crate) const fn linked_array_var(&self) -> &AtomicRaw<BucketArray<K, V, L, TYPE>> {
         &self.linked_array
     }
 
@@ -237,7 +237,12 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         &self,
         guard: &'g Guard,
     ) -> Option<&'g BucketArray<K, V, L, TYPE>> {
-        unsafe { self.linked_array.load(Acquire, guard).as_ref_unchecked() }
+        unsafe {
+            self.linked_array
+                .load(Acquire, guard)
+                .into_ptr()
+                .as_ref_unchecked()
+        }
     }
 
     /// Calculates the layout of the memory block for an array of `T`.
@@ -264,12 +269,9 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
 
 impl<K, V, L: LruList, const TYPE: char> Drop for BucketArray<K, V, L, TYPE> {
     fn drop(&mut self) {
-        if !self.linked_array.is_null(Relaxed) {
+        if let Some(bucket_array) = get_owned(self.linked_array.load(Relaxed, fake_ref(self))) {
             unsafe {
-                self.linked_array
-                    .swap((None, Tag::None), Relaxed)
-                    .0
-                    .map(|a| a.drop_in_place());
+                bucket_array.drop_in_place();
             }
         }
 

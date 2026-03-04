@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.6.7
+
+* Replace `sdd::AtomicShared` with `sdd::AtomicRaw` to minimize `RMW` operations.
+
 3.6.6
 
 * Minor ref-counting optimization.

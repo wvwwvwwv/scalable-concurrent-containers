@@ -314,19 +314,33 @@ fn oom_ebr() {
 
 #[cfg_attr(miri, ignore)]
 #[test]
-fn oom_hash_map() {
+fn oom_hash_map_1() {
     let _guard = SERIALIZER.lock().unwrap();
     let repeat = 1024;
     run_test(hash_map_1, repeat);
+}
+
+#[cfg_attr(miri, ignore)]
+#[test]
+fn oom_hash_map_2() {
+    let _guard = SERIALIZER.lock().unwrap();
+    let repeat = 1024;
     run_test(hash_map_2, repeat);
 }
 
 #[cfg_attr(miri, ignore)]
 #[test]
-fn oom_hash_index() {
+fn oom_hash_index_1() {
     let _guard = SERIALIZER.lock().unwrap();
     let repeat = 1024;
     run_test(hash_index_1, repeat);
+}
+
+#[cfg_attr(miri, ignore)]
+#[test]
+fn oom_hash_index_2() {
+    let _guard = SERIALIZER.lock().unwrap();
+    let repeat = 1024;
     run_test(hash_index_2, repeat);
 }
 
@@ -340,9 +354,16 @@ fn oom_hash_cache() {
 
 #[cfg_attr(miri, ignore)]
 #[test]
-fn oom_tree_index() {
+fn oom_tree_index_1() {
     let _guard = SERIALIZER.lock().unwrap();
     let repeat = 4096;
     run_test(tree_index_1, repeat);
+}
+
+#[cfg_attr(miri, ignore)]
+#[test]
+fn oom_tree_index_2() {
+    let _guard = SERIALIZER.lock().unwrap();
+    let repeat = 4096;
     run_test(tree_index_2, repeat);
 }

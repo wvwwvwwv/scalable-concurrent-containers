@@ -2595,7 +2595,7 @@ mod treeindex {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
         let tree: TreeIndex<String, R> = TreeIndex::default();
 
-        let workload_size = 4096;
+        let workload_size = if cfg!(miri) { 512 } else { 4096 };
         for k in 0..workload_size {
             assert!(tree.insert_sync(format!("{k}"), R::new(&INST_CNT)).is_ok());
         }
@@ -2630,7 +2630,7 @@ mod treeindex {
             }
         }
 
-        let data_size = 4096;
+        let data_size = if cfg!(miri) { 512 } else { 4096 };
         let tree: TreeIndex<String, R> = TreeIndex::new();
         for k in 0..data_size {
             assert!(tree.insert_sync(format!("{k}"), R::new()).is_ok());

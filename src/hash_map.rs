@@ -7,15 +7,16 @@ use std::mem::replace;
 use std::ops::{Deref, DerefMut, RangeInclusive};
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicUsize;
-use sdd::{AtomicShared, Shared, Tag};
+use sdd::{AtomicRaw, Owned};
 
 use super::hash_table::bucket::{EntryPtr, MAP};
 use super::hash_table::bucket_array::BucketArray;
 use super::hash_table::{HashTable, LockedBucket};
+use super::utils::{fake_ref, get_owned};
 use super::{Equivalent, Guard};
 
 /// Scalable asynchronous/concurrent hash map.
@@ -76,7 +77,7 @@ pub struct HashMap<K, V, H = RandomState>
 where
     H: BuildHasher,
 {
-    bucket_array: AtomicShared<BucketArray<K, V, (), MAP>>,
+    bucket_array: AtomicRaw<BucketArray<K, V, (), MAP>>,
     minimum_capacity: AtomicUsize,
     build_hasher: H,
 }
@@ -168,7 +169,7 @@ where
     #[inline]
     pub const fn with_hasher(build_hasher: H) -> Self {
         Self {
-            bucket_array: AtomicShared::null(),
+            bucket_array: AtomicRaw::null(),
             minimum_capacity: AtomicUsize::new(0),
             build_hasher,
         }
@@ -179,7 +180,7 @@ where
     #[inline]
     pub fn with_hasher(build_hasher: H) -> Self {
         Self {
-            bucket_array: AtomicShared::null(),
+            bucket_array: AtomicRaw::null(),
             minimum_capacity: AtomicUsize::new(0),
             build_hasher,
         }
@@ -205,16 +206,16 @@ where
     #[inline]
     pub fn with_capacity_and_hasher(capacity: usize, build_hasher: H) -> Self {
         let (array, minimum_capacity) = if capacity == 0 {
-            (AtomicShared::null(), AtomicUsize::new(0))
+            (AtomicRaw::null(), AtomicUsize::new(0))
         } else {
-            let array = unsafe {
-                Shared::new_with_unchecked(|| {
-                    BucketArray::<K, V, (), MAP>::new(capacity, AtomicShared::null())
+            let bucket_array = unsafe {
+                Owned::new_with_unchecked(|| {
+                    BucketArray::<K, V, (), MAP>::new(capacity, AtomicRaw::null())
                 })
             };
-            let minimum_capacity = array.num_slots();
+            let minimum_capacity = bucket_array.num_slots();
             (
-                AtomicShared::from(array),
+                AtomicRaw::new(bucket_array.into_raw()),
                 AtomicUsize::new(minimum_capacity),
             )
         };
@@ -1587,14 +1588,13 @@ where
 {
     #[inline]
     fn drop(&mut self) {
-        self.bucket_array
-            .swap((None, Tag::None), Relaxed)
-            .0
-            .map(|a| unsafe {
+        if let Some(bucket_array) = get_owned(self.bucket_array.load(Acquire, fake_ref(self))) {
+            unsafe {
                 // The entire array does not need to wait for an epoch change as no references will
-                // remain outside the lifetime of the `HashMap`.
-                a.drop_in_place()
-            });
+                // remain outside the lifetime of the `HashCache`.
+                bucket_array.drop_in_place();
+            }
+        }
         for _ in 0..4 {
             Guard::new().accelerate();
         }
@@ -1631,7 +1631,7 @@ where
     }
 
     #[inline]
-    fn bucket_array_var(&self) -> &AtomicShared<BucketArray<K, V, (), MAP>> {
+    fn bucket_array_var(&self) -> &AtomicRaw<BucketArray<K, V, (), MAP>> {
         &self.bucket_array
     }
 
