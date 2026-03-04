@@ -68,19 +68,34 @@ impl<K, V> LeafNode<K, V> {
             return;
         };
 
-        // TODO FOREACH.
-        for pos in ArrayIter::new(&self.children) {
-            self.children
-                .remove_unchecked(self.children.metadata(), pos);
-            if let Some(leaf) = get_owned(self.children.val(pos).load(Acquire, guard)) {
-                self.children.val(pos).store(RawPtr::null(), Release);
-                leaf.unlink(guard);
-            }
-        }
-        if let Some(unbounded) = get_owned(self.unbounded_child.load(Acquire, guard)) {
-            self.unbounded_child.store(RawPtr::null(), Release);
-            unbounded.unlink(guard);
-        }
+        let result = self.children.for_each(
+            |frozen, retired| {
+                if frozen || retired {
+                    // This internal node has no ownership of any nodes.
+                    return false;
+                }
+                if let Some(unbounded) = get_owned(self.unbounded_child.load(Acquire, guard)) {
+                    self.unbounded_child.store(RawPtr::null(), Release);
+                    unbounded.unlink(guard);
+                }
+                true
+            },
+            |pos, _, entry, removed| -> Result<(), ()> {
+                if !removed {
+                    if let Some((_, l)) = entry {
+                        self.children
+                            .remove_unchecked(self.children.metadata(), pos);
+                        if let Some(leaf) = get_owned(l.load(Acquire, guard)) {
+                            l.store(RawPtr::null(), Release);
+                            leaf.unlink(guard);
+                        }
+                    }
+                }
+                Ok(())
+            },
+        );
+        debug_assert!(result.is_ok());
+
         locker.unlock_retire();
     }
 

@@ -16,7 +16,7 @@ pub struct Options {
     #[structopt(long)]
     pub threads: Option<Vec<u32>>,
     #[structopt(long)]
-    pub skip: Option<Vec<String>>, // TODO: use just `Vec<String>`.
+    pub skip: Option<Vec<String>>,
     #[structopt(long)]
     pub csv: bool,
     #[structopt(long)]
