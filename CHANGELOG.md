@@ -5,6 +5,7 @@
 
 3.6.7
 
+* Bump dependencies.
 * Replace `sdd::AtomicShared` with `sdd::AtomicRaw` to minimize `RMW` operations.
 
 3.6.6

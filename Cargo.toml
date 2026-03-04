@@ -32,7 +32,7 @@ futures = "0.3"
 proptest = "1.10"
 serde_test = "1.0"
 static_assertions = "1.1"
-tokio = { version = "1.49", features = ["full"] }
+tokio = { version = "1.50", features = ["full"] }
 
 [[bench]]
 name = "hash_map"

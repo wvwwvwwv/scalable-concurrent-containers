@@ -518,6 +518,7 @@ impl<K, V> Array<K, V> {
         E,
         P: FnOnce(bool, bool) -> bool,
         F: FnMut(u8, u8, Option<(&K, &V)>, bool) -> Result<(), E>,
+        const SKIP_UNREACHABLE: bool,
     >(
         &self,
         p: P,
@@ -528,25 +529,38 @@ impl<K, V> Array<K, V> {
             Dimension::is_frozen(metadata),
             Dimension::is_retired(metadata),
         ) {
-            let mut bitmap = self.bitmap.load(Relaxed);
             let mut mutable_metadata = metadata & (!Dimension::state_mask());
-            for pos in 0..DIMENSION.len {
-                if mutable_metadata == 0 && bitmap == 0 {
-                    break;
-                }
-                let rank = DIMENSION.rank_first(mutable_metadata);
-                if (bitmap & 1) == 0 {
-                    f(pos, rank, None, false)?;
-                } else {
-                    let entry = (self.key(pos), self.val(pos));
-                    if rank == 0 {
-                        f(pos, rank, Some(entry), true)?;
-                    } else {
-                        f(pos, rank, Some(entry), false)?;
+            if SKIP_UNREACHABLE {
+                for pos in 0..DIMENSION.len {
+                    if mutable_metadata == 0 {
+                        break;
                     }
+                    let rank = DIMENSION.rank_first(mutable_metadata);
+                    if rank != 0 {
+                        f(pos, rank, None, false)?;
+                    }
+                    mutable_metadata >>= DIMENSION.bit_len;
                 }
-                bitmap >>= 1;
-                mutable_metadata >>= DIMENSION.bit_len;
+            } else {
+                let mut bitmap = self.bitmap.load(Relaxed);
+                for pos in 0..DIMENSION.len {
+                    if mutable_metadata == 0 && bitmap == 0 {
+                        break;
+                    }
+                    let rank = DIMENSION.rank_first(mutable_metadata);
+                    if (bitmap & 1) == 0 {
+                        f(pos, rank, None, false)?;
+                    } else {
+                        let entry = (self.key(pos), self.val(pos));
+                        if rank == 0 {
+                            f(pos, rank, Some(entry), true)?;
+                        } else {
+                            f(pos, rank, Some(entry), false)?;
+                        }
+                    }
+                    bitmap >>= 1;
+                    mutable_metadata >>= DIMENSION.bit_len;
+                }
             }
         }
         Ok(())
@@ -871,7 +885,7 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Array { ")?;
         let mut state = (false, false);
-        self.for_each(
+        self.for_each::<_, _, _, false>(
             |frozen, retired| {
                 state = (frozen, retired);
                 true
@@ -1603,7 +1617,7 @@ mod test {
         let mut invalid = 0;
         let mut valid = 0;
         assert!(
-            leaf.for_each(
+            leaf.for_each::<_, _, _, false>(
                 |frozen, retired| {
                     assert!(!frozen && !retired);
                     true

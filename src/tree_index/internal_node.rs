@@ -64,7 +64,7 @@ impl<K, V> InternalNode<K, V> {
             return;
         };
 
-        let result = self.children.for_each(
+        let result = self.children.for_each::<_, _, _, true>(
             |frozen, retired| {
                 if frozen || retired {
                     // This internal node has no ownership of any nodes.
@@ -76,16 +76,13 @@ impl<K, V> InternalNode<K, V> {
                 }
                 true
             },
-            |pos, _, entry, removed| -> Result<(), ()> {
-                if !removed {
-                    if let Some((_, l)) = entry {
-                        self.children
-                            .remove_unchecked(self.children.metadata(), pos);
-                        if let Some(node) = get_owned(l.load(Acquire, guard)) {
-                            l.store(RawPtr::null(), Release);
-                            node.clear(guard);
-                        }
-                    }
+            |pos, _, _, _| -> Result<(), ()> {
+                let child = self.children.val(pos);
+                self.children
+                    .remove_unchecked(self.children.metadata(), pos);
+                if let Some(node) = get_owned(child.load(Acquire, guard)) {
+                    child.store(RawPtr::null(), Release);
+                    node.clear(guard);
                 }
                 Ok(())
             },
@@ -967,7 +964,7 @@ where
         let guard = Guard::new();
         f.write_str("InternalNode { ")?;
         let mut state = (false, false);
-        self.children.for_each(
+        self.children.for_each::<_, _, _, false>(
             |frozen, retired| {
                 state.0 = frozen;
                 state.1 = retired;
@@ -1000,7 +997,7 @@ impl<K, V> Drop for InternalNode<K, V> {
     fn drop(&mut self) {
         // Need to manually drop each node.
         let guard = Guard::new();
-        let result = self.children.for_each(
+        let result = self.children.for_each::<_, _, _, true>(
             |frozen, retired| {
                 if frozen || retired {
                     // This internal node has no ownership of any nodes.
@@ -1009,12 +1006,8 @@ impl<K, V> Drop for InternalNode<K, V> {
                 drop(get_owned(self.unbounded_child.load(Acquire, &guard)));
                 true
             },
-            |_, _, entry, removed| -> Result<(), ()> {
-                if !removed {
-                    if let Some((_, l)) = entry {
-                        drop(get_owned(l.load(Acquire, &guard)));
-                    }
-                }
+            |pos, _, _, _| -> Result<(), ()> {
+                drop(get_owned(self.children.val(pos).load(Acquire, &guard)));
                 Ok(())
             },
         );
