@@ -69,8 +69,8 @@ impl<K, V> LeafNode<K, V> {
         };
 
         let result = self.children.for_each::<_, _, _, true>(
-            |frozen, retired| {
-                if frozen || retired {
+            |frozen, _| {
+                if frozen {
                     // This internal node has no ownership of any nodes.
                     return false;
                 }
@@ -838,8 +838,8 @@ impl<K, V> Drop for LeafNode<K, V> {
         // Need to manually drop each leaf node.
         let guard = Guard::new();
         let result = self.children.for_each::<_, _, _, true>(
-            |frozen, retired| {
-                if frozen || retired {
+            |frozen, _| {
+                if frozen {
                     // This internal node has no ownership of any nodes.
                     return false;
                 }

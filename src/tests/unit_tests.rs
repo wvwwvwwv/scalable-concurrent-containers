@@ -2539,7 +2539,7 @@ mod treeindex {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
 
         let num_threads = 3;
-        let num_iter = if cfg!(miri) { 1 } else { 16 };
+        let num_iter = if cfg!(miri) { 1 } else { 64 };
         let workload_size = if cfg!(miri) { 32 } else { 1024 };
         let tree: Arc<TreeIndex<String, R>> = Arc::new(TreeIndex::default());
         let mut threads = Vec::with_capacity(num_threads);
@@ -2559,7 +2559,7 @@ mod treeindex {
                             }
                         }
                         1 => {
-                            for k in 0..workload_size / 8 {
+                            for k in 0..workload_size / 16 {
                                 tree.remove_sync(format!("{}", k * 4).as_str());
                             }
                         }
