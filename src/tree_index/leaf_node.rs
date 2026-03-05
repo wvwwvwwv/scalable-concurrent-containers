@@ -68,7 +68,7 @@ impl<K, V> LeafNode<K, V> {
             return;
         };
 
-        let result = self.children.for_each::<_, _, _, _, true>(
+        let result = self.children.for_each::<_, _, _, _, _, true>(
             |frozen, _| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
@@ -80,7 +80,7 @@ impl<K, V> LeafNode<K, V> {
                 }
                 Some(())
             },
-            |pos, _, _, _, ()| -> Result<(), ()> {
+            |pos, ()| {
                 let child = self.children.val(pos);
                 self.children
                     .remove_unchecked(self.children.metadata(), pos);
@@ -88,8 +88,8 @@ impl<K, V> LeafNode<K, V> {
                     child.store(RawPtr::null(), Release);
                     leaf.unlink(guard);
                 }
-                Ok(())
             },
+            |_, _, _, _| -> Result<(), ()> { Ok(()) },
         );
         debug_assert!(result.is_ok());
 
@@ -804,13 +804,14 @@ where
         let guard = Guard::new();
         f.write_str("LeafNode { ")?;
         let mut state = (false, false);
-        self.children.for_each::<_, _, _, _, false>(
+        self.children.for_each::<_, _, _, _, _, false>(
             |frozen, retired| {
                 state.0 = frozen;
                 state.1 = retired;
                 Some(())
             },
-            |i, rank, entry, removed, ()| {
+            |_, ()| (),
+            |i, rank, entry, removed| {
                 if let Some((k, l)) = entry {
                     if let Some(l) = deref_unchecked(l.load(Acquire, &guard)) {
                         write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, {l:?}), ")?;
@@ -836,7 +837,7 @@ impl<K, V> Drop for LeafNode<K, V> {
     #[inline]
     fn drop(&mut self) {
         // Need to manually drop each leaf node.
-        let result = self.children.for_each::<_, _, _, _, true>(
+        let result = self.children.for_each::<_, _, _, _, _, true>(
             |frozen, _| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
@@ -846,10 +847,10 @@ impl<K, V> Drop for LeafNode<K, V> {
                 drop(get_owned(self.unbounded_child.load(Acquire, &guard)));
                 Some(guard)
             },
-            |pos, _, _, _, guard| -> Result<(), ()> {
+            |pos, guard| {
                 drop(get_owned(self.children.val(pos).load(Acquire, guard)));
-                Ok(())
             },
+            |_, _, _, _| -> Result<(), ()> { Ok(()) },
         );
         debug_assert!(result.is_ok());
     }

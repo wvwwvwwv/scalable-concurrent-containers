@@ -518,12 +518,14 @@ impl<K, V> Array<K, V> {
         E,
         C,
         P: FnOnce(bool, bool) -> Option<C>,
-        F: FnMut(u8, u8, Option<(&K, &V)>, bool, &mut C) -> Result<(), E>,
+        FP: FnMut(u8, &mut C),
+        FE: FnMut(u8, u8, Option<(&K, &V)>, bool) -> Result<(), E>,
         const SKIP_UNREACHABLE: bool,
     >(
         &self,
         p: P,
-        mut f: F,
+        mut fp: FP,
+        mut fe: FE,
     ) -> Result<(), E> {
         let metadata = self.metadata.load(Acquire);
         if let Some(mut context) = p(
@@ -538,7 +540,7 @@ impl<K, V> Array<K, V> {
                     }
                     let rank = DIMENSION.rank_first(mutable_metadata);
                     if rank != 0 {
-                        f(pos, rank, None, false, &mut context)?;
+                        fp(pos, &mut context);
                     }
                     mutable_metadata >>= DIMENSION.bit_len;
                 }
@@ -550,13 +552,13 @@ impl<K, V> Array<K, V> {
                     }
                     let rank = DIMENSION.rank_first(mutable_metadata);
                     if (bitmap & 1) == 0 {
-                        f(pos, rank, None, false, &mut context)?;
+                        fe(pos, rank, None, false)?;
                     } else {
                         let entry = (self.key(pos), self.val(pos));
                         if rank == 0 {
-                            f(pos, rank, Some(entry), true, &mut context)?;
+                            fe(pos, rank, Some(entry), true)?;
                         } else {
-                            f(pos, rank, Some(entry), false, &mut context)?;
+                            fe(pos, rank, Some(entry), false)?;
                         }
                     }
                     bitmap >>= 1;
@@ -886,12 +888,13 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Array { ")?;
         let mut state = (false, false);
-        self.for_each::<_, _, _, _, false>(
+        self.for_each::<_, _, _, _, _, false>(
             |frozen, retired| {
                 state = (frozen, retired);
                 Some(())
             },
-            |i, rank, entry, removed, ()| {
+            |_, ()| (),
+            |i, rank, entry, removed| {
                 if let Some(entry) = entry {
                     write!(f, "{i}: ({rank}, removed: {removed}, {entry:?}), ")?;
                 } else {
@@ -1618,12 +1621,13 @@ mod test {
         let mut invalid = 0;
         let mut valid = 0;
         assert!(
-            leaf.for_each::<_, _, _, _, false>(
+            leaf.for_each::<_, _, _, _, _, false>(
                 |frozen, retired| {
                     assert!(!frozen && !retired);
                     Some(())
                 },
-                |_, _, entry, removed, ()| -> Result<(), ()> {
+                |_, ()| (),
+                |_, _, entry, removed| -> Result<(), ()> {
                     if removed {
                         assert_eq!(*entry.unwrap().0, 1);
                         assert_eq!(*entry.unwrap().1, 7);
