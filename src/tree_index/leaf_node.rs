@@ -68,7 +68,7 @@ impl<K, V> LeafNode<K, V> {
             return;
         };
 
-        let result = self.children.for_each::<_, _, _, _, _, true>(
+        self.children.for_each_pos(
             |frozen, _| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
@@ -89,9 +89,7 @@ impl<K, V> LeafNode<K, V> {
                     leaf.unlink(guard);
                 }
             },
-            |_, _, _, _| -> Result<(), ()> { Ok(()) },
         );
-        debug_assert!(result.is_ok());
 
         locker.unlock_retire();
     }
@@ -804,13 +802,12 @@ where
         let guard = Guard::new();
         f.write_str("LeafNode { ")?;
         let mut state = (false, false);
-        self.children.for_each::<_, _, _, _, _, false>(
+        self.children.for_each_all(
             |frozen, retired| {
                 state.0 = frozen;
                 state.1 = retired;
-                Some(())
+                true
             },
-            |_, ()| (),
             |i, rank, entry, removed| {
                 if let Some((k, l)) = entry {
                     if let Some(l) = deref_unchecked(l.load(Acquire, &guard)) {
@@ -837,7 +834,7 @@ impl<K, V> Drop for LeafNode<K, V> {
     #[inline]
     fn drop(&mut self) {
         // Need to manually drop each leaf node.
-        let result = self.children.for_each::<_, _, _, _, _, true>(
+        self.children.for_each_pos(
             |frozen, _| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
@@ -850,9 +847,7 @@ impl<K, V> Drop for LeafNode<K, V> {
             |pos, guard| {
                 drop(get_owned(self.children.val(pos).load(Acquire, guard)));
             },
-            |_, _, _, _| -> Result<(), ()> { Ok(()) },
         );
-        debug_assert!(result.is_ok());
     }
 }
 
