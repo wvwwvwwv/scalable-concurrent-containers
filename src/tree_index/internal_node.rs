@@ -64,19 +64,19 @@ impl<K, V> InternalNode<K, V> {
             return;
         };
 
-        let result = self.children.for_each::<_, _, _, true>(
+        let result = self.children.for_each::<_, _, _, _, true>(
             |frozen, _| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
-                    return false;
+                    return None;
                 }
                 if let Some(unbounded) = get_owned(self.unbounded_child.load(Acquire, guard)) {
                     self.unbounded_child.store(RawPtr::null(), Release);
                     unbounded.clear(guard);
                 }
-                true
+                Some(())
             },
-            |pos, _, _, _| -> Result<(), ()> {
+            |pos, _, _, _, ()| -> Result<(), ()> {
                 let child = self.children.val(pos);
                 self.children
                     .remove_unchecked(self.children.metadata(), pos);
@@ -964,13 +964,13 @@ where
         let guard = Guard::new();
         f.write_str("InternalNode { ")?;
         let mut state = (false, false);
-        self.children.for_each::<_, _, _, false>(
+        self.children.for_each::<_, _, _, _, false>(
             |frozen, retired| {
                 state.0 = frozen;
                 state.1 = retired;
-                true
+                Some(())
             },
-            |i, rank, entry, removed| {
+            |i, rank, entry, removed, ()| {
                 if let Some((k, l)) = entry {
                     if let Some(l) = deref_unchecked(l.load(Acquire, &guard)) {
                         write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, {l:?}), ")?;
@@ -995,23 +995,19 @@ where
 impl<K, V> Drop for InternalNode<K, V> {
     #[inline]
     fn drop(&mut self) {
-        if self.is_retired() {
-            return;
-        }
-
-        // Need to manually drop each child node.
-        let guard = Guard::new();
-        let result = self.children.for_each::<_, _, _, true>(
+        // Need to manually drop each node.
+        let result = self.children.for_each::<_, _, _, _, true>(
             |frozen, _| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
-                    return false;
+                    return None;
                 }
+                let guard = Guard::new();
                 drop(get_owned(self.unbounded_child.load(Acquire, &guard)));
-                true
+                Some(guard)
             },
-            |pos, _, _, _| -> Result<(), ()> {
-                drop(get_owned(self.children.val(pos).load(Acquire, &guard)));
+            |pos, _, _, _, guard| -> Result<(), ()> {
+                drop(get_owned(self.children.val(pos).load(Acquire, guard)));
                 Ok(())
             },
         );

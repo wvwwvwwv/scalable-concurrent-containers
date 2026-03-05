@@ -516,8 +516,9 @@ impl<K, V> Array<K, V> {
     #[inline]
     pub(crate) fn for_each<
         E,
-        P: FnOnce(bool, bool) -> bool,
-        F: FnMut(u8, u8, Option<(&K, &V)>, bool) -> Result<(), E>,
+        C,
+        P: FnOnce(bool, bool) -> Option<C>,
+        F: FnMut(u8, u8, Option<(&K, &V)>, bool, &mut C) -> Result<(), E>,
         const SKIP_UNREACHABLE: bool,
     >(
         &self,
@@ -525,7 +526,7 @@ impl<K, V> Array<K, V> {
         mut f: F,
     ) -> Result<(), E> {
         let metadata = self.metadata.load(Acquire);
-        if p(
+        if let Some(mut context) = p(
             Dimension::is_frozen(metadata),
             Dimension::is_retired(metadata),
         ) {
@@ -537,7 +538,7 @@ impl<K, V> Array<K, V> {
                     }
                     let rank = DIMENSION.rank_first(mutable_metadata);
                     if rank != 0 {
-                        f(pos, rank, None, false)?;
+                        f(pos, rank, None, false, &mut context)?;
                     }
                     mutable_metadata >>= DIMENSION.bit_len;
                 }
@@ -549,13 +550,13 @@ impl<K, V> Array<K, V> {
                     }
                     let rank = DIMENSION.rank_first(mutable_metadata);
                     if (bitmap & 1) == 0 {
-                        f(pos, rank, None, false)?;
+                        f(pos, rank, None, false, &mut context)?;
                     } else {
                         let entry = (self.key(pos), self.val(pos));
                         if rank == 0 {
-                            f(pos, rank, Some(entry), true)?;
+                            f(pos, rank, Some(entry), true, &mut context)?;
                         } else {
-                            f(pos, rank, Some(entry), false)?;
+                            f(pos, rank, Some(entry), false, &mut context)?;
                         }
                     }
                     bitmap >>= 1;
@@ -885,12 +886,12 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Array { ")?;
         let mut state = (false, false);
-        self.for_each::<_, _, _, false>(
+        self.for_each::<_, _, _, _, false>(
             |frozen, retired| {
                 state = (frozen, retired);
-                true
+                Some(())
             },
-            |i, rank, entry, removed| {
+            |i, rank, entry, removed, ()| {
                 if let Some(entry) = entry {
                     write!(f, "{i}: ({rank}, removed: {removed}, {entry:?}), ")?;
                 } else {
@@ -1617,12 +1618,12 @@ mod test {
         let mut invalid = 0;
         let mut valid = 0;
         assert!(
-            leaf.for_each::<_, _, _, false>(
+            leaf.for_each::<_, _, _, _, false>(
                 |frozen, retired| {
                     assert!(!frozen && !retired);
-                    true
+                    Some(())
                 },
-                |_, _, entry, removed| -> Result<(), ()> {
+                |_, _, entry, removed, ()| -> Result<(), ()> {
                     if removed {
                         assert_eq!(*entry.unwrap().0, 1);
                         assert_eq!(*entry.unwrap().1, 7);
