@@ -1182,19 +1182,17 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     /// ```
     #[inline]
     pub const fn flip(&mut self) -> bool {
-        if self.backward.is_none()
-            && self.get().is_some()
-            && let Some(forward) = self.forward.take()
-        {
-            self.backward = Some(forward.rev());
-            return true;
+        if self.backward.is_none() && self.get().is_some() {
+            if let Some(forward) = self.forward.take() {
+                self.backward = Some(forward.rev());
+                return true;
+            }
         }
-        if self.forward.is_none()
-            && self.get_back().is_some()
-            && let Some(backward) = self.backward.take()
-        {
-            self.forward = Some(backward.rev());
-            return true;
+        if self.forward.is_none() && self.get_back().is_some() {
+            if let Some(backward) = self.backward.take() {
+                self.forward = Some(backward.rev());
+                return true;
+            }
         }
         self.forward.is_none() && self.backward.is_none()
     }
@@ -1490,27 +1488,25 @@ where
     /// ```
     #[inline]
     pub fn flip(&mut self) -> bool {
-        if self.backward.is_none()
-            && self.get().is_some()
-            && let Some(forward) = self.forward.take()
-        {
-            let backward = forward.rev();
-            let min_key = backward.min_key();
-            self.backward = Some(backward);
-            self.check_upper_bound = false;
-            self.set_check_lower_bound(min_key);
-            return true;
+        if self.backward.is_none() && self.get().is_some() {
+            if let Some(forward) = self.forward.take() {
+                let backward = forward.rev();
+                let min_key = backward.min_key();
+                self.backward = Some(backward);
+                self.check_upper_bound = false;
+                self.set_check_lower_bound(min_key);
+                return true;
+            }
         }
-        if self.forward.is_none()
-            && self.get_back().is_some()
-            && let Some(backward) = self.backward.take()
-        {
-            let forward = backward.rev();
-            let max_key = forward.max_key();
-            self.forward = Some(forward);
-            self.check_lower_bound = false;
-            self.set_check_upper_bound(max_key);
-            return true;
+        if self.forward.is_none() && self.get_back().is_some() {
+            if let Some(backward) = self.backward.take() {
+                let forward = backward.rev();
+                let max_key = forward.max_key();
+                self.forward = Some(forward);
+                self.check_lower_bound = false;
+                self.set_check_upper_bound(max_key);
+                return true;
+            }
         }
         self.forward.is_none() && self.backward.is_none()
     }

@@ -5,6 +5,7 @@
 
 3.6.9
 
+* Fix `MSRV` issues: affected versions = `[3.5.2, 3.6.9)`.
 * Add branch prediction hints for more predictable `HashIndex` and `TreeIndex` entry iteration performance.
  
 3.6.8

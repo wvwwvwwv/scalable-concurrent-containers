@@ -57,6 +57,18 @@ steps:
       - cargo clippy -p examples --all
       - cargo clippy -p extended_tests --all
       - cargo doc --document-private-items
+  msrv:
+    when:
+      event: [push, pull_request]
+      matrix:
+        RUST: stable
+        platform: linux/amd64
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - cargo install cargo-msrv --locked
+      - cargo msrv verify
   miri:
     when:
       event: [push, pull_request]
