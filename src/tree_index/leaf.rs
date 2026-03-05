@@ -14,7 +14,7 @@ use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 use saa::Lock;
 
 use crate::data_block::DataBlock;
-use crate::utils::take_snapshot;
+use crate::utils::{likely, take_snapshot};
 use crate::{Comparable, Guard};
 
 /// [`Leaf`] is an ordered array of key-value pairs.
@@ -1086,9 +1086,9 @@ impl Iterator for ArrayIter {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let mut rank = *at(&self.pos, 0) + 1;
-        while rank != DIMENSION.len + 1 {
+        while likely(rank != DIMENSION.len + 1) {
             let pos = *at(&self.pos, rank as usize);
-            if pos != u8::MAX {
+            if likely(pos != u8::MAX) {
                 *at_mut(&mut self.pos, 0) = rank;
                 return Some(pos);
             }
@@ -1136,12 +1136,11 @@ impl<'l, K, V> Iter<'l, K, V> {
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
         let rank = *at(&self.array_iter.pos, 0);
-        if rank == 0 {
-            None
-        } else {
+        if likely(rank != 0) {
             let pos = *at(&self.array_iter.pos, rank as usize);
-            Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
+            return Some((self.leaf.array.key(pos), self.leaf.array.val(pos)));
         }
+        None
     }
 
     /// Returns a reference to the max key.
@@ -1185,7 +1184,7 @@ impl<'l, K, V> Iter<'l, K, V> {
             // Therefore, keys that are smaller than the max key in the current leaf should be
             // filtered out here.
             for (k, v) in self.by_ref() {
-                if !found_unlinked || max_key.is_none_or(|max| max < k) {
+                if likely(!found_unlinked) || max_key.is_none_or(|max| max < k) {
                     return Some((k, v));
                 }
             }
@@ -1269,14 +1268,14 @@ impl Iterator for ArrayRevIter {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let mut rank = *at(&self.pos, 0);
-        if rank == 0 {
-            rank = DIMENSION.len;
-        } else {
+        if likely(rank != 0) {
             rank -= 1;
+        } else {
+            rank = DIMENSION.len;
         }
-        while rank != 0 {
+        while likely(rank != 0) {
             let pos = *at(&self.pos, rank as usize);
-            if pos != u8::MAX {
+            if likely(pos != u8::MAX) {
                 *at_mut(&mut self.pos, 0) = rank;
                 return Some(pos);
             }
@@ -1324,12 +1323,11 @@ impl<'l, K, V> RevIter<'l, K, V> {
     #[inline]
     pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
         let rank = *at(&self.array_rev_iter.pos, 0);
-        if rank == 0 {
-            None
-        } else {
+        if likely(rank != 0) {
             let pos = *at(&self.array_rev_iter.pos, rank as usize);
-            Some((self.leaf.array.key(pos), self.leaf.array.val(pos)))
+            return Some((self.leaf.array.key(pos), self.leaf.array.val(pos)));
         }
+        None
     }
 
     /// Returns a reference to the min key entry.
@@ -1366,7 +1364,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
 
             // See `Iter::jump`.
             for (k, v) in self.by_ref() {
-                if !found_unlinked || min_key.is_none_or(|min| min > k) {
+                if likely(!found_unlinked) || min_key.is_none_or(|min| min > k) {
                     return Some((k, v));
                 }
             }

@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire};
 
 use sdd::{AtomicRaw, Owned, RawPtr};
 
-use crate::utils::{AsyncPager, deref_unchecked, get_owned};
+use crate::utils::{AsyncPager, deref_unchecked, get_owned, likely};
 use crate::{Comparable, Guard};
 use leaf::Iter as LeafIter;
 use leaf::RevIter as LeafRevIter;
@@ -1278,14 +1278,14 @@ where
         // Go to the prev entry.
         if let Some(rev_iter) = self.backward.as_mut() {
             if let Some(entry) = rev_iter.next() {
-                if self.forward.is_none() {
+                if likely(self.forward.is_none()) {
                     return Some(entry);
                 }
                 return self.check_collision::<false>(entry);
             }
             // Go to the prev leaf node.
             if let Some(entry) = rev_iter.jump(self.guard) {
-                if self.forward.is_none() {
+                if likely(self.forward.is_none()) {
                     return Some(entry);
                 }
                 return self.check_collision::<false>(entry);
@@ -1319,14 +1319,14 @@ where
         // Go to the next entry.
         if let Some(iter) = self.forward.as_mut() {
             if let Some(entry) = iter.next() {
-                if self.backward.is_none() {
+                if likely(self.backward.is_none()) {
                     return Some(entry);
                 }
                 return self.check_collision::<true>(entry);
             }
             // Go to the next leaf node.
             if let Some(entry) = iter.jump(self.guard) {
-                if self.backward.is_none() {
+                if likely(self.backward.is_none()) {
                     return Some(entry);
                 }
                 return self.check_collision::<true>(entry);
@@ -1745,7 +1745,7 @@ where
             if self.check_lower_bound && !self.check_lower_bound(entry.0) {
                 return None;
             }
-            if self.forward.is_none() {
+            if likely(self.forward.is_none()) {
                 return Some(entry);
             }
             return self.check_collision::<false>(entry);
@@ -1768,7 +1768,7 @@ where
             if self.check_upper_bound && !self.check_upper_bound(entry.0) {
                 return None;
             }
-            if self.backward.is_none() {
+            if likely(self.backward.is_none()) {
                 return Some(entry);
             }
             return self.check_collision::<true>(entry);

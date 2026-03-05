@@ -9,7 +9,7 @@ use saa::Lock;
 use sdd::{AtomicRaw, Epoch, Owned, RawPtr};
 
 use crate::data_block::DataBlock;
-use crate::utils::{AsyncGuard, deref_unchecked, fake_ref, get_owned};
+use crate::utils::{AsyncGuard, deref_unchecked, fake_ref, get_owned, likely};
 use crate::{Equivalent, Guard};
 
 /// [`Bucket`] is a lock-protected fixed-size entry array.
@@ -984,7 +984,11 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     #[inline]
     fn next_entry<L: LruList, const LEN: usize>(&mut self, metadata: &Metadata<K, V, LEN>) -> bool {
         // Search for the next occupied entry.
-        let current_pos = if self.pos == INVALID { 0 } else { self.pos + 1 };
+        let current_pos = if likely(self.pos != INVALID) {
+            self.pos + 1
+        } else {
+            0
+        };
 
         if (current_pos as usize) < LEN {
             let bitmap = metadata.bitmap::<TYPE>() & (!((1_u32 << current_pos) - 1));

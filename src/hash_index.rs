@@ -2128,6 +2128,26 @@ where
     }
 }
 
+impl<'h, K, V, H> Iter<'h, K, V, H>
+where
+    K: Eq + Hash,
+    H: BuildHasher,
+{
+    /// Starts iteration.
+    fn start(&mut self) -> Option<&'h BucketArray<K, V, (), INDEX>> {
+        // Start scanning.
+        let current_array = self.hashindex.bucket_array(self.guard)?;
+        let array = if let Some(old_array) = current_array.linked_array(self.guard) {
+            old_array
+        } else {
+            current_array
+        };
+        self.bucket_array.replace(array);
+        self.bucket.replace(array.bucket(0));
+        Some(array)
+    }
+}
+
 impl<K, V, H> Debug for Iter<'_, K, V, H>
 where
     K: Eq + Hash,
@@ -2136,8 +2156,8 @@ where
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Iter")
-            .field("current_bucket_index", &self.index)
-            .field("current_position_in_bucket", &self.entry_ptr.pos())
+            .field("bucket_index", &self.index)
+            .field("position_in_bucket", &self.entry_ptr.pos())
             .finish()
     }
 }
@@ -2151,29 +2171,19 @@ where
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let mut array = if let Some(&array) = self.bucket_array.as_ref() {
+        let mut array = if let Some(array) = self.bucket_array {
             array
         } else {
-            // Start scanning.
-            let current_array = self.hashindex.bucket_array(self.guard)?;
-            let array = if let Some(old_array) = current_array.linked_array(self.guard) {
-                old_array
-            } else {
-                current_array
-            };
-            self.bucket_array.replace(array);
-            self.bucket.replace(array.bucket(0));
-            array
+            self.start()?
         };
 
         // Move to the next entry.
         loop {
-            if let Some(bucket) = self.bucket.take() {
+            if let Some(bucket) = self.bucket {
                 // Move to the next entry in the bucket.
                 if self.entry_ptr.find_next(bucket) {
                     let k = self.entry_ptr.key(array.data_block(self.index));
                     let v = self.entry_ptr.val(array.data_block(self.index));
-                    self.bucket.replace(bucket);
                     return Some((k, v));
                 }
             }
@@ -2183,31 +2193,22 @@ where
                 // Move to a newer bucket array.
                 self.index = 0;
                 let current_array = self.hashindex.bucket_array(self.guard)?;
-                if self
-                    .bucket_array
-                    .as_ref()
-                    .is_some_and(|&a| ptr::eq(a, current_array))
-                {
+                if self.bucket_array.is_some_and(|a| ptr::eq(a, current_array)) {
                     // Finished scanning.
+                    self.bucket.take();
                     break;
                 }
 
-                array = if let Some(old_array) = current_array.linked_array(self.guard) {
-                    if self
-                        .bucket_array
-                        .as_ref()
-                        .is_some_and(|&a| ptr::eq(a, old_array))
-                    {
+                if let Some(old_array) = current_array.linked_array(self.guard) {
+                    if self.bucket_array.is_some_and(|a| ptr::eq(a, old_array)) {
                         // Start scanning the current array.
                         array = current_array;
-                        self.bucket_array.replace(current_array);
-                        self.bucket.replace(current_array.bucket(0));
-                        continue;
+                    } else {
+                        array = old_array;
                     }
-                    old_array
                 } else {
-                    current_array
-                };
+                    array = current_array;
+                }
 
                 self.bucket_array.replace(array);
                 self.bucket.replace(array.bucket(0));

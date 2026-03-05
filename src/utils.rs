@@ -72,7 +72,22 @@ pub(crate) const fn fake_ref<'l, T, U>(v: &T) -> &'l U {
     unsafe { &*ptr::from_ref(v).cast::<U>() }
 }
 
-/// Marker indicating that execution of any code following is undefined behavior.
+/// Hint indicating that the condition is likely to be true.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub const fn likely(cond: bool) -> bool {
+    if cond {
+        true
+    } else {
+        #[cold]
+        #[inline]
+        const fn cold_path() {}
+        cold_path();
+        false
+    }
+}
+
+/// Marker indicating that execution of any code following it is undefined behavior.
 #[inline]
 pub(crate) const fn undefined() -> ! {
     unsafe { unreachable_unchecked() }

@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.6.9
+
+* Add branch prediction hints for more predictable `HashIndex` and `TreeIndex` entry iteration performance.
+ 
 3.6.8
 
 * Minor `TreeIndex::drop` optimization.
