@@ -76,7 +76,7 @@ impl<K, V> LeafNode<K, V> {
                 }
                 if let Some(unbounded) = get_owned(self.unbounded_child.load(Acquire, guard)) {
                     self.unbounded_child.store(RawPtr::null(), Release);
-                    unbounded.unlink(guard);
+                    drop(unbounded);
                 }
                 Some(())
             },
@@ -86,7 +86,7 @@ impl<K, V> LeafNode<K, V> {
                     .remove_unchecked(self.children.metadata(), pos);
                 if let Some(leaf) = get_owned(child.load(Acquire, guard)) {
                     child.store(RawPtr::null(), Release);
-                    leaf.unlink(guard);
+                    drop(leaf);
                 }
             },
         );
