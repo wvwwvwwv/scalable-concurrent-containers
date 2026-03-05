@@ -12,7 +12,9 @@ use super::leaf::{
 use super::leaf_node::Locker as LeafNodeLocker;
 use super::leaf_node::RemoveRangeState;
 use super::node::Node;
-use crate::utils::{LockPager, deref_unchecked, get_owned, take_snapshot, unwrap_unchecked};
+use crate::utils::{
+    LockPager, deref_unchecked, get_owned, take_snapshot, undefined, unwrap_unchecked,
+};
 use crate::{Comparable, Guard};
 
 /// Internal node.
@@ -674,7 +676,7 @@ where
                             let Node::Internal(low_key_internal_node) =
                                 low_key_internal_node.as_ref()
                             else {
-                                return;
+                                undefined();
                             };
                             if i == boundary - 1 {
                                 // Need to adjust the reference count of  `v` before `target` is frozen.
@@ -695,7 +697,7 @@ where
                             });
                             let Node::Internal(high_key_internal_node) = high_key_node.as_ref()
                             else {
-                                return;
+                                undefined();
                             };
                             let v_copy = AtomicRaw::new(v.load(Acquire, guard));
                             high_key_internal_node.children.insert_unchecked(
@@ -713,16 +715,14 @@ where
                 let low_key_node =
                     low_key_node.unwrap_or_else(|| Owned::new_with(Node::new_internal_node_frozen));
                 let Node::Internal(low_key_internal_node) = low_key_node.as_ref() else {
-                    // Technically unreachable.
-                    return Err(());
+                    undefined();
                 };
 
                 if let Some((boundary_key, boundary_node_ptr)) = boundary_node {
                     let high_key_node = high_key_node
                         .unwrap_or_else(|| Owned::new_with(Node::new_internal_node_frozen));
                     let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
-                        // Technically unreachable.
-                        return Err(());
+                        undefined();
                     };
 
                     // New nodes now own the children.
@@ -793,7 +793,7 @@ where
                             let low_key_node = low_key_node
                                 .get_or_insert_with(|| Owned::new_with(Node::new_leaf_node_frozen));
                             let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
-                                return;
+                                undefined();
                             };
                             if i == boundary - 1 {
                                 // Need to adjust the reference count of  `v` before `target` is frozen.
@@ -812,7 +812,7 @@ where
                             let high_key_node = high_key_node
                                 .get_or_insert_with(|| Owned::new_with(Node::new_leaf_node_frozen));
                             let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
-                                return;
+                                undefined();
                             };
                             let v_copy = AtomicRaw::new(v.load(Acquire, guard));
                             high_key_leaf_node.children.insert_unchecked(
@@ -830,16 +830,14 @@ where
                 let low_key_node =
                     low_key_node.unwrap_or_else(|| Owned::new_with(Node::new_leaf_node_frozen));
                 let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
-                    // Technically unreachable.
-                    return Err(());
+                    undefined();
                 };
 
                 if let Some((boundary_key, boundary_leaf_node_ptr)) = boundary_node {
                     let high_key_node = high_key_node
                         .unwrap_or_else(|| Owned::new_with(Node::new_leaf_node_frozen));
                     let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
-                        // Technically unreachable.
-                        return Err(());
+                        undefined();
                     };
 
                     // New nodes now own the children.

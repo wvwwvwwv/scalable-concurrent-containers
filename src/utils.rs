@@ -1,4 +1,5 @@
 use std::cell::UnsafeCell;
+use std::hint::unreachable_unchecked;
 use std::mem::ManuallyDrop;
 use std::pin::{Pin, pin};
 use std::ptr;
@@ -69,6 +70,12 @@ pub(crate) fn get_owned<T>(a: RawPtr<'_, T>) -> Option<Owned<T>> {
 #[inline]
 pub(crate) const fn fake_ref<'l, T, U>(v: &T) -> &'l U {
     unsafe { &*ptr::from_ref(v).cast::<U>() }
+}
+
+/// Marker indicating that execution of any code following is undefined behavior.
+#[inline]
+pub(crate) const fn undefined() -> ! {
+    unsafe { unreachable_unchecked() }
 }
 
 impl AsyncGuard {

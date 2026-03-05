@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.6.8
+
+* Minor `TreeIndex::drop` optimization.
+
 3.6.7
 
 * Bump dependencies.
