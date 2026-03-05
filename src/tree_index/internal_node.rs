@@ -995,7 +995,11 @@ where
 impl<K, V> Drop for InternalNode<K, V> {
     #[inline]
     fn drop(&mut self) {
-        // Need to manually drop each node.
+        if self.is_retired() {
+            return;
+        }
+
+        // Need to manually drop each child node.
         let guard = Guard::new();
         let result = self.children.for_each::<_, _, _, true>(
             |frozen, _| {
