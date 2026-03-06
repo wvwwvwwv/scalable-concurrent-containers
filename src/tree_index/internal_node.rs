@@ -681,12 +681,15 @@ where
                             if i == boundary - 1 {
                                 // Need to adjust the reference count of  `v` before `target` is frozen.
                                 debug_assert!(!is_full);
-                                boundary_node.replace((take_snapshot(k), v.load(Acquire, guard)));
+                                boundary_node.replace((
+                                    ManuallyDrop::new(take_snapshot(k)),
+                                    v.load(Acquire, guard),
+                                ));
                             } else {
-                                let v_copy = AtomicRaw::new(v.load(Acquire, guard));
+                                let v = AtomicRaw::new(v.load(Acquire, guard));
                                 low_key_internal_node.children.insert_unchecked(
-                                    ManuallyDrop::into_inner(take_snapshot(k)),
-                                    v_copy,
+                                    take_snapshot(k),
+                                    v,
                                     i,
                                 );
                             }
@@ -699,10 +702,10 @@ where
                             else {
                                 undefined();
                             };
-                            let v_copy = AtomicRaw::new(v.load(Acquire, guard));
+                            let v = AtomicRaw::new(v.load(Acquire, guard));
                             high_key_internal_node.children.insert_unchecked(
-                                ManuallyDrop::into_inner(take_snapshot(k)),
-                                v_copy,
+                                take_snapshot(k),
+                                v,
                                 i - boundary,
                             );
                         }
@@ -726,9 +729,8 @@ where
                     };
 
                     // New nodes now own the children.
-                    let unfrozen_low = low_key_internal_node.children.unfreeze();
-                    let unfrozen_high = high_key_internal_node.children.unfreeze();
-                    debug_assert!(unfrozen_low && unfrozen_high);
+                    low_key_internal_node.children.unfreeze();
+                    high_key_internal_node.children.unfreeze();
 
                     low_key_internal_node
                         .unbounded_child
@@ -746,8 +748,7 @@ where
                     full_node.store(high_key_node.into_raw(), Release);
                 } else {
                     // `low_key_internal_node` now owns the children.
-                    let unfrozen = low_key_internal_node.children.unfreeze();
-                    debug_assert!(unfrozen);
+                    low_key_internal_node.children.unfreeze();
                     debug_assert!(high_key_node.is_none());
 
                     // The target will be replaced with `low_key_node`.
@@ -759,9 +760,7 @@ where
                 }
 
                 // Ownership of entries has been transferred to the new internal nodes.
-                let frozen = target.children.freeze();
-                debug_assert!(frozen);
-
+                target.children.freeze();
                 target_locker.unlock_retire();
             }
             Node::Leaf(target) => {
@@ -798,14 +797,15 @@ where
                             if i == boundary - 1 {
                                 // Need to adjust the reference count of  `v` before `target` is frozen.
                                 debug_assert!(!is_full);
-                                boundary_node.replace((take_snapshot(k), v.load(Acquire, guard)));
+                                boundary_node.replace((
+                                    ManuallyDrop::new(take_snapshot(k)),
+                                    v.load(Acquire, guard),
+                                ));
                             } else {
-                                let v_copy = AtomicRaw::new(v.load(Acquire, guard));
-                                low_key_leaf_node.children.insert_unchecked(
-                                    ManuallyDrop::into_inner(take_snapshot(k)),
-                                    v_copy,
-                                    i,
-                                );
+                                let v = AtomicRaw::new(v.load(Acquire, guard));
+                                low_key_leaf_node
+                                    .children
+                                    .insert_unchecked(take_snapshot(k), v, i);
                             }
                         } else {
                             debug_assert!(!is_full);
@@ -814,10 +814,10 @@ where
                             let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
                                 undefined();
                             };
-                            let v_copy = AtomicRaw::new(v.load(Acquire, guard));
+                            let v = AtomicRaw::new(v.load(Acquire, guard));
                             high_key_leaf_node.children.insert_unchecked(
-                                ManuallyDrop::into_inner(take_snapshot(k)),
-                                v_copy,
+                                take_snapshot(k),
+                                v,
                                 i - boundary,
                             );
                         }
@@ -841,9 +841,8 @@ where
                     };
 
                     // New nodes now own the children.
-                    let unfrozen_low = low_key_leaf_node.children.unfreeze();
-                    let unfrozen_high = high_key_leaf_node.children.unfreeze();
-                    debug_assert!(unfrozen_low && unfrozen_high);
+                    low_key_leaf_node.children.unfreeze();
+                    high_key_leaf_node.children.unfreeze();
 
                     let target_unbounded_ptr = target.unbounded_child.load(Acquire, guard);
                     high_key_leaf_node
@@ -862,8 +861,7 @@ where
                     full_node.store(high_key_node.into_raw(), Release);
                 } else {
                     // `low_key_leaf_node` now owns the children.
-                    let unfrozen = low_key_leaf_node.children.unfreeze();
-                    debug_assert!(unfrozen);
+                    low_key_leaf_node.children.unfreeze();
                     debug_assert!(high_key_node.is_none());
 
                     // The target will be replaced with `low_key_node`.
@@ -875,9 +873,7 @@ where
                 }
 
                 // Ownership of entries has been transferred to the new leaf nodes.
-                let frozen = target.children.freeze();
-                debug_assert!(frozen);
-
+                target.children.freeze();
                 target_locker.unlock_retire();
             }
         }

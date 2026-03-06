@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fmt;
-use std::mem::{ManuallyDrop, forget, needs_drop};
+use std::mem::{forget, needs_drop};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::{Deref, RangeBounds};
 use std::ptr;
@@ -463,30 +463,17 @@ impl<K, V> Array<K, V> {
 
     /// Freezes the [`Array`] temporarily.
     #[inline]
-    pub(super) fn freeze(&self) -> bool {
-        self.metadata
-            .fetch_update(AcqRel, Acquire, |metadata| {
-                if Dimension::is_frozen(metadata) {
-                    None
-                } else {
-                    Some(metadata | Dimension::FROZEN)
-                }
-            })
-            .is_ok()
+    pub(super) fn freeze(&self) {
+        let prev = self.metadata.fetch_or(Dimension::FROZEN, AcqRel);
+        debug_assert!(!Dimension::is_frozen(prev));
     }
 
     /// Unfreezes the [`Array`].
     #[inline]
-    pub(super) fn unfreeze(&self) -> bool {
-        self.metadata
-            .fetch_update(Release, Relaxed, |metadata| {
-                if Dimension::is_frozen(metadata) {
-                    Some(Dimension::unfreeze(metadata))
-                } else {
-                    None
-                }
-            })
-            .is_ok()
+    pub(super) fn unfreeze(&self) {
+        let metadata = self.metadata.load(Relaxed);
+        debug_assert!(Dimension::is_frozen(metadata));
+        self.metadata.store(Dimension::unfreeze(metadata), Release);
     }
 
     /// Distributes entries to other arrays.
@@ -725,8 +712,8 @@ where
                 // Write the key and value into the data block.
                 self.data_block.write(
                     reserved_pos as usize,
-                    ManuallyDrop::into_inner(take_snapshot(&key)),
-                    ManuallyDrop::into_inner(take_snapshot(&val)),
+                    take_snapshot(&key),
+                    take_snapshot(&val),
                 );
             }
 
@@ -1086,9 +1073,9 @@ impl Iterator for ArrayIter {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let mut rank = *at(&self.pos, 0) + 1;
-        while likely(rank != DIMENSION.len + 1) {
+        while rank != DIMENSION.len + 1 {
             let pos = *at(&self.pos, rank as usize);
-            if likely(pos != u8::MAX) {
+            if pos != u8::MAX {
                 *at_mut(&mut self.pos, 0) = rank;
                 return Some(pos);
             }
@@ -1273,9 +1260,9 @@ impl Iterator for ArrayRevIter {
         } else {
             rank = DIMENSION.len;
         }
-        while likely(rank != 0) {
+        while rank != 0 {
             let pos = *at(&self.pos, rank as usize);
-            if likely(pos != u8::MAX) {
+            if pos != u8::MAX {
                 *at_mut(&mut self.pos, 0) = rank;
                 return Some(pos);
             }
@@ -1597,7 +1584,7 @@ mod test {
         leaf1.freeze();
         let leaf2 = Leaf::new();
         leaf2.freeze();
-        assert!(leaf.freeze());
+        leaf.freeze();
         let mut i = 0;
         leaf.distribute(
             |_, _| true,
@@ -1619,7 +1606,7 @@ mod test {
         assert_eq!(leaf.remove_if(&17, &mut |_| true), RemoveResult::Frozen);
         assert!(matches!(leaf.insert(3, 5), InsertResult::Full(..)));
 
-        assert!(leaf.unfreeze());
+        leaf.unfreeze();
         assert!(matches!(leaf.insert(1, 7), InsertResult::Success));
 
         assert_eq!(leaf.remove_if(&1, &mut |_| true), RemoveResult::Success);

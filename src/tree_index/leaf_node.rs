@@ -1,6 +1,6 @@
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::fmt;
-use std::mem::{ManuallyDrop, forget};
+use std::mem::forget;
 use std::ops::{Bound, RangeBounds};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
@@ -603,8 +603,7 @@ where
         let target = unwrap_unchecked(deref_unchecked(full_leaf_ptr));
 
         // The metadata of `target` should be frozen for stable distribution of entries.
-        let frozen = target.freeze();
-        debug_assert!(frozen);
+        target.freeze();
         let exit_guard = ExitGuard::new((), |()| {
             target.unfreeze();
         });
@@ -628,18 +627,14 @@ where
                 if i < boundary {
                     let low_key_leaf =
                         low_key_leaf.get_or_insert_with(|| Owned::new_with(Leaf::new_frozen));
-                    low_key_leaf.insert_unchecked(
-                        ManuallyDrop::into_inner(take_snapshot(k)),
-                        ManuallyDrop::into_inner(take_snapshot(v)),
-                        i,
-                    );
+                    low_key_leaf.insert_unchecked(take_snapshot(k), take_snapshot(v), i);
                     boundary_pos = i;
                 } else {
                     let high_key_leaf =
                         high_key_leaf.get_or_insert_with(|| Owned::new_with(Leaf::new_frozen));
                     high_key_leaf.insert_unchecked(
-                        ManuallyDrop::into_inner(take_snapshot(k)),
-                        ManuallyDrop::into_inner(take_snapshot(v)),
+                        take_snapshot(k),
+                        take_snapshot(v),
                         i - boundary,
                     );
                 }
@@ -666,9 +661,8 @@ where
             let low_key_max = low_key_leaf.key(boundary_pos).clone();
 
             // Unfreeze the leaves; those leaves now take ownership of the copied values.
-            let unfrozen_low = low_key_leaf.unfreeze();
-            let unfrozen_high = high_key_leaf.unfreeze();
-            debug_assert!(unfrozen_low && unfrozen_high);
+            low_key_leaf.unfreeze();
+            high_key_leaf.unfreeze();
 
             low_key_leaf
                 .next
@@ -708,8 +702,7 @@ where
             debug_assert!(released);
         } else {
             // Unfreeze the leaf; it now takes ownership of the copied values.
-            let unfrozen = low_key_leaf.unfreeze();
-            debug_assert!(unfrozen);
+            low_key_leaf.unfreeze();
 
             target.replace_link(
                 |prev_next, next_prev, prev_ptr, next_ptr| {

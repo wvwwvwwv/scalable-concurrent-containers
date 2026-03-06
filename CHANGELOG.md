@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.6.10
+
+* Micro optimization.
+
 3.6.9
 
 * Fix `MSRV` issues: affected versions = `[3.5.2, 3.6.8]`.

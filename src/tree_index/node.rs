@@ -234,7 +234,6 @@ where
     }
 
     /// Splits the current root node.
-    #[inline]
     pub(super) fn split_root(
         root_ptr: RawPtr<Node<K, V>>,
         root: &AtomicRaw<Node<K, V>>,
@@ -275,7 +274,6 @@ where
     /// child, the root is replaced with the child.
     ///
     /// Returns `false` if a conflict is detected.
-    #[inline]
     pub(super) fn cleanup_root<P: LockPager>(
         root: &AtomicRaw<Node<K, V>>,
         pager: &mut P,

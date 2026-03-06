@@ -1,6 +1,5 @@
 use std::cell::UnsafeCell;
 use std::hint::unreachable_unchecked;
-use std::mem::ManuallyDrop;
 use std::pin::{Pin, pin};
 use std::ptr;
 use std::sync::atomic::Ordering;
@@ -55,8 +54,8 @@ pub(crate) const fn unwrap_unchecked<T>(v: Option<T>) -> T {
 
 /// Takes the current snapshot of the value.
 #[inline]
-pub(crate) const fn take_snapshot<T>(v: &T) -> ManuallyDrop<T> {
-    ManuallyDrop::new(unsafe { ptr::from_ref(v).read() })
+pub(crate) const fn take_snapshot<T>(v: &T) -> T {
+    unsafe { ptr::from_ref(v).read() }
 }
 
 /// Gets an [`Owned`] from an [`RawPtr`].

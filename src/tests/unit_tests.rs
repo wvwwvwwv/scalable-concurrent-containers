@@ -221,7 +221,6 @@ mod hashmap {
         assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn capacity_sync() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
@@ -234,7 +233,7 @@ mod hashmap {
                 .is_none()
         );
 
-        let reserved_capacity = 1_048_576_usize;
+        let reserved_capacity = if cfg!(miri) { 4096 } else { 1_048_576_usize };
 
         let reserve = hashmap.reserve(reserved_capacity);
         assert!(reserve.is_some());

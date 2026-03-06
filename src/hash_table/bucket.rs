@@ -198,7 +198,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                 .occupied_bitmap
                 .store(occupied_bitmap, Relaxed);
             let removed = link.data_block.read(entry_ptr.pos as usize);
-            if occupied_bitmap == 0 && TYPE != INDEX {
+            if occupied_bitmap == 0 && (TYPE != INDEX || !needs_drop::<(K, V)>()) {
                 entry_ptr.unlink(&self.metadata.link);
             }
             removed
@@ -947,8 +947,6 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     ///
     /// The associated [`Bucket`] must be locked.
     fn unlink(&mut self, link_head: &AtomicRaw<LinkedBucket<K, V>>) {
-        debug_assert_ne!(TYPE, INDEX);
-
         let prev_link_ptr =
             link_ref(self.link_ptr).map_or(ptr::null_mut(), |link| link.prev_link.load(Acquire));
         let next_link = link_ref(self.link_ptr)
