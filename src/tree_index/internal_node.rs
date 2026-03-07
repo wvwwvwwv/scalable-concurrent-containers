@@ -650,7 +650,7 @@ where
                 let mut boundary_node = None;
                 let mut i = 0;
                 if !target.children.distribute(
-                    |boundary, len| {
+                    |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
                         // large as `2`, and the unbounded child goes to `high_key_node`.
                         if (boundary as usize) < (len + 1) && is_full {
@@ -779,7 +779,7 @@ where
                 let mut boundary_node = None;
                 let mut i = 0;
                 if !target.children.distribute(
-                    |boundary, len| {
+                    |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
                         // large as `2`, and the unbounded child goes to `high_key_node`.
                         if (boundary as usize) < (len + 1) && is_full {

@@ -5,7 +5,7 @@
 
 3.6.10
 
-* Micro optimization.
+* Niche optimization for `TreeIndex::insert`.
 
 3.6.9
 
