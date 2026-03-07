@@ -2,7 +2,6 @@ use std::cmp::Ordering::{Equal, Greater, Less};
 use std::fmt;
 use std::mem::forget;
 use std::ops::{Bound, RangeBounds};
-use std::ptr;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
 use saa::Lock;
@@ -613,22 +612,14 @@ where
         let mut high_key_leaf = None;
         let mut i = 0;
         let mut boundary_pos = 0;
-        let mut target_max_key = None;
         if !target.distribute(
-            |boundary, len, min_entropy| {
-                if !is_full && min_entropy && ptr::eq(full_leaf, &raw const self.unbounded_child) {
-                    // All the values have been inserted in monotonically increasing order.
-                    target_max_key.replace(target.key(boundary).clone());
-                    return false;
-                }
-
+            |boundary, len| {
                 // E.g., `boundary == 2, len == 2`, then `i` can be as large as `1`: `high_key_leaf`
                 // is not needed.
                 if (boundary as usize) < len && is_full {
                     // No space for new leaves.
                     return false;
                 }
-
                 true
             },
             |k, v, _, boundary| {
@@ -650,32 +641,6 @@ where
                 i += 1;
             },
         ) {
-            if let Some(key) = target_max_key {
-                // Niche optimization for low entropy input patterns.
-                let new_leaf = Owned::new_with(Leaf::new);
-                new_leaf.lock.lock_sync();
-                let new_leaf_ptr = new_leaf.into_raw();
-                let new_leaf = unwrap_unchecked(deref_unchecked(new_leaf_ptr));
-                target.update_link(
-                    |_, next_prev, _, next_ptr, target_next| {
-                        new_leaf
-                            .prev
-                            .store(ptr::from_ref(target).cast_mut(), Relaxed);
-                        new_leaf.next.store(next_ptr.cast_mut(), Relaxed);
-                        target_next.store(ptr::from_ref(new_leaf).cast_mut(), Release);
-                        if let Some(next_prev) = next_prev {
-                            next_prev.store(ptr::from_ref(new_leaf).cast_mut(), Release);
-                        }
-                        // From here, `Iter` can reach the new leaf.
-                    },
-                    guard,
-                );
-                let result = self.children.insert(key, AtomicRaw::new(full_leaf_ptr));
-                debug_assert!(matches!(result, InsertResult::Success));
-                self.unbounded_child.store(new_leaf_ptr, Release);
-                new_leaf.lock.release_lock();
-                return Ok(true);
-            }
             return Ok(false);
         }
 
@@ -708,8 +673,8 @@ where
             let high_key_leaf_lock = &high_key_leaf.get_guarded_ref(guard).lock;
             high_key_leaf_lock.lock_sync();
 
-            target.update_link(
-                |prev_next, next_prev, prev_ptr, next_ptr, _| {
+            target.replace_link(
+                |prev_next, next_prev, prev_ptr, next_ptr| {
                     low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
                     high_key_leaf.next.store(next_ptr.cast_mut(), Relaxed);
                     if let Some(prev_next) = prev_next {
@@ -739,8 +704,8 @@ where
             // Unfreeze the leaf; it now takes ownership of the copied values.
             low_key_leaf.unfreeze();
 
-            target.update_link(
-                |prev_next, next_prev, prev_ptr, next_ptr, _| {
+            target.replace_link(
+                |prev_next, next_prev, prev_ptr, next_ptr| {
                     low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
                     low_key_leaf.next.store(next_ptr.cast_mut(), Relaxed);
                     if let Some(prev_next) = prev_next {
