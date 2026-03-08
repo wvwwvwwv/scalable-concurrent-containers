@@ -627,8 +627,8 @@ where
                 if i < boundary {
                     let low_key_leaf =
                         low_key_leaf.get_or_insert_with(|| Owned::new_with(Leaf::new_frozen));
-                    low_key_leaf.insert_unchecked(take_snapshot(k), take_snapshot(v), i);
-                    boundary_pos = i;
+                    boundary_pos =
+                        low_key_leaf.insert_unchecked(take_snapshot(k), take_snapshot(v), i);
                 } else {
                     let high_key_leaf =
                         high_key_leaf.get_or_insert_with(|| Owned::new_with(Leaf::new_frozen));
@@ -994,6 +994,10 @@ mod test {
             match result.unwrap() {
                 InsertResult::Success => {
                     assert_eq!(leaf_node.search_entry(&k, &guard), Some((&k, &k)));
+                    assert_eq!(
+                        leaf_node.search_entry(&(k / 2), &guard),
+                        Some((&(k / 2), &(k / 2)))
+                    );
                 }
                 InsertResult::Duplicate(..) => unreachable!(),
                 InsertResult::Full(_, _) => {

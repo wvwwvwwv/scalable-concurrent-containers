@@ -407,21 +407,30 @@ impl<K, V> Array<K, V> {
     /// leaf is frozen.
     ///
     /// `rank` is calculated as `pos + 1`.
+    #[allow(clippy::cast_possible_truncation)]
     #[inline]
-    pub(super) fn insert_unchecked(&self, key: K, val: V, pos: u8) {
+    pub(super) fn insert_unchecked(&self, key: K, val: V, pos: u8) -> u8 {
         debug_assert!(pos < DIMENSION.len);
 
-        self.data_block.write(pos as usize, key, val);
-        self.bitmap
-            .store(self.bitmap.load(Relaxed) | (1 << pos), Relaxed);
+        let rank = pos + 1;
+        let bitmap = self.bitmap.load(Relaxed);
+        let mut reserved_pos = (bitmap | DIMENSION.priority_slot_mask).trailing_ones() as u8;
+        if reserved_pos == DIMENSION.len {
+            reserved_pos = bitmap.trailing_ones() as u8;
+        }
+        debug_assert!(reserved_pos < DIMENSION.len);
+
+        self.data_block.write(reserved_pos as usize, key, val);
+        self.bitmap.store(bitmap | (1 << reserved_pos), Relaxed);
 
         let metadata = self.metadata.load(Relaxed);
         debug_assert!(Dimension::is_frozen(metadata));
 
         self.metadata.store(
-            metadata | ((pos as usize + 1) << (pos * DIMENSION.bit_len)),
+            metadata | ((rank as usize) << (reserved_pos * DIMENSION.bit_len)),
             Release,
         );
+        reserved_pos
     }
 
     /// Removes the entry at the specified position without checking the metadata.
@@ -1578,7 +1587,11 @@ mod test {
     fn special() {
         let leaf: Leaf<usize, usize> = Leaf::new();
         assert!(matches!(leaf.insert(11, 17), InsertResult::Success));
-        assert!(matches!(leaf.insert(17, 11), InsertResult::Success));
+        assert!(matches!(leaf.insert(19, 17), InsertResult::Success));
+        assert!(matches!(leaf.insert(32, 17), InsertResult::Success));
+        assert!(matches!(leaf.insert(20, 17), InsertResult::Success));
+        assert!(matches!(leaf.insert(1, 17), InsertResult::Success));
+        assert!(matches!(leaf.insert(0, 17), InsertResult::Success));
 
         let leaf1 = Leaf::new();
         leaf1.freeze();
@@ -1588,26 +1601,27 @@ mod test {
         let mut i = 0;
         leaf.distribute(
             |_, _| true,
-            |k, v, _, b| {
-                if i < b {
+            |k, v, _, _| {
+                if *k < 20 {
                     leaf1.insert_unchecked(*k, *v, i);
                 } else {
-                    leaf2.insert_unchecked(*k, *v, i - b);
+                    leaf2.insert_unchecked(*k, *v, i - 4);
                 }
                 i += 1;
             },
         );
         leaf1.unfreeze();
         leaf2.unfreeze();
-        assert_eq!(leaf1.search_entry(&11), Some((&11, &17)));
-        assert_eq!(leaf1.search_entry(&17), Some((&17, &11)));
-        assert!(leaf2.is_empty());
+        assert_eq!(leaf1.search_entry(&0), Some((&0, &17)));
+        assert_eq!(leaf1.search_entry(&1), Some((&1, &17)));
+        assert_eq!(leaf2.search_entry(&20), Some((&20, &17)));
+        assert_eq!(leaf2.search_entry(&32), Some((&32, &17)));
         assert!(matches!(leaf.insert(1, 7), InsertResult::Full(..)));
         assert_eq!(leaf.remove_if(&17, &mut |_| true), RemoveResult::Frozen);
         assert!(matches!(leaf.insert(3, 5), InsertResult::Full(..)));
 
         leaf.unfreeze();
-        assert!(matches!(leaf.insert(1, 7), InsertResult::Success));
+        assert!(matches!(leaf.insert(3, 7), InsertResult::Success));
 
         assert_eq!(leaf.remove_if(&1, &mut |_| true), RemoveResult::Success);
 
@@ -1622,11 +1636,8 @@ mod test {
                 |_, _, entry, removed| -> Result<(), ()> {
                     if removed {
                         assert_eq!(*entry.unwrap().0, 1);
-                        assert_eq!(*entry.unwrap().1, 7);
                         invalid += 1;
-                    } else if let Some((k, v)) = entry {
-                        assert!(*k == 11 || *k == 17);
-                        assert!(*v == 11 || *v == 17);
+                    } else if entry.is_some() {
                         valid += 1;
                     }
                     Ok(())
@@ -1635,10 +1646,14 @@ mod test {
             .is_ok()
         );
         assert_eq!(invalid, 1);
-        assert_eq!(valid, 2);
+        assert_eq!(valid, 6);
 
-        assert_eq!(leaf.remove_if(&17, &mut |_| true), RemoveResult::Success);
-        assert_eq!(leaf.remove_if(&11, &mut |_| true), RemoveResult::Retired);
+        assert_eq!(leaf.remove_if(&0, &mut |_| true), RemoveResult::Success);
+        assert_eq!(leaf.remove_if(&3, &mut |_| true), RemoveResult::Success);
+        assert_eq!(leaf.remove_if(&11, &mut |_| true), RemoveResult::Success);
+        assert_eq!(leaf.remove_if(&19, &mut |_| true), RemoveResult::Success);
+        assert_eq!(leaf.remove_if(&20, &mut |_| true), RemoveResult::Success);
+        assert_eq!(leaf.remove_if(&32, &mut |_| true), RemoveResult::Retired);
 
         assert!(matches!(leaf.insert(5, 3), InsertResult::Full(..)));
     }

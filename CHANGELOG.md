@@ -5,7 +5,7 @@
 
 3.6.10
 
-* Micro optimization.
+* `TreeIndex` general optimization.
 
 3.6.9
 
