@@ -5,7 +5,7 @@
 
 3.6.10
 
-* `TreeIndex` general optimization.
+* Semi-randomize entry slot positions in `TreeIndex` to reduce the average number of key comparison operations.
 
 3.6.9
 

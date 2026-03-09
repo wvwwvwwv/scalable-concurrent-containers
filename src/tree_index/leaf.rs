@@ -54,11 +54,7 @@ pub struct Dimension {
     /// Length of an [`Array`].
     pub len: u8,
     /// Number of bits required per entry metadata.
-    pub bit_len: u8,
-    /// Bitmask to priorities a range of slots when inserting values.
-    pub priority_slot_mask: u32,
-    /// Priority slot bit range in the array metadata.
-    pub priority_slot_bit_range: (u32, u32),
+    pub bits: u8,
 }
 
 /// Insertion result.
@@ -406,31 +402,26 @@ impl<K, V> Array<K, V> {
     /// Inserts a key-value pair at the specified position without checking the metadata when the
     /// leaf is frozen.
     ///
-    /// `rank` is calculated as `pos + 1`.
-    #[allow(clippy::cast_possible_truncation)]
+    /// `rank` is calculated as `bitmap_pos + 1`.
     #[inline]
-    pub(super) fn insert_unchecked(&self, key: K, val: V, pos: u8) -> u8 {
+    pub(super) fn insert_unchecked(&self, key: K, val: V, bitmap_pos: u8) -> u8 {
+        debug_assert!(bitmap_pos < DIMENSION.len);
+
+        let pos = DIMENSION.slot_pos(bitmap_pos);
         debug_assert!(pos < DIMENSION.len);
 
-        let rank = pos + 1;
-        let bitmap = self.bitmap.load(Relaxed);
-        let mut reserved_pos = (bitmap | DIMENSION.priority_slot_mask).trailing_ones() as u8;
-        if reserved_pos == DIMENSION.len {
-            reserved_pos = bitmap.trailing_ones() as u8;
-        }
-        debug_assert!(reserved_pos < DIMENSION.len);
-
-        self.data_block.write(reserved_pos as usize, key, val);
-        self.bitmap.store(bitmap | (1 << reserved_pos), Relaxed);
+        self.data_block.write(pos as usize, key, val);
+        self.bitmap
+            .store(self.bitmap.load(Relaxed) | (1 << bitmap_pos), Relaxed);
 
         let metadata = self.metadata.load(Relaxed);
         debug_assert!(Dimension::is_frozen(metadata));
 
         self.metadata.store(
-            metadata | ((rank as usize) << (reserved_pos * DIMENSION.bit_len)),
+            metadata | ((bitmap_pos as usize + 1) << (pos * DIMENSION.bits)),
             Release,
         );
-        reserved_pos
+        pos
     }
 
     /// Removes the entry at the specified position without checking the metadata.
@@ -497,7 +488,8 @@ impl<K, V> Array<K, V> {
         mut dist: F,
     ) -> bool {
         let metadata = self.metadata.load(Acquire);
-        let (boundary, len) = Self::optimal_boundary(metadata);
+        let bitmap = self.bitmap.load(Relaxed);
+        let (boundary, len) = Self::optimal_boundary(metadata, bitmap);
         if !prepare(boundary, len) {
             // Do nothing if the preparation fails.
             return false;
@@ -529,7 +521,7 @@ impl<K, V> Array<K, V> {
                 if rank != 0 {
                     f(pos, &mut context);
                 }
-                mutable_metadata >>= DIMENSION.bit_len;
+                mutable_metadata >>= DIMENSION.bits;
             }
         }
     }
@@ -550,13 +542,11 @@ impl<K, V> Array<K, V> {
             Dimension::is_frozen(metadata),
             Dimension::is_retired(metadata),
         ) {
-            let mut mutable_metadata = metadata & (!Dimension::state_mask());
             let mut bitmap = self.bitmap.load(Relaxed);
-            for pos in 0..DIMENSION.len {
-                if mutable_metadata == 0 && bitmap == 0 {
-                    break;
-                }
-                let rank = DIMENSION.rank_first(mutable_metadata);
+            let mut bitmap_pos = 0;
+            while bitmap != 0 {
+                let pos = DIMENSION.slot_pos(bitmap_pos);
+                let rank = DIMENSION.rank_at(metadata, pos);
                 if (bitmap & 1) == 0 {
                     f(pos, rank, None, false)?;
                 } else {
@@ -567,8 +557,8 @@ impl<K, V> Array<K, V> {
                         f(pos, rank, Some(entry), false)?;
                     }
                 }
+                bitmap_pos += 1;
                 bitmap >>= 1;
-                mutable_metadata >>= DIMENSION.bit_len;
             }
         }
         Ok(())
@@ -589,33 +579,27 @@ impl<K, V> Array<K, V> {
     /// - Returns 6 for `rank = [1, 2, 3, 4, 5, 6, 7]`.
     /// - Returns 1 for `rank = [7, 6, 5, 4, 3, 2, 1]`.
     #[inline]
-    const fn optimal_boundary(mut metadata: usize) -> (u8, usize) {
+    const fn optimal_boundary(metadata: usize, mut bitmap: u32) -> (u8, usize) {
         let mut boundary = DIMENSION.len;
         let mut prev_rank = 0;
         let mut len = 0;
-
-        // Need to switch the priority bit range with the other part.
-        //
-        // `[up]0b_0111_0011_[u:8/lp]010_[l:5/mp]_10000`: `0b_[up]0111_0011_[mp]_10000_[lp]010`
-        metadata &= !Dimension::state_mask();
-        let (lower_boundary, upper_boundary) = DIMENSION.priority_slot_bit_range;
-        let lower_part_bit_len = upper_boundary - lower_boundary;
-        let lower_part = (metadata >> lower_boundary) & ((1 << lower_part_bit_len) - 1);
-        let middle_part = (metadata & ((1 << lower_boundary) - 1)) << lower_part_bit_len;
-        let upper_part = metadata & (!((1 << upper_boundary) - 1));
-        metadata = upper_part | middle_part | lower_part;
-        while metadata != 0 {
-            let rank = DIMENSION.rank_first(metadata);
-            if rank != 0 {
-                len += 1;
-                if prev_rank >= rank {
-                    boundary -= 1;
-                } else if prev_rank != 0 {
-                    boundary += 1;
+        let mut bitmap_pos = 0;
+        while bitmap != 0 {
+            if (bitmap & 1) == 1 {
+                let pos = DIMENSION.slot_pos(bitmap_pos);
+                let rank = DIMENSION.rank_at(metadata, pos);
+                if rank != 0 {
+                    len += 1;
+                    if prev_rank >= rank {
+                        boundary -= 1;
+                    } else if prev_rank != 0 {
+                        boundary += 1;
+                    }
+                    prev_rank = rank;
                 }
-                prev_rank = rank;
             }
-            metadata >>= DIMENSION.bit_len;
+            bitmap_pos += 1;
+            bitmap >>= 1;
         }
 
         let min = DIMENSION.len / 2 + 1;
@@ -644,7 +628,7 @@ impl<K, V> Array<K, V> {
                 *at_mut(&mut index, rank as usize) = pos;
             }
             pos += 1;
-            mutable_metadata >>= DIMENSION.bit_len;
+            mutable_metadata >>= DIMENSION.bits;
         }
         index
     }
@@ -658,12 +642,12 @@ where
     /// Inserts a key-value pair.
     #[inline]
     pub(super) fn insert(&self, key: K, val: V) -> InsertResult<K, V> {
-        let mut reserved_pos = DIMENSION.len;
+        let mut bitmap_pos = DIMENSION.len;
         let mut metadata = self.metadata.load(Acquire);
         loop {
             if (metadata & Dimension::state_mask()) != 0 {
-                if reserved_pos != DIMENSION.len {
-                    self.bitmap.fetch_and(!(1 << reserved_pos), Release);
+                if bitmap_pos != DIMENSION.len {
+                    self.bitmap.fetch_and(!(1 << bitmap_pos), Release);
                 }
                 return InsertResult::Full(key, val);
             }
@@ -682,51 +666,49 @@ where
                         Ordering::Less => max_min_rank = max_min_rank.max(rank),
                         Ordering::Greater => {
                             min_max_rank = min_max_rank.min(rank);
-                            new_metadata += 1 << (pos * DIMENSION.bit_len);
+                            new_metadata += 1 << (pos * DIMENSION.bits);
                         }
                         Ordering::Equal => {
-                            if reserved_pos != DIMENSION.len {
-                                self.bitmap.fetch_and(!(1 << reserved_pos), Release);
+                            if bitmap_pos != DIMENSION.len {
+                                self.bitmap.fetch_and(!(1 << bitmap_pos), Release);
                             }
                             return InsertResult::Duplicate(key, val);
                         }
                     }
                 } else if rank > min_max_rank {
-                    new_metadata += 1 << (pos * DIMENSION.bit_len);
+                    new_metadata += 1 << (pos * DIMENSION.bits);
                 }
-                mutable_metadata >>= DIMENSION.bit_len;
+                mutable_metadata >>= DIMENSION.bits;
             }
 
-            if reserved_pos == DIMENSION.len {
+            let pos = if bitmap_pos == DIMENSION.len {
                 // `Acquire` is needed to synchronize with previous failed insertion attempts.
                 #[allow(clippy::cast_possible_truncation)]
                 if self
                     .bitmap
                     .fetch_update(AcqRel, Acquire, |bitmap| {
-                        reserved_pos =
-                            (bitmap | DIMENSION.priority_slot_mask).trailing_ones() as u8;
-                        if reserved_pos == DIMENSION.len {
-                            reserved_pos = bitmap.trailing_ones() as u8;
-                            if reserved_pos == DIMENSION.len {
-                                return None;
-                            }
+                        bitmap_pos = bitmap.trailing_ones() as u8;
+                        if bitmap_pos == DIMENSION.len {
+                            return None;
                         }
-                        Some(bitmap | (1 << reserved_pos))
+                        Some(bitmap | (1 << bitmap_pos))
                     })
                     .is_err()
                 {
                     return InsertResult::Full(key, val);
                 }
+                debug_assert!(bitmap_pos < DIMENSION.len);
 
                 // Write the key and value into the data block.
-                self.data_block.write(
-                    reserved_pos as usize,
-                    take_snapshot(&key),
-                    take_snapshot(&val),
-                );
-            }
+                let pos = DIMENSION.slot_pos(bitmap_pos);
+                self.data_block
+                    .write(pos as usize, take_snapshot(&key), take_snapshot(&val));
+                pos
+            } else {
+                DIMENSION.slot_pos(bitmap_pos)
+            };
 
-            new_metadata |= (max_min_rank as usize + 1) << (reserved_pos * DIMENSION.bit_len);
+            new_metadata |= (max_min_rank as usize + 1) << (pos * DIMENSION.bits);
             if let Err(current_metadata) =
                 self.metadata
                     .compare_exchange(metadata, new_metadata, AcqRel, Acquire)
@@ -783,7 +765,7 @@ where
                     self.remove_unchecked(self.metadata.load(Acquire), pos);
                 }
             }
-            mutable_metadata >>= DIMENSION.bit_len;
+            mutable_metadata >>= DIMENSION.bits;
         }
     }
 
@@ -840,7 +822,7 @@ where
                     Ordering::Equal => return (Some(self.val(pos)), metadata),
                 }
             }
-            mutable_metadata >>= DIMENSION.bit_len;
+            mutable_metadata >>= DIMENSION.bits;
         }
         (
             (min_max_pos != DIMENSION.len).then(|| self.val(min_max_pos)),
@@ -870,7 +852,7 @@ where
                     Ordering::Equal => return Some(pos),
                 }
             }
-            mutable_metadata >>= DIMENSION.bit_len;
+            mutable_metadata >>= DIMENSION.bits;
         }
         None
     }
@@ -920,21 +902,19 @@ impl<K, V> Drop for Array<K, V> {
             let metadata = self.metadata.load(Acquire);
             let is_frozen = Dimension::is_frozen(metadata);
             let mut bitmap = self.bitmap.load(Relaxed);
-            let mut mutable_metadata = metadata & (!Dimension::state_mask());
-            for pos in 0..DIMENSION.len {
-                if mutable_metadata == 0 && bitmap == 0 {
-                    break;
-                }
+            let mut bitmap_pos = 0;
+            while bitmap != 0 {
                 if (bitmap & 1) == 1 {
-                    let rank = DIMENSION.rank_first(mutable_metadata);
+                    let pos = DIMENSION.slot_pos(bitmap_pos);
+                    let rank = DIMENSION.rank_at(metadata, pos);
                     if !is_frozen || rank == 0 {
                         // `self` being frozen means that reachable values have copied to another
                         // array, and they should not be dropped here.
                         self.data_block.drop_in_place(pos as usize);
                     }
                 }
+                bitmap_pos += 1;
                 bitmap >>= 1;
-                mutable_metadata >>= DIMENSION.bit_len;
             }
         }
     }
@@ -974,14 +954,30 @@ impl Dimension {
     /// Returns a bit mask for an entry.
     #[inline]
     const fn rank_mask(self, pos: u8) -> usize {
-        ((1_usize << self.bit_len) - 1) << (pos * self.bit_len)
+        ((1_usize << self.bits) - 1) << (pos * self.bits)
     }
 
     /// Returns the rank of the first entry.
     #[allow(clippy::cast_possible_truncation)]
     #[inline]
     const fn rank_first(self, metadata: usize) -> u8 {
-        (metadata % (1_usize << self.bit_len)) as u8
+        (metadata % (1_usize << self.bits)) as u8
+    }
+
+    /// Returns the rank of the entry at the position.
+    #[inline]
+    const fn rank_at(self, metadata: usize, pos: u8) -> u8 {
+        self.rank_first(metadata >> (pos * self.bits))
+    }
+
+    /// Returns the slot position corresponding to the bitmap position.
+    #[inline]
+    const fn slot_pos(self, bitmap_pos: u8) -> u8 {
+        let unit_len = self.bits.next_power_of_two();
+        if self.len > 4 && bitmap_pos < self.len - self.len % unit_len {
+            return (bitmap_pos - bitmap_pos % unit_len) + (bitmap_pos + 1) % unit_len;
+        }
+        bitmap_pos
     }
 }
 
@@ -998,36 +994,12 @@ impl Dimension {
 ///
 /// Therefore, when `U = 64 => M = 15 / B = 4`, and `U = 32 => M = 7 / B = 3`.
 pub const DIMENSION: Dimension = match usize::BITS / 8 {
-    1 => Dimension {
-        len: 2,
-        bit_len: 2,
-        priority_slot_mask: 0b11,
-        priority_slot_bit_range: (0, 0),
-    },
-    2 => Dimension {
-        len: 4,
-        bit_len: 3,
-        priority_slot_mask: 0b1111,
-        priority_slot_bit_range: (0, 0),
-    },
-    4 => Dimension {
-        len: 7,
-        bit_len: 4, // `3` is sufficient, but `4` is more efficient.
-        priority_slot_mask: 0b111_0001,
-        priority_slot_bit_range: (4, 16),
-    },
-    8 => Dimension {
-        len: 15,
-        bit_len: 4,
-        priority_slot_mask: 0b111_1111_0000_0001,
-        priority_slot_bit_range: (4, 32),
-    },
-    _ => Dimension {
-        len: 25,
-        bit_len: 5,
-        priority_slot_mask: 0b1_1111_1111_1111_0000_0000_0001,
-        priority_slot_bit_range: (5, 60),
-    },
+    1 => Dimension { len: 2, bits: 2 },
+    2 => Dimension { len: 4, bits: 3 },
+    // `bits = 3` is sufficient, but `4` is more efficient.
+    4 => Dimension { len: 7, bits: 4 },
+    8 => Dimension { len: 15, bits: 4 },
+    _ => Dimension { len: 25, bits: 5 },
 };
 
 impl ArrayIter {
@@ -1546,7 +1518,10 @@ mod test {
             assert!(matches!(leaf.insert(i, i), InsertResult::Success));
         }
         assert_eq!(
-            Array::<usize, usize>::optimal_boundary(leaf.metadata.load(Relaxed)),
+            Array::<usize, usize>::optimal_boundary(
+                leaf.metadata.load(Relaxed),
+                leaf.bitmap.load(Relaxed)
+            ),
             (DIMENSION.len - 1, DIMENSION.len as usize)
         );
 
@@ -1555,7 +1530,10 @@ mod test {
             assert!(matches!(leaf.insert(i, i), InsertResult::Success));
         }
         assert_eq!(
-            Array::<usize, usize>::optimal_boundary(leaf.metadata.load(Relaxed)),
+            Array::<usize, usize>::optimal_boundary(
+                leaf.metadata.load(Relaxed),
+                leaf.bitmap.load(Relaxed)
+            ),
             (1, DIMENSION.len as usize)
         );
 
@@ -1572,12 +1550,18 @@ mod test {
         }
         if usize::BITS == 32 {
             assert_eq!(
-                Array::<usize, usize>::optimal_boundary(leaf.metadata.load(Relaxed)),
+                Array::<usize, usize>::optimal_boundary(
+                    leaf.metadata.load(Relaxed),
+                    leaf.bitmap.load(Relaxed)
+                ),
                 (4, DIMENSION.len as usize)
             );
         } else {
             assert_eq!(
-                Array::<usize, usize>::optimal_boundary(leaf.metadata.load(Relaxed)),
+                Array::<usize, usize>::optimal_boundary(
+                    leaf.metadata.load(Relaxed),
+                    leaf.bitmap.load(Relaxed)
+                ),
                 (8, DIMENSION.len as usize)
             );
         }
