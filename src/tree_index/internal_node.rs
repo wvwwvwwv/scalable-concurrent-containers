@@ -648,9 +648,8 @@ where
                 let mut low_key_node = None;
                 let mut high_key_node = None;
                 let mut boundary_node = None;
-                let mut i = 0;
                 if !target.children.distribute(
-                    |boundary, len| {
+                    |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
                         // large as `2`, and the unbounded child goes to `high_key_node`.
                         if (boundary as usize) < (len + 1) && is_full {
@@ -658,18 +657,8 @@ where
                         }
                         true
                     },
-                    |k, v, pos, boundary| {
-                        if deref_unchecked(v.load(Acquire, guard)).is_some_and(Node::is_retired) {
-                            // See `post_remove` for this operation ordering.
-                            let result = target
-                                .children
-                                .remove_unchecked(target.children.metadata(), pos);
-                            debug_assert_ne!(result, RemoveResult::Fail);
-                            let v_ptr = v.load(Acquire, guard);
-                            v.store(RawPtr::null(), Release);
-                            drop(get_owned(v_ptr));
-                            return;
-                        } else if i < boundary {
+                    |k, v, boundary, i| {
+                        if i < boundary {
                             let low_key_internal_node = low_key_node.get_or_insert_with(|| {
                                 Owned::new_with(Node::new_internal_node_frozen)
                             });
@@ -709,7 +698,6 @@ where
                                 i - boundary,
                             );
                         }
-                        i += 1;
                     },
                 ) {
                     return Ok(false);
@@ -777,9 +765,8 @@ where
                 let mut low_key_node = None;
                 let mut high_key_node = None;
                 let mut boundary_node = None;
-                let mut i = 0;
                 if !target.children.distribute(
-                    |boundary, len| {
+                    |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
                         // large as `2`, and the unbounded child goes to `high_key_node`.
                         if (boundary as usize) < (len + 1) && is_full {
@@ -787,7 +774,7 @@ where
                         }
                         true
                     },
-                    |k, v, _, boundary| {
+                    |k, v, boundary, i| {
                         if i < boundary {
                             let low_key_node = low_key_node
                                 .get_or_insert_with(|| Owned::new_with(Node::new_leaf_node_frozen));
@@ -821,7 +808,6 @@ where
                                 i - boundary,
                             );
                         }
-                        i += 1;
                     },
                 ) {
                     return Ok(false);

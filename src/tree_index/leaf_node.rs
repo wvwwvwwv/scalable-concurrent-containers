@@ -2,13 +2,16 @@ use std::cmp::Ordering::{Equal, Greater, Less};
 use std::fmt;
 use std::mem::forget;
 use std::ops::{Bound, RangeBounds};
+use std::ptr::from_ref;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
 use saa::Lock;
 use sdd::{AtomicRaw, Owned, RawPtr};
 
 use super::Leaf;
-use super::leaf::{Array, ArrayIter, InsertResult, Iter, RemoveResult, RevIter, range_contains};
+use super::leaf::{
+    Array, ArrayIter, DIMENSION, InsertResult, Iter, RemoveResult, RevIter, range_contains,
+};
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
 use crate::utils::{LockPager, deref_unchecked, get_owned, take_snapshot, unwrap_unchecked};
@@ -368,7 +371,7 @@ where
                                 return Ok(insert_result);
                             }
                             InsertResult::Full(k, v) => {
-                                match self.split_leaf(child_ptr, child, pager, guard) {
+                                match self.split_leaf(child_ptr, child, None, pager, guard) {
                                     Ok(true) => {
                                         key = k;
                                         val = v;
@@ -396,7 +399,13 @@ where
                         return Ok(insert_result);
                     }
                     InsertResult::Full(k, v) => {
-                        match self.split_leaf(unbounded_ptr, &self.unbounded_child, pager, guard) {
+                        match self.split_leaf(
+                            unbounded_ptr,
+                            &self.unbounded_child,
+                            Some(&k),
+                            pager,
+                            guard,
+                        ) {
                             Ok(true) => {
                                 key = k;
                                 val = v;
@@ -580,6 +589,7 @@ where
         &self,
         full_leaf_ptr: RawPtr<Leaf<K, V>>,
         full_leaf: &AtomicRaw<Leaf<K, V>>,
+        key: Option<&K>,
         pager: &mut P,
         guard: &Guard,
     ) -> Result<bool, ()> {
@@ -610,19 +620,28 @@ where
 
         let mut low_key_leaf = None;
         let mut high_key_leaf = None;
-        let mut i = 0;
         let mut boundary_pos = 0;
-        if !target.distribute(
-            |boundary, len| {
+        let mut downgrade_target = false;
+
+        let distributed = target.distribute(
+            |boundary, len, ordered| {
                 // E.g., `boundary == 2, len == 2`, then `i` can be as large as `1`: `high_key_leaf`
                 // is not needed.
                 if (boundary as usize) < len && is_full {
                     // No space for new leaves.
                     return false;
+                } else if ordered {
+                    debug_assert!(!is_full);
+                    if key.is_some_and(|k| target.key(DIMENSION.ideal_max_key_pos()) < k) {
+                        // Heuristics to avoid a leaf split.
+                        downgrade_target = true;
+                        return false;
+                    }
                 }
+
                 true
             },
-            |k, v, _, boundary| {
+            |k, v, boundary, i| {
                 // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
                 if i < boundary {
                     let low_key_leaf =
@@ -638,9 +657,37 @@ where
                         i - boundary,
                     );
                 }
-                i += 1;
             },
-        ) {
+        );
+
+        if downgrade_target {
+            // Heuristics based on the assumption that the input data is ordered if the current
+            // input is larger than the maximum key of the full leaf and entries in the full leaf
+            // are perfectly ordered.
+            let max_key = target.key(DIMENSION.ideal_max_key_pos()).clone();
+            let new_leaf_ptr = Owned::new_with(Leaf::new).into_raw();
+            let new_leaf = unwrap_unchecked(deref_unchecked(new_leaf_ptr));
+            new_leaf.prev.store(from_ref(target).cast_mut(), Relaxed);
+            new_leaf.lock.lock_sync();
+
+            target.update_link(
+                |_, next_prev, _, next_ptr, target_next| {
+                    new_leaf.next.store(next_ptr.cast_mut(), Relaxed);
+                    target_next.store(from_ref(new_leaf).cast_mut(), Release);
+                    if let Some(next_prev) = next_prev {
+                        next_prev.store(from_ref(new_leaf).cast_mut(), Release);
+                    }
+                },
+                guard,
+            );
+            let result = self.children.insert(max_key, AtomicRaw::new(full_leaf_ptr));
+            debug_assert!(matches!(result, InsertResult::Success));
+
+            self.unbounded_child.store(new_leaf_ptr, Release);
+            let released = new_leaf.lock.release_lock();
+            debug_assert!(released);
+            return Ok(true);
+        } else if !distributed {
             return Ok(false);
         }
 
@@ -673,8 +720,8 @@ where
             let high_key_leaf_lock = &high_key_leaf.get_guarded_ref(guard).lock;
             high_key_leaf_lock.lock_sync();
 
-            target.replace_link(
-                |prev_next, next_prev, prev_ptr, next_ptr| {
+            target.update_link(
+                |prev_next, next_prev, prev_ptr, next_ptr, _| {
                     low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
                     high_key_leaf.next.store(next_ptr.cast_mut(), Relaxed);
                     if let Some(prev_next) = prev_next {
@@ -683,7 +730,6 @@ where
                     if let Some(next_prev) = next_prev {
                         next_prev.store(high_key_leaf.as_ptr().cast_mut(), Release);
                     }
-                    // From here, `Iter` can reach the new leaf.
                 },
                 guard,
             );
@@ -704,8 +750,8 @@ where
             // Unfreeze the leaf; it now takes ownership of the copied values.
             low_key_leaf.unfreeze();
 
-            target.replace_link(
-                |prev_next, next_prev, prev_ptr, next_ptr| {
+            target.update_link(
+                |prev_next, next_prev, prev_ptr, next_ptr, _| {
                     low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
                     low_key_leaf.next.store(next_ptr.cast_mut(), Relaxed);
                     if let Some(prev_next) = prev_next {
@@ -714,7 +760,6 @@ where
                     if let Some(next_prev) = next_prev {
                         next_prev.store(low_key_leaf.as_ptr().cast_mut(), Release);
                     }
-                    // From here, `Iter` can reach the new leaf.
                 },
                 guard,
             );

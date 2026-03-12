@@ -180,14 +180,15 @@ impl<K, V> Leaf<K, V> {
         }
     }
 
-    /// Replaces itself in the linked list with others as defined in the specified closure.
+    /// Updates the linked list state around this entry.
     #[inline]
-    pub(super) fn replace_link<
+    pub(super) fn update_link<
         F: FnOnce(
             Option<&AtomicPtr<Self>>,
             Option<&AtomicPtr<Self>>,
             *const Leaf<K, V>,
             *const Leaf<K, V>,
+            &AtomicPtr<Self>,
         ),
     >(
         &self,
@@ -228,6 +229,7 @@ impl<K, V> Leaf<K, V> {
                 next.map(|n| &n.prev),
                 prev_ptr,
                 next_ptr,
+                &self.next,
             );
         }
 
@@ -246,8 +248,8 @@ impl<K, V> Leaf<K, V> {
     /// Deletes itself from the linked list.
     #[inline]
     pub(super) fn unlink(&self, guard: &Guard) {
-        self.replace_link(
-            |prev_next, next_prev, prev_ptr, next_ptr| {
+        self.update_link(
+            |prev_next, next_prev, prev_ptr, next_ptr, _| {
                 // `self`, on the other hand, keeps its pointers.
                 if let Some(prev_next) = prev_next {
                     prev_next.store(next_ptr.cast_mut(), Release);
@@ -482,20 +484,22 @@ impl<K, V> Array<K, V> {
     /// the key, the second argument is the value, the third argument is the position, and the
     /// fourth argument is the boundary.
     #[inline]
-    pub(super) fn distribute<P: FnOnce(u8, usize) -> bool, F: FnMut(&K, &V, u8, u8)>(
+    pub(super) fn distribute<P: FnOnce(u8, usize, bool) -> bool, F: FnMut(&K, &V, u8, u8)>(
         &self,
         prepare: P,
         mut dist: F,
     ) -> bool {
         let metadata = self.metadata.load(Acquire);
         let bitmap = self.bitmap.load(Relaxed);
-        let (boundary, len) = Self::optimal_boundary(metadata, bitmap);
-        if !prepare(boundary, len) {
+        let (boundary, len, ordered) = Self::optimal_boundary(metadata, bitmap);
+        if !prepare(boundary, len, ordered) {
             // Do nothing if the preparation fails.
             return false;
         }
-        for pos in ArrayIter::with_metadata(metadata) {
-            dist(self.key(pos), self.val(pos), pos, boundary);
+
+        for (i, pos) in ArrayIter::with_metadata(metadata).enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            dist(self.key(pos), self.val(pos), boundary, i as u8);
         }
         true
     }
@@ -567,19 +571,25 @@ impl<K, V> Array<K, V> {
     /// Returns the recommended number of entries that the left-side array should store when an
     /// [`Array`] is split, and the number of valid entries in the [`Array`].
     ///
+    /// Returns `true` as the third result value when all the entries are ordered.
+    ///
     /// Returns a number in `[1, len)` that represents the recommended number of entries in
     /// the left-side node. The number is calculated as follows for each adjacent slot:
     /// - Initial `score = len`.
-    /// - Rank increased: `score -= 1`.
-    /// - Rank decreased: `score += 1`.
-    /// - Clamp `score` in `[len / 2 + 1, len / 2 + len - 1)`.
-    /// - Take `score - len / 2`.
+    /// - Rank increased: `score += 1`.
+    /// - Rank decreased: `score -= 1`.
+    /// - Take `(score / 2).max(1)`.
     ///
     /// For instance, when the length of an [`Array`] is 7,
     /// - Returns 6 for `rank = [1, 2, 3, 4, 5, 6, 7]`.
+    /// - Returns 5 for `rank = [2, 1, 3, 4, 5, 6, 7]`.
+    /// - Returns 4 for `rank = [6, 2, 4, 7, 1, 3, 5]`.
+    /// - Returns 3 for `rank = [6, 2, 4, 1, 7, 3, 5]`.
+    /// - Returns 3 for `rank = [6, 2, 4, 1, 7, 5, 3]`.
+    /// - Returns 2 for `rank = [7, 6, 5, 4, 3, 1, 2]`.
     /// - Returns 1 for `rank = [7, 6, 5, 4, 3, 2, 1]`.
     #[inline]
-    const fn optimal_boundary(metadata: usize, mut bitmap: u32) -> (u8, usize) {
+    const fn optimal_boundary(metadata: usize, mut bitmap: u32) -> (u8, usize, bool) {
         let mut boundary = DIMENSION.len;
         let mut prev_rank = 0;
         let mut len = 0;
@@ -590,7 +600,7 @@ impl<K, V> Array<K, V> {
                 let rank = DIMENSION.rank_at(metadata, pos);
                 if rank != 0 {
                     len += 1;
-                    if prev_rank >= rank {
+                    if prev_rank > rank {
                         boundary -= 1;
                     } else if prev_rank != 0 {
                         boundary += 1;
@@ -602,17 +612,10 @@ impl<K, V> Array<K, V> {
             bitmap >>= 1;
         }
 
-        let min = DIMENSION.len / 2 + 1;
-        let max = DIMENSION.len + DIMENSION.len / 2 - 1;
-        let clamped_boundary = if boundary < min {
-            min
-        } else if boundary > max {
-            max
-        } else {
-            boundary
-        };
-
-        (clamped_boundary - DIMENSION.len / 2, len)
+        if boundary < DIMENSION.len {
+            boundary += 1;
+        }
+        (boundary / 2, len, boundary == DIMENSION.len * 2 - 1)
     }
 
     /// Builds a rank to position map from metadata.
@@ -921,6 +924,13 @@ impl<K, V> Drop for Array<K, V> {
 }
 
 impl Dimension {
+    /// Returns the maximum key slot position when the leaf is full, entries are ordered, and no
+    /// entries have been removed.
+    #[inline]
+    pub(super) const fn ideal_max_key_pos(self) -> u8 {
+        self.len - 1
+    }
+
     /// Flag indicating that the [`Array`] is frozen.
     const FROZEN: usize = 1_usize << (usize::BITS - 1);
 
@@ -1522,7 +1532,7 @@ mod test {
                 leaf.metadata.load(Relaxed),
                 leaf.bitmap.load(Relaxed)
             ),
-            (DIMENSION.len - 1, DIMENSION.len as usize)
+            (DIMENSION.len - 1, DIMENSION.len as usize, true)
         );
 
         let leaf: Leaf<usize, usize> = Leaf::new();
@@ -1534,7 +1544,7 @@ mod test {
                 leaf.metadata.load(Relaxed),
                 leaf.bitmap.load(Relaxed)
             ),
-            (1, DIMENSION.len as usize)
+            (1, DIMENSION.len as usize, false)
         );
 
         let leaf: Leaf<usize, usize> = Leaf::new();
@@ -1549,20 +1559,22 @@ mod test {
             }
         }
         if usize::BITS == 32 {
+            // `7, 6, 5, 1, 2, 3, 4`: `3`.
             assert_eq!(
                 Array::<usize, usize>::optimal_boundary(
                     leaf.metadata.load(Relaxed),
                     leaf.bitmap.load(Relaxed)
                 ),
-                (4, DIMENSION.len as usize)
+                (3, DIMENSION.len as usize, false)
             );
         } else {
+            // `14, 13, 12, 11, 10, 9, 8, 1, 2, 3, 4, 5, 6, 7`: `7`.
             assert_eq!(
                 Array::<usize, usize>::optimal_boundary(
                     leaf.metadata.load(Relaxed),
                     leaf.bitmap.load(Relaxed)
                 ),
-                (8, DIMENSION.len as usize)
+                (7, DIMENSION.len as usize, false)
             );
         }
     }
@@ -1582,16 +1594,14 @@ mod test {
         let leaf2 = Leaf::new();
         leaf2.freeze();
         leaf.freeze();
-        let mut i = 0;
         leaf.distribute(
-            |_, _| true,
-            |k, v, _, _| {
+            |_, _, _| true,
+            |k, v, _, i| {
                 if *k < 20 {
                     leaf1.insert_unchecked(*k, *v, i);
                 } else {
                     leaf2.insert_unchecked(*k, *v, i - 4);
                 }
-                i += 1;
             },
         );
         leaf1.unfreeze();
