@@ -329,7 +329,7 @@ where
 
     /// Inserts a key-value pair.
     #[inline]
-    pub(super) fn insert<P: LockPager>(
+    pub(super) fn insert<P: LockPager, const UPSERT: bool>(
         &self,
         mut key: K,
         mut val: V,
@@ -343,7 +343,8 @@ where
                 if let Some(child_ref) = deref_unchecked(child_ptr) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
-                        let insert_result = child_ref.insert(key, val, pager, guard)?;
+                        let insert_result =
+                            child_ref.insert::<P, UPSERT>(key, val, pager, guard)?;
                         match insert_result {
                             InsertResult::Success | InsertResult::Duplicate(..) => {
                                 return Ok(insert_result);
@@ -371,7 +372,7 @@ where
                 if !self.children.validate(metadata) {
                     continue;
                 }
-                let insert_result = unbounded.insert(key, val, pager, guard)?;
+                let insert_result = unbounded.insert::<P, UPSERT>(key, val, pager, guard)?;
                 match insert_result {
                     InsertResult::Success | InsertResult::Duplicate(..) => {
                         return Ok(insert_result);
@@ -728,7 +729,7 @@ where
                         .unbounded_child
                         .store(target_unbounded_ptr, Relaxed);
 
-                    let result = self.children.insert(
+                    let result = self.children.insert::<false>(
                         ManuallyDrop::into_inner(boundary_key),
                         AtomicRaw::new(low_key_node.into_raw()),
                     );
@@ -839,7 +840,7 @@ where
                         .unbounded_child
                         .store(boundary_leaf_node_ptr, Relaxed);
 
-                    let result = self.children.insert(
+                    let result = self.children.insert::<false>(
                         ManuallyDrop::into_inner(boundary_key),
                         AtomicRaw::new(low_key_node.into_raw()),
                     );
@@ -1049,7 +1050,7 @@ mod test {
 
         let data_size = if cfg!(miri) { 256 } else { 8192 };
         for k in 0..data_size {
-            match internal_node.insert(k, k, &mut (), &guard) {
+            match internal_node.insert::<(), false>(k, k, &mut (), &guard) {
                 Ok(result) => match result {
                     InsertResult::Success => {
                         assert_eq!(internal_node.search_entry(&k, &guard), Some((&k, &k)));
@@ -1081,7 +1082,7 @@ mod test {
                     }
                 },
                 Err((k, v)) => {
-                    let result = internal_node.insert(k, v, &mut (), &guard);
+                    let result = internal_node.insert::<(), false>(k, v, &mut (), &guard);
                     assert!(result.is_ok());
                     assert_eq!(internal_node.search_entry(&k, &guard), Some((&k, &k)));
                 }
@@ -1099,7 +1100,7 @@ mod test {
             let internal_node = Arc::new(new_level_3_node());
             assert!(
                 internal_node
-                    .insert(usize::MAX, usize::MAX, &mut (), &Guard::new())
+                    .insert::<(), false>(usize::MAX, usize::MAX, &mut (), &Guard::new())
                     .is_ok()
             );
             let mut task_handles = Vec::with_capacity(num_tasks);
@@ -1113,10 +1114,17 @@ mod test {
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
                         loop {
-                            if let Ok(r) = internal_node_clone.insert(id, id, &mut (), &guard) {
+                            if let Ok(r) =
+                                internal_node_clone.insert::<(), false>(id, id, &mut (), &guard)
+                            {
                                 match r {
                                     InsertResult::Success => {
-                                        match internal_node_clone.insert(id, id, &mut (), &guard) {
+                                        match internal_node_clone.insert::<(), false>(
+                                            id,
+                                            id,
+                                            &mut (),
+                                            &guard,
+                                        ) {
                                             Ok(InsertResult::Duplicate(..)) | Err(_) => (),
                                             _ => unreachable!(),
                                         }
@@ -1205,12 +1213,9 @@ mod test {
                         {
                             barrier_clone.wait().await;
                             let guard = Guard::new();
-                            if let Ok(InsertResult::Success) = internal_node_clone.insert(
-                                fixed_point,
-                                fixed_point,
-                                &mut (),
-                                &guard,
-                            ) {
+                            if let Ok(InsertResult::Success) = internal_node_clone
+                                .insert::<(), false>(fixed_point, fixed_point, &mut (), &guard)
+                            {
                                 assert!(!inserted_clone.swap(true, Relaxed));
                             }
                             assert_eq!(
@@ -1225,7 +1230,12 @@ mod test {
                             let guard = Guard::new();
                             for i in 0..workload_size {
                                 if i != fixed_point {
-                                    let result = internal_node_clone.insert(i, i, &mut (), &guard);
+                                    let result = internal_node_clone.insert::<(), false>(
+                                        i,
+                                        i,
+                                        &mut (),
+                                        &guard,
+                                    );
                                     drop(result);
                                 }
                                 assert_eq!(

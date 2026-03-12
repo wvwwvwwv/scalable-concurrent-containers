@@ -163,7 +163,7 @@ where
 
     /// Inserts a key-value pair.
     #[inline]
-    pub(super) fn insert<P: LockPager>(
+    pub(super) fn insert<P: LockPager, const UPSERT: bool>(
         &self,
         key: K,
         val: V,
@@ -171,8 +171,10 @@ where
         guard: &Guard,
     ) -> Result<InsertResult<K, V>, (K, V)> {
         match &self {
-            Self::Internal(internal_node) => internal_node.insert(key, val, pager, guard),
-            Self::Leaf(leaf_node) => leaf_node.insert(key, val, pager, guard),
+            Self::Internal(internal_node) => {
+                internal_node.insert::<P, UPSERT>(key, val, pager, guard)
+            }
+            Self::Leaf(leaf_node) => leaf_node.insert::<P, UPSERT>(key, val, pager, guard),
         }
     }
 

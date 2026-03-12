@@ -644,7 +644,7 @@ where
 {
     /// Inserts a key-value pair.
     #[inline]
-    pub(super) fn insert(&self, key: K, val: V) -> InsertResult<K, V> {
+    pub(super) fn insert<const UPSERT: bool>(&self, key: K, val: V) -> InsertResult<K, V> {
         let mut bitmap_pos = DIMENSION.len;
         let mut metadata = self.metadata.load(Acquire);
         loop {
@@ -672,6 +672,12 @@ where
                             new_metadata += 1 << (pos * DIMENSION.bits);
                         }
                         Ordering::Equal => {
+                            if UPSERT {
+                                // Do something.
+                                max_min_rank = rank - 1;
+                                new_metadata = metadata & (!(DIMENSION.rank_mask(pos)));
+                                break;
+                            }
                             if bitmap_pos != DIMENSION.len {
                                 self.bitmap.fetch_and(!(1 << bitmap_pos), Release);
                             }
@@ -1401,18 +1407,20 @@ mod test {
     fn array() {
         let array: Array<String, String> = Array::new();
         assert!(matches!(
-            array.insert("MY GOODNESS!".to_owned(), "OH MY GOD!!".to_owned()),
+            array.insert::<false>("MY GOODNESS!".to_owned(), "OH MY GOD!!".to_owned()),
             InsertResult::Success
         ));
         assert!(matches!(
-            array.insert("GOOD DAY".to_owned(), "OH MY GOD!!".to_owned()),
+            array.insert::<false>("GOOD DAY".to_owned(), "OH MY GOD!!".to_owned()),
             InsertResult::Success
         ));
         assert_eq!(array.search_entry("MY GOODNESS!").unwrap().1, "OH MY GOD!!");
         assert_eq!(array.search_entry("GOOD DAY").unwrap().1, "OH MY GOD!!");
 
         for pos in 0..DIMENSION.len {
-            if let InsertResult::Full(k, v) = array.insert(pos.to_string(), pos.to_string()) {
+            if let InsertResult::Full(k, v) =
+                array.insert::<false>(pos.to_string(), pos.to_string())
+            {
                 assert_eq!(pos + 2, DIMENSION.len);
                 assert_eq!(k, pos.to_string());
                 assert_eq!(v, pos.to_string());
@@ -1449,11 +1457,11 @@ mod test {
         assert!(array.search_entry("MY GOODNESS!").is_none());
         assert!(array.search_entry("1").is_some());
         assert!(matches!(
-            array.insert("1".to_owned(), "1".to_owned()),
+            array.insert::<false>("1".to_owned(), "1".to_owned()),
             InsertResult::Duplicate(..)
         ));
         assert!(matches!(
-            array.insert("100".to_owned(), "100".to_owned()),
+            array.insert::<false>("100".to_owned(), "100".to_owned()),
             InsertResult::Full(..)
         ));
 
@@ -1472,7 +1480,7 @@ mod test {
         }
 
         assert!(matches!(
-            array.insert("200".to_owned(), "200".to_owned()),
+            array.insert::<false>("200".to_owned(), "200".to_owned()),
             InsertResult::Full(..)
         ));
     }
@@ -1483,11 +1491,14 @@ mod test {
         for pos in 0..DIMENSION.len as usize {
             if pos % 2 == 0 {
                 assert!(matches!(
-                    leaf.insert(pos * 1024 + 1, pos),
+                    leaf.insert::<false>(pos * 1024 + 1, pos),
                     InsertResult::Success
                 ));
             } else {
-                assert!(matches!(leaf.insert(pos * 2, pos), InsertResult::Success));
+                assert!(matches!(
+                    leaf.insert::<false>(pos * 2, pos),
+                    InsertResult::Success
+                ));
             }
         }
         assert!(matches!(
@@ -1525,7 +1536,7 @@ mod test {
     fn calculate_boundary() {
         let leaf: Leaf<usize, usize> = Leaf::new();
         for i in 0..DIMENSION.len as usize {
-            assert!(matches!(leaf.insert(i, i), InsertResult::Success));
+            assert!(matches!(leaf.insert::<false>(i, i), InsertResult::Success));
         }
         assert_eq!(
             Array::<usize, usize>::optimal_boundary(
@@ -1537,7 +1548,7 @@ mod test {
 
         let leaf: Leaf<usize, usize> = Leaf::new();
         for i in (0..DIMENSION.len as usize).rev() {
-            assert!(matches!(leaf.insert(i, i), InsertResult::Success));
+            assert!(matches!(leaf.insert::<false>(i, i), InsertResult::Success));
         }
         assert_eq!(
             Array::<usize, usize>::optimal_boundary(
@@ -1551,11 +1562,11 @@ mod test {
         for i in 0..DIMENSION.len as usize {
             if i < DIMENSION.len as usize / 2 {
                 assert!(matches!(
-                    leaf.insert(usize::MAX - i, usize::MAX - i),
+                    leaf.insert::<false>(usize::MAX - i, usize::MAX - i),
                     InsertResult::Success
                 ));
             } else {
-                assert!(matches!(leaf.insert(i, i), InsertResult::Success));
+                assert!(matches!(leaf.insert::<false>(i, i), InsertResult::Success));
             }
         }
         if usize::BITS == 32 {
@@ -1582,12 +1593,24 @@ mod test {
     #[test]
     fn special() {
         let leaf: Leaf<usize, usize> = Leaf::new();
-        assert!(matches!(leaf.insert(11, 17), InsertResult::Success));
-        assert!(matches!(leaf.insert(19, 17), InsertResult::Success));
-        assert!(matches!(leaf.insert(32, 17), InsertResult::Success));
-        assert!(matches!(leaf.insert(20, 17), InsertResult::Success));
-        assert!(matches!(leaf.insert(1, 17), InsertResult::Success));
-        assert!(matches!(leaf.insert(0, 17), InsertResult::Success));
+        assert!(matches!(
+            leaf.insert::<false>(11, 17),
+            InsertResult::Success
+        ));
+        assert!(matches!(
+            leaf.insert::<false>(19, 17),
+            InsertResult::Success
+        ));
+        assert!(matches!(
+            leaf.insert::<false>(32, 17),
+            InsertResult::Success
+        ));
+        assert!(matches!(
+            leaf.insert::<false>(20, 17),
+            InsertResult::Success
+        ));
+        assert!(matches!(leaf.insert::<false>(1, 17), InsertResult::Success));
+        assert!(matches!(leaf.insert::<false>(0, 17), InsertResult::Success));
 
         let leaf1 = Leaf::new();
         leaf1.freeze();
@@ -1610,12 +1633,12 @@ mod test {
         assert_eq!(leaf1.search_entry(&1), Some((&1, &17)));
         assert_eq!(leaf2.search_entry(&20), Some((&20, &17)));
         assert_eq!(leaf2.search_entry(&32), Some((&32, &17)));
-        assert!(matches!(leaf.insert(1, 7), InsertResult::Full(..)));
+        assert!(matches!(leaf.insert::<false>(1, 7), InsertResult::Full(..)));
         assert_eq!(leaf.remove_if(&17, &mut |_| true), RemoveResult::Frozen);
-        assert!(matches!(leaf.insert(3, 5), InsertResult::Full(..)));
+        assert!(matches!(leaf.insert::<false>(3, 5), InsertResult::Full(..)));
 
         leaf.unfreeze();
-        assert!(matches!(leaf.insert(3, 7), InsertResult::Success));
+        assert!(matches!(leaf.insert::<false>(3, 7), InsertResult::Success));
 
         assert_eq!(leaf.remove_if(&1, &mut |_| true), RemoveResult::Success);
 
@@ -1649,7 +1672,7 @@ mod test {
         assert_eq!(leaf.remove_if(&20, &mut |_| true), RemoveResult::Success);
         assert_eq!(leaf.remove_if(&32, &mut |_| true), RemoveResult::Retired);
 
-        assert!(matches!(leaf.insert(5, 3), InsertResult::Full(..)));
+        assert!(matches!(leaf.insert::<false>(5, 3), InsertResult::Full(..)));
     }
 
     proptest! {
@@ -1659,11 +1682,11 @@ mod test {
             let array: Array<usize, usize> = Array::new();
             assert!(array.is_empty());
             for i in 0..insert {
-                assert!(matches!(array.insert(i, i), InsertResult::Success));
+                assert!(matches!(array.insert::<false>(i, i), InsertResult::Success));
             }
             assert!(array.is_empty() == (insert == 0));
             for i in 0..insert {
-                assert!(matches!(array.insert(i, i), InsertResult::Duplicate(..)));
+                assert!(matches!(array.insert::<false>(i, i), InsertResult::Duplicate(..)));
                 assert!(!array.is_empty());
                 let result = array.min_greater_equal(&i);
                 assert_eq!(result.0, Some(&i));
@@ -1672,14 +1695,14 @@ mod test {
                 assert_eq!(array.search_entry(&i).unwrap(), (&i, &i));
             }
             if insert == DIMENSION.len as usize {
-                assert!(matches!(array.insert(usize::MAX, usize::MAX), InsertResult::Full(..)));
+                assert!(matches!(array.insert::<false>(usize::MAX, usize::MAX), InsertResult::Full(..)));
             }
             for i in 0..remove {
                 if i < insert {
                     if i == insert - 1 {
                         assert!(matches!(array.remove_if(&i, &mut |_| true), RemoveResult::Retired));
                         for i in 0..insert {
-                            assert!(matches!(array.insert(i, i), InsertResult::Full(..)));
+                            assert!(matches!(array.insert::<false>(i, i), InsertResult::Full(..)));
                         }
                     } else {
                         assert!(matches!(array.remove_if(&i, &mut |_| true), RemoveResult::Success));
@@ -1696,7 +1719,7 @@ mod test {
         fn range(start in 0_usize..DIMENSION.len as usize, end in 0_usize..DIMENSION.len as usize) {
             let array: Array<usize, usize> = Array::new();
             for i in 1..DIMENSION.len as usize - 1 {
-                prop_assert!(matches!(array.insert(i, i), InsertResult::Success));
+                prop_assert!(matches!(array.insert::<false>(i, i), InsertResult::Success));
             }
             array.remove_range(&(start..end));
             for i in 1..DIMENSION.len as usize - 1 {
@@ -1725,7 +1748,7 @@ mod test {
                 let retire_clone = retire.clone();
                 task_handles.push(tokio::spawn(async move {
                     barrier_clone.wait().await;
-                    let inserted = match leaf_clone.insert(t, t) {
+                    let inserted = match leaf_clone.insert::<false>(t, t) {
                         InsertResult::Success => {
                             assert_eq!(leaf_clone.search_entry(&t).unwrap(), (&t, &t));
                             true
@@ -1796,7 +1819,7 @@ mod test {
                     task_handles.push(tokio::spawn(async move {
                         {
                             barrier_clone.wait().await;
-                            if let InsertResult::Success = leaf_clone.insert(k, k) {
+                            if let InsertResult::Success = leaf_clone.insert::<false>(k, k) {
                                 assert!(!inserted_clone.swap(true, Relaxed));
                             }
                         }
@@ -1804,7 +1827,7 @@ mod test {
                             barrier_clone.wait().await;
                             for i in 0..workload_size {
                                 if i != k {
-                                    let _result = leaf_clone.insert(i, i);
+                                    let _result = leaf_clone.insert::<false>(i, i);
                                 }
                                 assert!(!leaf_clone.is_retired());
                                 assert_eq!(leaf_clone.search_entry(&k).unwrap(), (&k, &k));

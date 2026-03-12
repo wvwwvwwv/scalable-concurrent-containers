@@ -351,7 +351,7 @@ where
     ///
     /// Returns an error if a retry is required.
     #[inline]
-    pub(super) fn insert<P: LockPager>(
+    pub(super) fn insert<P: LockPager, const UPSERT: bool>(
         &self,
         mut key: K,
         mut val: V,
@@ -365,7 +365,7 @@ where
                 if let Some(child_ref) = deref_unchecked(child_ptr) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
-                        let insert_result = child_ref.insert(key, val);
+                        let insert_result = child_ref.insert::<UPSERT>(key, val);
                         match insert_result {
                             InsertResult::Success | InsertResult::Duplicate(..) => {
                                 return Ok(insert_result);
@@ -393,7 +393,7 @@ where
                 if !self.children.validate(metadata) {
                     continue;
                 }
-                let insert_result = unbounded.insert(key, val);
+                let insert_result = unbounded.insert::<UPSERT>(key, val);
                 match insert_result {
                     InsertResult::Success | InsertResult::Duplicate(..) => {
                         return Ok(insert_result);
@@ -402,7 +402,7 @@ where
                         match self.split_leaf(
                             unbounded_ptr,
                             &self.unbounded_child,
-                            Some(&k),
+                            if UPSERT { None } else { Some(&k) },
                             pager,
                             guard,
                         ) {
@@ -680,7 +680,9 @@ where
                 },
                 guard,
             );
-            let result = self.children.insert(max_key, AtomicRaw::new(full_leaf_ptr));
+            let result = self
+                .children
+                .insert::<false>(max_key, AtomicRaw::new(full_leaf_ptr));
             debug_assert!(matches!(result, InsertResult::Success));
 
             self.unbounded_child.store(new_leaf_ptr, Release);
@@ -737,7 +739,7 @@ where
             // Take the max key-value stored in the low key leaf as the leaf key.
             let result = self
                 .children
-                .insert(low_key_max, AtomicRaw::new(low_key_leaf.into_raw()));
+                .insert::<false>(low_key_max, AtomicRaw::new(low_key_leaf.into_raw()));
             debug_assert!(matches!(result, InsertResult::Success));
             let released = low_key_leaf_lock.release_lock();
             debug_assert!(released);
@@ -975,7 +977,7 @@ mod test {
         let guard = Guard::new();
         let leaf_node: LeafNode<String, String> = LeafNode::new();
         assert!(matches!(
-            leaf_node.insert(
+            leaf_node.insert::<(), false>(
                 "MY GOODNESS!".to_owned(),
                 "OH MY GOD!!".to_owned(),
                 &mut (),
@@ -984,7 +986,7 @@ mod test {
             Ok(InsertResult::Success)
         ));
         assert!(matches!(
-            leaf_node.insert(
+            leaf_node.insert::<(), false>(
                 "GOOD DAY".to_owned(),
                 "OH MY GOD!!".to_owned(),
                 &mut (),
@@ -1022,7 +1024,7 @@ mod test {
             Ok(RemoveResult::Retired)
         ));
         assert!(matches!(
-            leaf_node.insert("HI".to_owned(), "HO".to_owned(), &mut (), &guard),
+            leaf_node.insert::<(), false>("HI".to_owned(), "HO".to_owned(), &mut (), &guard),
             Ok(InsertResult::Full(..))
         ));
     }
@@ -1032,9 +1034,9 @@ mod test {
         let guard = Guard::new();
         let leaf_node: LeafNode<usize, usize> = LeafNode::new();
         for k in 0..1024 {
-            let mut result = leaf_node.insert(k, k, &mut (), &guard);
+            let mut result = leaf_node.insert::<(), false>(k, k, &mut (), &guard);
             if result.is_err() {
-                result = leaf_node.insert(k, k, &mut (), &guard);
+                result = leaf_node.insert::<(), false>(k, k, &mut (), &guard);
             }
             match result.unwrap() {
                 InsertResult::Success => {
@@ -1080,7 +1082,7 @@ mod test {
             let leaf_node = Arc::new(LeafNode::new());
             assert!(
                 leaf_node
-                    .insert(usize::MAX, usize::MAX, &mut (), &Guard::new())
+                    .insert::<(), false>(usize::MAX, usize::MAX, &mut (), &Guard::new())
                     .is_ok()
             );
             let mut task_handles = Vec::with_capacity(num_tasks);
@@ -1094,11 +1096,13 @@ mod test {
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
                         loop {
-                            if let Ok(r) = leaf_node_clone.insert(id, id, &mut (), &guard) {
+                            if let Ok(r) =
+                                leaf_node_clone.insert::<(), false>(id, id, &mut (), &guard)
+                            {
                                 match r {
                                     InsertResult::Success => {
-                                        if let Ok(InsertResult::Success) =
-                                            leaf_node_clone.insert(id, id, &mut (), &guard)
+                                        if let Ok(InsertResult::Success) = leaf_node_clone
+                                            .insert::<(), false>(id, id, &mut (), &guard)
                                         {
                                             unreachable!()
                                         }
@@ -1189,7 +1193,7 @@ mod test {
                             barrier_clone.wait().await;
                             let guard = Guard::new();
                             if let Ok(InsertResult::Success) =
-                                leaf_node_clone.insert(k, k, &mut (), &guard)
+                                leaf_node_clone.insert::<(), false>(k, k, &mut (), &guard)
                             {
                                 assert!(!inserted_clone.swap(true, Relaxed));
                             }
@@ -1199,7 +1203,8 @@ mod test {
                             let guard = Guard::new();
                             for i in 0..workload_size {
                                 if i != k {
-                                    let result = leaf_node_clone.insert(i, i, &mut (), &guard);
+                                    let result =
+                                        leaf_node_clone.insert::<(), false>(i, i, &mut (), &guard);
                                     drop(result);
                                 }
                                 assert_eq!(

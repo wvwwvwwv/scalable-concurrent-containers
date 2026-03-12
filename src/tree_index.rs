@@ -214,7 +214,7 @@ where
                 let guard = Guard::new();
                 let root_ptr = self.root.load(Acquire, &guard);
                 if let Some(root) = deref_unchecked(root_ptr) {
-                    match root.insert(key, val, &mut pinned_pager, &guard) {
+                    match root.insert::<_, false>(key, val, &mut pinned_pager, &guard) {
                         Ok(r) => match r {
                             InsertResult::Success => return Ok(()),
                             InsertResult::Duplicate(k, v) => {
@@ -271,13 +271,108 @@ where
             let guard = Guard::new();
             let root_ptr = self.root.load(Acquire, &guard);
             if let Some(root) = deref_unchecked(root_ptr) {
-                match root.insert(key, val, &mut (), &guard) {
+                match root.insert::<(), false>(key, val, &mut (), &guard) {
                     Ok(r) => match r {
                         InsertResult::Success => return Ok(()),
                         InsertResult::Duplicate(k, v) => {
                             return Err((k, v));
                         }
                         InsertResult::Full(k, v) => {
+                            key = k;
+                            val = v;
+                            Node::split_root(root_ptr, &self.root, &guard);
+                        }
+                    },
+                    Err((k, v)) => {
+                        key = k;
+                        val = v;
+                    }
+                }
+            } else {
+                let new_root_ptr = Owned::new_with(Node::new_leaf_node).into_raw();
+                if self
+                    .root
+                    .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
+                    .is_err()
+                {
+                    drop(get_owned(new_root_ptr));
+                }
+            }
+        }
+    }
+
+    /// Upserts a key-value pair.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    /// let future_insert = treeindex.upsert_async(1, 10);
+    /// ```
+    #[inline]
+    pub async fn upsert_async(&self, mut key: K, mut val: V) {
+        let mut pinned_pager = pin!(AsyncPager::default());
+        loop {
+            {
+                let guard = Guard::new();
+                let root_ptr = self.root.load(Acquire, &guard);
+                if let Some(root) = deref_unchecked(root_ptr) {
+                    match root.insert::<_, true>(key, val, &mut pinned_pager, &guard) {
+                        Ok(r) => match r {
+                            InsertResult::Success => return,
+                            InsertResult::Duplicate(k, v) | InsertResult::Full(k, v) => {
+                                key = k;
+                                val = v;
+                                Node::split_root(root_ptr, &self.root, &guard);
+                                continue;
+                            }
+                        },
+                        Err((k, v)) => {
+                            key = k;
+                            val = v;
+                        }
+                    }
+                } else {
+                    let new_root_ptr = Owned::new_with(Node::new_leaf_node).into_raw();
+                    if self
+                        .root
+                        .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
+                        .is_err()
+                    {
+                        drop(get_owned(new_root_ptr));
+                        continue;
+                    }
+                }
+            };
+            pinned_pager.wait().await;
+        }
+    }
+
+    /// Upserts a key-value pair.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::TreeIndex;
+    ///
+    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///
+    /// treeindex.upsert_sync(1, 10);
+    /// treeindex.upsert_sync(1, 11);
+    /// assert_eq!(treeindex.peek_with(&1, |k, v| *v).unwrap(), 11);
+    /// ```
+    #[inline]
+    pub fn upsert_sync(&self, mut key: K, mut val: V) {
+        loop {
+            let guard = Guard::new();
+            let root_ptr = self.root.load(Acquire, &guard);
+            if let Some(root) = deref_unchecked(root_ptr) {
+                match root.insert::<(), true>(key, val, &mut (), &guard) {
+                    Ok(r) => match r {
+                        InsertResult::Success => return,
+                        InsertResult::Duplicate(k, v) | InsertResult::Full(k, v) => {
                             key = k;
                             val = v;
                             Node::split_root(root_ptr, &self.root, &guard);
