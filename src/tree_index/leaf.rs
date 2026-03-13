@@ -65,6 +65,8 @@ pub enum InsertResult<K, V> {
     Duplicate(K, V),
     /// No vacant slot for the key.
     Full(K, V),
+    /// No vacant slot for the key and found a duplicate key.
+    DuplicateFull(K, V),
 }
 
 /// Remove result.
@@ -659,6 +661,7 @@ where
             let mut max_min_rank = 0;
             let mut new_metadata = metadata;
             let mut mutable_metadata = metadata;
+            let mut found_duplicate = false;
             for pos in 0..DIMENSION.len {
                 if mutable_metadata == 0 {
                     break;
@@ -673,9 +676,9 @@ where
                         }
                         Ordering::Equal => {
                             if UPSERT {
-                                // Do something.
                                 max_min_rank = rank - 1;
                                 new_metadata = metadata & (!(DIMENSION.rank_mask(pos)));
+                                found_duplicate = true;
                                 break;
                             }
                             if bitmap_pos != DIMENSION.len {
@@ -704,6 +707,9 @@ where
                     })
                     .is_err()
                 {
+                    if UPSERT && found_duplicate {
+                        return InsertResult::DuplicateFull(key, val);
+                    }
                     return InsertResult::Full(key, val);
                 }
                 debug_assert!(bitmap_pos < DIMENSION.len);
@@ -1753,7 +1759,7 @@ mod test {
                             assert_eq!(leaf_clone.search_entry(&t).unwrap(), (&t, &t));
                             true
                         }
-                        InsertResult::Duplicate(_, _) => {
+                        InsertResult::Duplicate(_, _) | InsertResult::DuplicateFull(_, _) => {
                             unreachable!();
                         }
                         InsertResult::Full(k, v) => {

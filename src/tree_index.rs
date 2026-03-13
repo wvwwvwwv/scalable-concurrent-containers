@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire};
 
 use sdd::{AtomicRaw, Owned, RawPtr};
 
-use crate::utils::{AsyncPager, deref_unchecked, get_owned, likely};
+use crate::utils::{AsyncPager, deref_unchecked, get_owned, likely, undefined};
 use crate::{Comparable, Guard};
 use leaf::Iter as LeafIter;
 use leaf::RevIter as LeafRevIter;
@@ -226,6 +226,7 @@ where
                                 Node::split_root(root_ptr, &self.root, &guard);
                                 continue;
                             }
+                            InsertResult::DuplicateFull(..) => undefined(),
                         },
                         Err((k, v)) => {
                             key = k;
@@ -282,6 +283,7 @@ where
                             val = v;
                             Node::split_root(root_ptr, &self.root, &guard);
                         }
+                        InsertResult::DuplicateFull(..) => undefined(),
                     },
                     Err((k, v)) => {
                         key = k;
@@ -328,6 +330,7 @@ where
                                 Node::split_root(root_ptr, &self.root, &guard);
                                 continue;
                             }
+                            InsertResult::DuplicateFull(..) => undefined(),
                         },
                         Err((k, v)) => {
                             key = k;
@@ -377,6 +380,7 @@ where
                             val = v;
                             Node::split_root(root_ptr, &self.root, &guard);
                         }
+                        InsertResult::DuplicateFull(..) => undefined(),
                     },
                     Err((k, v)) => {
                         key = k;

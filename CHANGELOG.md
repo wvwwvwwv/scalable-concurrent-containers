@@ -6,6 +6,7 @@
 3.6.10
 
 * Semi-randomize entry slot positions in `TreeIndex` to reduce the average number of key comparison operations.
+* (Unstable until 3.7) Add `TreeIndex::{upsert_async, upsert_sync}`.
 
 3.6.9
 

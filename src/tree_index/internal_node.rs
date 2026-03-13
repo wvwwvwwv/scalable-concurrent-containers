@@ -360,6 +360,7 @@ where
                                     Err(()) => return Err((k, v)),
                                 }
                             }
+                            InsertResult::DuplicateFull(..) => undefined(),
                         };
                     }
                 }
@@ -388,6 +389,7 @@ where
                             Err(()) => return Err((k, v)),
                         }
                     }
+                    InsertResult::DuplicateFull(..) => undefined(),
                 };
             }
             return Ok(InsertResult::Full(key, val));
@@ -1055,7 +1057,6 @@ mod test {
                     InsertResult::Success => {
                         assert_eq!(internal_node.search_entry(&k, &guard), Some((&k, &k)));
                     }
-                    InsertResult::Duplicate(..) => unreachable!(),
                     InsertResult::Full(_, _) => {
                         for j in 0..k {
                             assert_eq!(internal_node.search_entry(&j, &guard), Some((&j, &j)));
@@ -1080,6 +1081,7 @@ mod test {
                         }
                         break;
                     }
+                    InsertResult::Duplicate(..) | InsertResult::DuplicateFull(..) => unreachable!(),
                 },
                 Err((k, v)) => {
                     let result = internal_node.insert::<(), false>(k, v, &mut (), &guard);
@@ -1134,7 +1136,8 @@ mod test {
                                         max_key.replace(id);
                                         break;
                                     }
-                                    InsertResult::Duplicate(..) => unreachable!(),
+                                    InsertResult::Duplicate(..)
+                                    | InsertResult::DuplicateFull(..) => unreachable!(),
                                 }
                             }
                         }

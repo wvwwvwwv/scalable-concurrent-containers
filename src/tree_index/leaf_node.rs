@@ -14,7 +14,9 @@ use super::leaf::{
 };
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
-use crate::utils::{LockPager, deref_unchecked, get_owned, take_snapshot, unwrap_unchecked};
+use crate::utils::{
+    LockPager, deref_unchecked, get_owned, take_snapshot, undefined, unwrap_unchecked,
+};
 use crate::{Comparable, Guard};
 
 /// [`LeafNode`] contains a list of instances of `K, V` [`Leaf`].
@@ -370,7 +372,7 @@ where
                             InsertResult::Success | InsertResult::Duplicate(..) => {
                                 return Ok(insert_result);
                             }
-                            InsertResult::Full(k, v) => {
+                            InsertResult::Full(k, v) | InsertResult::DuplicateFull(k, v) => {
                                 match self.split_leaf(child_ptr, child, None, pager, guard) {
                                     Ok(true) => {
                                         key = k;
@@ -398,11 +400,31 @@ where
                     InsertResult::Success | InsertResult::Duplicate(..) => {
                         return Ok(insert_result);
                     }
+                    InsertResult::DuplicateFull(k, v) => {
+                        if !UPSERT {
+                            undefined();
+                        }
+                        match self.split_leaf(
+                            unbounded_ptr,
+                            &self.unbounded_child,
+                            None,
+                            pager,
+                            guard,
+                        ) {
+                            Ok(true) => {
+                                key = k;
+                                val = v;
+                                continue;
+                            }
+                            Ok(false) => return Ok(InsertResult::Full(k, v)),
+                            Err(()) => return Err((k, v)),
+                        }
+                    }
                     InsertResult::Full(k, v) => {
                         match self.split_leaf(
                             unbounded_ptr,
                             &self.unbounded_child,
-                            if UPSERT { None } else { Some(&k) },
+                            Some(&k),
                             pager,
                             guard,
                         ) {
@@ -1046,7 +1068,6 @@ mod test {
                         Some((&(k / 2), &(k / 2)))
                     );
                 }
-                InsertResult::Duplicate(..) => unreachable!(),
                 InsertResult::Full(_, _) => {
                     for r in 0..(k - 1) {
                         assert_eq!(leaf_node.search_entry(&r, &guard), Some((&r, &r)));
@@ -1068,6 +1089,7 @@ mod test {
                     assert_eq!(leaf_node.search_entry(&(k - 1), &guard), None);
                     break;
                 }
+                InsertResult::Duplicate(..) | InsertResult::DuplicateFull(..) => unreachable!(),
             }
         }
     }
@@ -1112,9 +1134,8 @@ mod test {
                                         max_key.replace(id);
                                         break;
                                     }
-                                    InsertResult::Duplicate(..) => {
-                                        unreachable!()
-                                    }
+                                    InsertResult::Duplicate(..)
+                                    | InsertResult::DuplicateFull(..) => unreachable!(),
                                 }
                             }
                         }
