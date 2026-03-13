@@ -9,7 +9,7 @@ use super::internal_node::InternalNode;
 use super::internal_node::Locker as InternalNodeLocker;
 use super::leaf::{InsertResult, Iter, Leaf, RemoveResult, RevIter};
 use super::leaf_node::LeafNode;
-use crate::utils::{LockPager, deref_unchecked, get_owned};
+use crate::utils::{LockPager, deref_unchecked, get_owned, undefined};
 use crate::{Comparable, Guard};
 
 /// [`Node`] is either [`Self::Internal`] or [`Self::Leaf`].
@@ -258,7 +258,7 @@ where
             } else {
                 let internal_node = Owned::new_with(Node::new_internal_node);
                 let Node::Internal(node) = internal_node.as_ref() else {
-                    return;
+                    undefined();
                 };
                 node.unbounded_child.store(root_ptr, Relaxed);
                 internal_node
@@ -284,6 +284,8 @@ where
                     pager,
                     guard,
                 );
+            } else {
+                drop(get_owned(root_ptr));
             }
         }
     }
