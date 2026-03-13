@@ -713,6 +713,8 @@ where
                 };
 
                 if let Some((boundary_key, boundary_node_ptr)) = boundary_node {
+                    debug_assert!(!boundary_node_ptr.is_null());
+
                     let high_key_node = high_key_node
                         .unwrap_or_else(|| Owned::new_with(Node::new_internal_node_frozen));
                     let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
@@ -727,6 +729,8 @@ where
                         .unbounded_child
                         .store(boundary_node_ptr, Relaxed);
                     let target_unbounded_ptr = target.unbounded_child.load(Acquire, guard);
+                    debug_assert!(!target_unbounded_ptr.is_null());
+
                     high_key_internal_node
                         .unbounded_child
                         .store(target_unbounded_ptr, Relaxed);
@@ -823,6 +827,8 @@ where
                 };
 
                 if let Some((boundary_key, boundary_leaf_node_ptr)) = boundary_node {
+                    debug_assert!(!boundary_leaf_node_ptr.is_null());
+
                     let high_key_node = high_key_node
                         .unwrap_or_else(|| Owned::new_with(Node::new_leaf_node_frozen));
                     let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
@@ -834,6 +840,8 @@ where
                     high_key_leaf_node.children.unfreeze();
 
                     let target_unbounded_ptr = target.unbounded_child.load(Acquire, guard);
+                    debug_assert!(!target_unbounded_ptr.is_null());
+
                     high_key_leaf_node
                         .unbounded_child
                         .store(target_unbounded_ptr, Relaxed);

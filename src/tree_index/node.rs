@@ -66,6 +66,16 @@ impl<K, V> Node<K, V> {
             Self::Leaf(leaf_node) => leaf_node.is_retired(),
         }
     }
+
+    /// Returns `true` if a clean is needed.
+    #[inline]
+    pub(super) fn cleanup_needed(&self) -> bool {
+        if let Self::Internal(internal_node) = &self {
+            internal_node.children.is_empty()
+        } else {
+            false
+        }
+    }
 }
 
 impl<K, V> Node<K, V>
@@ -325,7 +335,9 @@ where
             };
             match root.compare_exchange(root_ptr, new_root_ptr, AcqRel, Acquire, guard) {
                 Ok(_) => {
+                    internal_node.children.freeze();
                     locker.unlock_retire();
+                    drop(get_owned(root_ptr));
                     root_ptr = new_root_ptr;
                     guard.accelerate();
                 }

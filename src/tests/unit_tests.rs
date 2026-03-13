@@ -2609,6 +2609,26 @@ mod treeindex {
     }
 
     #[test]
+    fn remove_all() {
+        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+        let tree: TreeIndex<String, R> = TreeIndex::default();
+
+        let workload_size = if cfg!(miri) { 256 } else { 4096 };
+        for k in 0..workload_size {
+            assert!(tree.insert_sync(format!("{k}"), R::new(&INST_CNT)).is_ok());
+        }
+        for k in 0..workload_size {
+            assert!(tree.remove_sync(&format!("{k}")));
+        }
+        assert_eq!(tree.len(), 0);
+
+        while INST_CNT.load(Relaxed) != 0 {
+            Guard::new().accelerate();
+            thread::yield_now();
+        }
+    }
+
+    #[test]
     fn reclaim() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
         struct R(usize);
@@ -3280,7 +3300,7 @@ mod treeindex {
 
     #[test]
     fn upsert_peek_remove_sync() {
-        let num_threads = if cfg!(miri) { 2 } else { 16 };
+        let num_threads = if cfg!(miri) { 4 } else { 16 };
         let tree: Arc<TreeIndex<usize, usize>> = Arc::new(TreeIndex::new());
         let barrier = Arc::new(Barrier::new(num_threads));
         let mut threads = Vec::with_capacity(num_threads);
@@ -3289,8 +3309,8 @@ mod treeindex {
             let barrier = barrier.clone();
             threads.push(thread::spawn(move || {
                 barrier.wait();
-                let data_size = if cfg!(miri) { 16 } else { 4096 };
-                for _ in 0..data_size {
+                let iteration = if cfg!(miri) { 32 } else { 1024 };
+                for _ in 0..iteration {
                     let range = thread_id * 32..(thread_id + 1) * 32;
                     range.clone().for_each(|i| {
                         tree.upsert_sync(i, 0);

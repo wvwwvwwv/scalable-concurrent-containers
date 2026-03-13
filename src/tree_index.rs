@@ -489,23 +489,13 @@ where
                         root.remove_if::<_, _, _>(key, &mut condition, &mut pinned_pager, &guard)
                     {
                         match result {
-                            RemoveResult::Success => return true,
-                            RemoveResult::Retired => {
-                                if Node::cleanup_root(&self.root, &mut pinned_pager, &guard) {
-                                    return true;
-                                }
-                                removed = true;
-                            }
-                            RemoveResult::Fail => {
-                                if removed {
-                                    if Node::cleanup_root(&self.root, &mut pinned_pager, &guard) {
-                                        return true;
-                                    }
-                                } else {
-                                    return false;
-                                }
-                            }
-                            RemoveResult::Frozen => (),
+                            RemoveResult::Success | RemoveResult::Retired => removed = true,
+                            RemoveResult::Fail => (),
+                            RemoveResult::Frozen => undefined(),
+                        }
+                        if !root.cleanup_needed() || Node::cleanup_root(&self.root, &mut (), &guard)
+                        {
+                            return removed;
                         }
                     }
                 } else {
@@ -546,23 +536,12 @@ where
                 if let Ok(result) = root.remove_if::<_, _, _>(key, &mut condition, &mut (), &guard)
                 {
                     match result {
-                        RemoveResult::Success => return true,
-                        RemoveResult::Retired => {
-                            if Node::cleanup_root(&self.root, &mut (), &guard) {
-                                return true;
-                            }
-                            removed = true;
-                        }
-                        RemoveResult::Fail => {
-                            if removed {
-                                if Node::cleanup_root(&self.root, &mut (), &guard) {
-                                    return true;
-                                }
-                            } else {
-                                return false;
-                            }
-                        }
-                        RemoveResult::Frozen => (),
+                        RemoveResult::Success | RemoveResult::Retired => removed = true,
+                        RemoveResult::Fail => (),
+                        RemoveResult::Frozen => undefined(),
+                    }
+                    if !root.cleanup_needed() || Node::cleanup_root(&self.root, &mut (), &guard) {
+                        return removed;
                     }
                 }
             } else {
