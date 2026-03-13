@@ -246,9 +246,10 @@ where
     }
 
     /// Splits the current root node.
-    pub(super) fn split_root(
+    pub(super) fn split_root<P: LockPager>(
         root_ptr: RawPtr<Node<K, V>>,
         root: &AtomicRaw<Node<K, V>>,
+        pager: &mut P,
         guard: &Guard,
     ) {
         if let Some(old_root) = deref_unchecked(root_ptr) {
@@ -276,6 +277,13 @@ where
                         .unbounded_child
                         .store(RawPtr::null(), Relaxed);
                 }
+            } else if let Some(Node::Internal(new_internal_node)) = deref_unchecked(new_root_ptr) {
+                let _: Result<bool, ()> = new_internal_node.split_node(
+                    root_ptr,
+                    &new_internal_node.unbounded_child,
+                    pager,
+                    guard,
+                );
             }
         }
     }

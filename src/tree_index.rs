@@ -223,8 +223,7 @@ where
                             InsertResult::Full(k, v) => {
                                 key = k;
                                 val = v;
-                                Node::split_root(root_ptr, &self.root, &guard);
-                                continue;
+                                Node::split_root(root_ptr, &self.root, &mut pinned_pager, &guard);
                             }
                             InsertResult::DuplicateFull(..) => undefined(),
                         },
@@ -281,7 +280,7 @@ where
                         InsertResult::Full(k, v) => {
                             key = k;
                             val = v;
-                            Node::split_root(root_ptr, &self.root, &guard);
+                            Node::split_root(root_ptr, &self.root, &mut (), &guard);
                         }
                         InsertResult::DuplicateFull(..) => undefined(),
                     },
@@ -330,8 +329,7 @@ where
                             InsertResult::Full(k, v) => {
                                 key = k;
                                 val = v;
-                                Node::split_root(root_ptr, &self.root, &guard);
-                                continue;
+                                Node::split_root(root_ptr, &self.root, &mut pinned_pager, &guard);
                             }
                             InsertResult::Duplicate(..) | InsertResult::DuplicateFull(..) => {
                                 undefined()
@@ -389,7 +387,7 @@ where
                         InsertResult::Full(k, v) => {
                             key = k;
                             val = v;
-                            Node::split_root(root_ptr, &self.root, &guard);
+                            Node::split_root(root_ptr, &self.root, &mut (), &guard);
                         }
                         InsertResult::Duplicate(..) | InsertResult::DuplicateFull(..) => {
                             undefined()
@@ -493,7 +491,8 @@ where
                             RemoveResult::Fail => (),
                             RemoveResult::Frozen => undefined(),
                         }
-                        if !root.cleanup_needed() || Node::cleanup_root(&self.root, &mut (), &guard)
+                        if !root.cleanup_needed()
+                            || Node::cleanup_root(&self.root, &mut pinned_pager, &guard)
                         {
                             return removed;
                         }
