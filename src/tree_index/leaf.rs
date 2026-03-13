@@ -693,7 +693,7 @@ where
                 mutable_metadata >>= DIMENSION.bits;
             }
 
-            let pos = if bitmap_pos == DIMENSION.len {
+            if bitmap_pos == DIMENSION.len {
                 // `Acquire` is needed to synchronize with previous failed insertion attempts.
                 #[allow(clippy::cast_possible_truncation)]
                 if self
@@ -715,15 +715,15 @@ where
                 debug_assert!(bitmap_pos < DIMENSION.len);
 
                 // Write the key and value into the data block.
-                let pos = DIMENSION.slot_pos(bitmap_pos);
-                self.data_block
-                    .write(pos as usize, take_snapshot(&key), take_snapshot(&val));
-                pos
-            } else {
-                DIMENSION.slot_pos(bitmap_pos)
-            };
+                self.data_block.write(
+                    DIMENSION.slot_pos(bitmap_pos) as usize,
+                    take_snapshot(&key),
+                    take_snapshot(&val),
+                );
+            }
 
-            new_metadata |= (max_min_rank as usize + 1) << (pos * DIMENSION.bits);
+            new_metadata |=
+                (max_min_rank as usize + 1) << (DIMENSION.slot_pos(bitmap_pos) * DIMENSION.bits);
             if let Err(current_metadata) =
                 self.metadata
                     .compare_exchange(metadata, new_metadata, AcqRel, Acquire)

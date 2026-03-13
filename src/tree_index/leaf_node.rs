@@ -367,10 +367,10 @@ where
                 if let Some(child_ref) = deref_unchecked(child_ptr) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
-                        let insert_result = child_ref.insert::<UPSERT>(key, val);
-                        match insert_result {
+                        let result = child_ref.insert::<UPSERT>(key, val);
+                        match result {
                             InsertResult::Success | InsertResult::Duplicate(..) => {
-                                return Ok(insert_result);
+                                return Ok(result);
                             }
                             InsertResult::Full(k, v) | InsertResult::DuplicateFull(k, v) => {
                                 match self.split_leaf(child_ptr, child, None, pager, guard) {
@@ -395,15 +395,10 @@ where
                 if !self.children.validate(metadata) {
                     continue;
                 }
-                let insert_result = unbounded.insert::<UPSERT>(key, val);
-                match insert_result {
-                    InsertResult::Success | InsertResult::Duplicate(..) => {
-                        return Ok(insert_result);
-                    }
-                    InsertResult::DuplicateFull(k, v) => {
-                        if !UPSERT {
-                            undefined();
-                        }
+                let result = unbounded.insert::<UPSERT>(key, val);
+                match result {
+                    InsertResult::Success | InsertResult::Duplicate(..) => return Ok(result),
+                    InsertResult::DuplicateFull(k, v) if UPSERT => {
                         match self.split_leaf(
                             unbounded_ptr,
                             &self.unbounded_child,
@@ -420,6 +415,7 @@ where
                             Err(()) => return Err((k, v)),
                         }
                     }
+                    InsertResult::DuplicateFull(..) => undefined(),
                     InsertResult::Full(k, v) => {
                         match self.split_leaf(
                             unbounded_ptr,

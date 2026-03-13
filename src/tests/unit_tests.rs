@@ -2949,6 +2949,47 @@ mod treeindex {
     }
 
     #[cfg_attr(miri, ignore)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
+    async fn upsert_peek_remove_async() {
+        let num_tasks = 8;
+        let workload_size = 256;
+        for _ in 0..256 {
+            let tree: Arc<TreeIndex<usize, usize>> = Arc::new(TreeIndex::default());
+            let mut tasks = Vec::with_capacity(num_tasks);
+            let barrier = Arc::new(AsyncBarrier::new(num_tasks));
+            for task_id in 0..num_tasks {
+                let barrier = barrier.clone();
+                let tree = tree.clone();
+                tasks.push(tokio::task::spawn(async move {
+                    barrier.wait().await;
+                    let range = (task_id * workload_size)..((task_id + 1) * workload_size);
+                    for id in range.clone() {
+                        tree.upsert_async(id, 0).await;
+                        let result = tree.peek_with(&id, |_, v| *v);
+                        assert_eq!(result, Some(0));
+                        tree.upsert_async(id, id).await;
+                    }
+                    for id in range.clone() {
+                        let result = tree.peek_with(&id, |_, v| *v);
+                        assert_eq!(result, Some(id));
+                    }
+                    for id in range.clone() {
+                        assert!(tree.remove_if_async(&id, |v| *v == id).await);
+                    }
+                    for id in range {
+                        assert!(!tree.remove_if_async(&id, |v| *v == id).await);
+                    }
+                }));
+            }
+
+            for task in join_all(tasks).await {
+                assert!(task.is_ok());
+            }
+            assert_eq!(tree.len(), 0);
+        }
+    }
+
+    #[cfg_attr(miri, ignore)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn remove_range_async() {
         let num_tasks = 2;
@@ -3228,6 +3269,44 @@ mod treeindex {
                     assert_eq!(removed_again, 0);
                     assert_eq!(found, removed, "{inserted} {found} {removed}");
                     assert_eq!(inserted, found, "{inserted} {found} {removed}");
+                }
+            }));
+        }
+        for thread in threads {
+            assert!(thread.join().is_ok());
+        }
+        assert_eq!(tree.len(), 0);
+    }
+
+    #[test]
+    fn upsert_peek_remove_sync() {
+        let num_threads = if cfg!(miri) { 2 } else { 16 };
+        let tree: Arc<TreeIndex<usize, usize>> = Arc::new(TreeIndex::new());
+        let barrier = Arc::new(Barrier::new(num_threads));
+        let mut threads = Vec::with_capacity(num_threads);
+        for thread_id in 0..num_threads {
+            let tree = tree.clone();
+            let barrier = barrier.clone();
+            threads.push(thread::spawn(move || {
+                barrier.wait();
+                let data_size = if cfg!(miri) { 16 } else { 4096 };
+                for _ in 0..data_size {
+                    let range = thread_id * 32..(thread_id + 1) * 32;
+                    range.clone().for_each(|i| {
+                        tree.upsert_sync(i, 0);
+                    });
+                    range.clone().for_each(|i| {
+                        tree.upsert_sync(i, thread_id);
+                    });
+                    let found = range
+                        .clone()
+                        .filter(|i| tree.peek_with(i, |_, v| *v == thread_id).is_some_and(|t| t))
+                        .count();
+                    let removed = range
+                        .clone()
+                        .filter(|i| tree.remove_if_sync(i, |v| *v == thread_id))
+                        .count();
+                    assert_eq!(found, removed, "{found} {removed}");
                 }
             }));
         }

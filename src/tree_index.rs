@@ -305,13 +305,16 @@ where
 
     /// Upserts a key-value pair.
     ///
+    /// This operation does not perform an in-place update; instead, it atomically removes an
+    /// existing entry associated with the specified key and inserts a new one.
+    ///
     /// # Examples
     ///
     /// ```
     /// use scc::TreeIndex;
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
-    /// let future_insert = treeindex.upsert_async(1, 10);
+    /// let future_upsert = treeindex.upsert_async(1, 10);
     /// ```
     #[inline]
     pub async fn upsert_async(&self, mut key: K, mut val: V) {
@@ -324,13 +327,15 @@ where
                     match root.insert::<_, true>(key, val, &mut pinned_pager, &guard) {
                         Ok(r) => match r {
                             InsertResult::Success => return,
-                            InsertResult::Duplicate(k, v) | InsertResult::Full(k, v) => {
+                            InsertResult::Full(k, v) => {
                                 key = k;
                                 val = v;
                                 Node::split_root(root_ptr, &self.root, &guard);
                                 continue;
                             }
-                            InsertResult::DuplicateFull(..) => undefined(),
+                            InsertResult::Duplicate(..) | InsertResult::DuplicateFull(..) => {
+                                undefined()
+                            }
                         },
                         Err((k, v)) => {
                             key = k;
@@ -355,6 +360,9 @@ where
 
     /// Upserts a key-value pair.
     ///
+    /// This operation does not perform an in-place update; instead, it atomically removes an
+    /// existing entry associated with the specified key and inserts a new one.
+    ///
     /// # Examples
     ///
     /// ```
@@ -363,8 +371,11 @@ where
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
     ///
     /// treeindex.upsert_sync(1, 10);
+    /// assert_eq!(treeindex.peek_with(&1, |k, v| *v).unwrap(), 10);
     /// treeindex.upsert_sync(1, 11);
     /// assert_eq!(treeindex.peek_with(&1, |k, v| *v).unwrap(), 11);
+    /// treeindex.upsert_sync(1, 12);
+    /// assert_eq!(treeindex.peek_with(&1, |k, v| *v).unwrap(), 12);
     /// ```
     #[inline]
     pub fn upsert_sync(&self, mut key: K, mut val: V) {
@@ -375,12 +386,14 @@ where
                 match root.insert::<(), true>(key, val, &mut (), &guard) {
                     Ok(r) => match r {
                         InsertResult::Success => return,
-                        InsertResult::Duplicate(k, v) | InsertResult::Full(k, v) => {
+                        InsertResult::Full(k, v) => {
                             key = k;
                             val = v;
                             Node::split_root(root_ptr, &self.root, &guard);
                         }
-                        InsertResult::DuplicateFull(..) => undefined(),
+                        InsertResult::Duplicate(..) | InsertResult::DuplicateFull(..) => {
+                            undefined()
+                        }
                     },
                     Err((k, v)) => {
                         key = k;
