@@ -65,8 +65,6 @@ pub enum InsertResult<K, V> {
     Duplicate(K, V),
     /// No vacant slot for the key.
     Full(K, V),
-    /// No vacant slot for the key and found a duplicate key.
-    DuplicateFull(K, V),
 }
 
 /// Remove result.
@@ -708,7 +706,7 @@ where
                     .is_err()
                 {
                     if UPSERT && found_duplicate {
-                        return InsertResult::DuplicateFull(key, val);
+                        return InsertResult::Duplicate(key, val);
                     }
                     return InsertResult::Full(key, val);
                 }
@@ -1759,9 +1757,7 @@ mod test {
                             assert_eq!(leaf_clone.search_entry(&t).unwrap(), (&t, &t));
                             true
                         }
-                        InsertResult::Duplicate(_, _) | InsertResult::DuplicateFull(_, _) => {
-                            unreachable!();
-                        }
+                        InsertResult::Duplicate(_, _) => unreachable!(),
                         InsertResult::Full(k, v) => {
                             assert_eq!(k, v);
                             assert_eq!(k, t);

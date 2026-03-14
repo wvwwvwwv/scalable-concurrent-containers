@@ -135,7 +135,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
 
     /// Returns the optimal capacity.
     #[inline]
-    pub(crate) fn optimal_capacity(
+    pub(crate) const fn optimal_capacity(
         capacity: usize,
         num_entries: usize,
         minimum_capacity: usize,
@@ -145,10 +145,17 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
             if capacity == maximum_capacity {
                 capacity
             } else {
-                let mut new_capacity = minimum_capacity
-                    .next_power_of_two()
-                    .max(capacity)
-                    .min(maximum_capacity);
+                let mut new_capacity = minimum_capacity.next_power_of_two();
+                new_capacity = if capacity < new_capacity {
+                    new_capacity
+                } else {
+                    capacity
+                };
+                new_capacity = if maximum_capacity < new_capacity {
+                    maximum_capacity
+                } else {
+                    new_capacity
+                };
                 while new_capacity / 2 < num_entries {
                     if new_capacity >= maximum_capacity {
                         break;
@@ -158,10 +165,18 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 new_capacity
             }
         } else if Self::need_shrink(capacity, num_entries) {
-            (num_entries * 2)
-                .max(minimum_capacity)
-                .max(Self::minimum_capacity())
-                .next_power_of_two()
+            let mut new_capacity = num_entries * 2;
+            new_capacity = if minimum_capacity < new_capacity {
+                new_capacity
+            } else {
+                minimum_capacity
+            };
+            new_capacity = if Self::minimum_capacity() < new_capacity {
+                new_capacity
+            } else {
+                Self::minimum_capacity()
+            };
+            new_capacity.next_power_of_two()
         } else {
             capacity
         }
@@ -200,9 +215,13 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
 
     /// Returns the recommended sampling size for full estimation.
     #[inline]
-    pub(crate) fn full_sample_size(&self) -> usize {
+    pub(crate) const fn full_sample_size(&self) -> usize {
         // `Max(len, 128)`: expected error of size estimation is `~1%`.
-        self.len().min(128)
+        if self.array_len < 128 {
+            self.array_len
+        } else {
+            128
+        }
     }
 
     /// Returns a reference to a [`Bucket`] at the given position.
@@ -219,16 +238,16 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         unsafe { self.data_blocks.add(index) }
     }
 
-    /// Returns `true` if an linked bucket array exists.
-    #[inline]
-    pub(crate) fn has_linked_array(&self, guard: &Guard) -> bool {
-        self.linked_array.load(Acquire, guard) != RawPtr::null()
-    }
-
     /// Returns a reference to the linked bucket array pointer.
     #[inline]
     pub(crate) const fn linked_array_var(&self) -> &AtomicRaw<BucketArray<K, V, L, TYPE>> {
         &self.linked_array
+    }
+
+    /// Returns `true` if an linked bucket array exists.
+    #[inline]
+    pub(crate) fn has_linked_array(&self, guard: &Guard) -> bool {
+        self.linked_array.load(Acquire, guard) != RawPtr::null()
     }
 
     /// Returns a reference to the linked bucket array.

@@ -360,7 +360,6 @@ where
                                     Err(()) => return Err((k, v)),
                                 }
                             }
-                            InsertResult::DuplicateFull(..) => undefined(),
                         };
                     }
                 }
@@ -389,7 +388,6 @@ where
                             Err(()) => return Err((k, v)),
                         }
                     }
-                    InsertResult::DuplicateFull(..) => undefined(),
                 };
             }
             return Ok(InsertResult::Full(key, val));
@@ -1089,7 +1087,7 @@ mod test {
                         }
                         break;
                     }
-                    InsertResult::Duplicate(..) | InsertResult::DuplicateFull(..) => unreachable!(),
+                    InsertResult::Duplicate(..) => unreachable!(),
                 },
                 Err((k, v)) => {
                     let result = internal_node.insert::<(), false>(k, v, &mut (), &guard);
@@ -1144,8 +1142,7 @@ mod test {
                                         max_key.replace(id);
                                         break;
                                     }
-                                    InsertResult::Duplicate(..)
-                                    | InsertResult::DuplicateFull(..) => unreachable!(),
+                                    InsertResult::Duplicate(..) => unreachable!(),
                                 }
                             }
                         }

@@ -3,10 +3,10 @@
 
 ## Version 3
 
-3.7.0
+3.6.10
 
-* Add `TreeIndex::{upsert_async, upsert_sync}`.
-* Semi-randomize entry slot positions in `TreeIndex` to reduce the average number of key comparison operations.
+* (Unstable API) Add `TreeIndex::{upsert_async, upsert_sync}`.
+* Optimize `TreeIndex` for low-entropy data.
 
 3.6.9
 

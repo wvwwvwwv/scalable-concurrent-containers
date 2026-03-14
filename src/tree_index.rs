@@ -225,7 +225,6 @@ where
                                 val = v;
                                 Node::split_root(root_ptr, &self.root, &mut pinned_pager, &guard);
                             }
-                            InsertResult::DuplicateFull(..) => undefined(),
                         },
                         Err((k, v)) => {
                             key = k;
@@ -282,7 +281,6 @@ where
                             val = v;
                             Node::split_root(root_ptr, &self.root, &mut (), &guard);
                         }
-                        InsertResult::DuplicateFull(..) => undefined(),
                     },
                     Err((k, v)) => {
                         key = k;
@@ -303,6 +301,8 @@ where
     }
 
     /// Upserts a key-value pair.
+    ///
+    /// **The parameter and return types are subject to change until version 3.7.0.**
     ///
     /// This operation does not perform an in-place update; instead, it atomically removes an
     /// existing entry associated with the specified key and inserts a new one.
@@ -331,9 +331,7 @@ where
                                 val = v;
                                 Node::split_root(root_ptr, &self.root, &mut pinned_pager, &guard);
                             }
-                            InsertResult::Duplicate(..) | InsertResult::DuplicateFull(..) => {
-                                undefined()
-                            }
+                            InsertResult::Duplicate(..) => undefined(),
                         },
                         Err((k, v)) => {
                             key = k;
@@ -357,6 +355,8 @@ where
     }
 
     /// Upserts a key-value pair.
+    ///
+    /// **The parameter and return types are subject to change until version 3.7.0.**
     ///
     /// This operation does not perform an in-place update; instead, it atomically removes an
     /// existing entry associated with the specified key and inserts a new one.
@@ -389,9 +389,7 @@ where
                             val = v;
                             Node::split_root(root_ptr, &self.root, &mut (), &guard);
                         }
-                        InsertResult::Duplicate(..) | InsertResult::DuplicateFull(..) => {
-                            undefined()
-                        }
+                        InsertResult::Duplicate(..) => undefined(),
                     },
                     Err((k, v)) => {
                         key = k;
