@@ -276,12 +276,16 @@ let treeindex: TreeIndex<usize, AtomicUsize> = TreeIndex::new();
 
 assert!(treeindex.insert_sync(1, AtomicUsize::new(2)).is_ok());
 
+// `peek` and `peek_with` are lock-free.
+assert_eq!(treeindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(2));
+
 // `read_async` and `read_sync` acquire a shared lock on the leaf node, thereby
 // allowing safe modification of values through interior mutability.
 assert_eq!(treeindex.read_sync(&1, |_, v| v.fetch_add(3, Relaxed)), Some(2));
-
-// `peek` and `peek_with` are lock-free.
 assert_eq!(treeindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(5));
+
+//`remove_async` and `remove_sync` mark the entry `removed` without dropping it, and removed entries
+// are dropped later.
 assert!(treeindex.remove_sync(&1));
 
 let future_insert = treeindex.insert_async(2, AtomicUsize::new(3));

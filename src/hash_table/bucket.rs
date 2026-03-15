@@ -688,7 +688,7 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
         bucket: &'g Bucket<K, V, L, TYPE>,
         async_guard: &'g AsyncGuard,
     ) -> Option<Writer<K, V, L, TYPE>> {
-        if bucket.rw_lock.lock_async_with(|| async_guard.reset()).await {
+        if likely(bucket.rw_lock.lock_async_with(|| async_guard.reset()).await) {
             // The `bucket` was not killed, and will not be killed until the `Writer` is dropped.
             // This guarantees that the `BucketArray` will survive as long as the `Writer` is alive.
             Some(Self::from_bucket(bucket))
@@ -700,7 +700,7 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
     /// Locks the [`Bucket`] synchronously.
     #[inline]
     pub(crate) fn lock_sync(bucket: &Bucket<K, V, L, TYPE>) -> Option<Writer<K, V, L, TYPE>> {
-        if bucket.rw_lock.lock_sync() {
+        if likely(bucket.rw_lock.lock_sync()) {
             Some(Self::from_bucket(bucket))
         } else {
             None
@@ -712,7 +712,7 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
     pub(crate) fn try_lock(
         bucket: &Bucket<K, V, L, TYPE>,
     ) -> Result<Option<Writer<K, V, L, TYPE>>, ()> {
-        if bucket.rw_lock.try_lock() {
+        if likely(bucket.rw_lock.try_lock()) {
             Ok(Some(Self::from_bucket(bucket)))
         } else if bucket.rw_lock.is_poisoned(Relaxed) {
             Ok(None)
@@ -785,11 +785,12 @@ impl<'g, K, V, L: LruList, const TYPE: char> Reader<K, V, L, TYPE> {
         bucket: &'g Bucket<K, V, L, TYPE>,
         async_guard: &AsyncGuard,
     ) -> Option<Reader<K, V, L, TYPE>> {
-        if bucket
-            .rw_lock
-            .share_async_with(|| async_guard.reset())
-            .await
-        {
+        if likely(
+            bucket
+                .rw_lock
+                .share_async_with(|| async_guard.reset())
+                .await,
+        ) {
             // The `bucket` was not killed, and will not be killed until the `Reader` is dropped.
             // This guarantees that the `BucketArray` will survive as long as the `Reader` is alive.
             Some(Reader {
@@ -805,7 +806,7 @@ impl<'g, K, V, L: LruList, const TYPE: char> Reader<K, V, L, TYPE> {
     /// Returns `None` if the [`Bucket`] has been killed or is empty.
     #[inline]
     pub(crate) fn lock_sync(bucket: &Bucket<K, V, L, TYPE>) -> Option<Reader<K, V, L, TYPE>> {
-        if bucket.rw_lock.share_sync() {
+        if likely(bucket.rw_lock.share_sync()) {
             Some(Reader {
                 bucket_ptr: bucket_ptr(bucket),
             })
