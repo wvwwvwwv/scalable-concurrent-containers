@@ -12,7 +12,7 @@
 
 * Fix `MSRV` issues: affected versions = `[3.5.2, 3.6.8]`.
 * Add branch prediction hints for more predictable `HashIndex` and `TreeIndex` entry iteration performance.
- 
+
 3.6.8
 
 * Minor `TreeIndex::drop` optimization.
