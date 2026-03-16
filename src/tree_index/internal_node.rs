@@ -60,11 +60,12 @@ impl<K, V> InternalNode<K, V> {
 
     /// Clears the node and its children.
     #[inline]
-    pub(super) fn clear(&self, guard: &Guard) {
-        let Some(locker) = Locker::try_lock(self) else {
+    pub(super) fn clear<const DROP: bool>(&self, guard: &Guard) {
+        let locker = if DROP { None } else { Locker::try_lock(self) };
+        if !DROP && locker.is_none() {
             // Let the garbage collector clear the internal node.
             return;
-        };
+        }
 
         self.children.for_each_pos(
             |frozen, _| {
@@ -74,7 +75,7 @@ impl<K, V> InternalNode<K, V> {
                 }
                 if let Some(unbounded) = get_owned(self.unbounded_child.load(Acquire, guard)) {
                     self.unbounded_child.store(RawPtr::null(), Release);
-                    unbounded.clear(guard);
+                    unbounded.clear::<DROP>(guard);
                 }
                 Some(())
             },
@@ -84,12 +85,17 @@ impl<K, V> InternalNode<K, V> {
                     .remove_unchecked(self.children.metadata(), pos);
                 if let Some(node) = get_owned(child.load(Acquire, guard)) {
                     child.store(RawPtr::null(), Release);
-                    node.clear(guard);
+                    node.clear::<DROP>(guard);
                 }
             },
         );
 
-        locker.unlock_retire();
+        if !DROP {
+            let Some(locker) = locker else {
+                return;
+            };
+            locker.unlock_retire();
+        }
     }
 
     /// Returns the depth of the node.

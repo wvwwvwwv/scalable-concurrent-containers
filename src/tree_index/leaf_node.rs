@@ -65,11 +65,12 @@ impl<K, V> LeafNode<K, V> {
 
     /// Clears the node.
     #[inline]
-    pub(super) fn clear(&self, guard: &Guard) {
-        let Some(locker) = Locker::try_lock(self) else {
+    pub(super) fn clear<const DROP: bool>(&self, guard: &Guard) {
+        let locker = if DROP { None } else { Locker::try_lock(self) };
+        if !DROP && locker.is_none() {
             // Let the garbage collector clear the leaf node.
             return;
-        };
+        }
 
         self.children.for_each_pos(
             |frozen, _| {
@@ -94,7 +95,12 @@ impl<K, V> LeafNode<K, V> {
             },
         );
 
-        locker.unlock_retire();
+        if !DROP {
+            let Some(locker) = locker else {
+                return;
+            };
+            locker.unlock_retire();
+        }
     }
 
     /// Returns `true` if the [`LeafNode`] has retired.

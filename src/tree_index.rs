@@ -45,8 +45,8 @@ use node::Node;
 ///
 /// ## The key statistics for [`TreeIndex`]
 ///
-/// * The maximum number of entries that a leaf can contain: 14.
-/// * The maximum number of leaves or child nodes a node can contain: 15.
+/// * The maximum number of entries that a leaf can contain: 15.
+/// * The maximum number of leaves or child nodes a node can contain: 16.
 ///
 /// ## Locking behavior
 ///
@@ -164,7 +164,7 @@ impl<K, V> TreeIndex<K, V> {
         let Some(root) = deref_unchecked(root_ptr) else {
             return;
         };
-        root.clear(&guard);
+        root.clear::<false>(&guard);
         drop(get_owned(root_ptr));
         guard.accelerate();
     }
@@ -1144,7 +1144,15 @@ impl<K, V> Default for TreeIndex<K, V> {
 impl<K, V> Drop for TreeIndex<K, V> {
     #[inline]
     fn drop(&mut self) {
-        self.clear();
+        let guard = Guard::new();
+        let root_ptr = self.root.swap(RawPtr::null(), Acquire, &guard);
+        let Some(root) = deref_unchecked(root_ptr) else {
+            return;
+        };
+        root.clear::<true>(&guard);
+        drop(get_owned(root_ptr));
+        guard.accelerate();
+        drop(guard);
         for _ in 0..4 {
             Guard::new().accelerate();
         }
