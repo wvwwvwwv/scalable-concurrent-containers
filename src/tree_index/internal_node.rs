@@ -81,8 +81,10 @@ impl<K, V> InternalNode<K, V> {
             },
             |pos, ()| {
                 let child = self.children.val(pos);
-                self.children
-                    .remove_unchecked(self.children.metadata(), pos);
+                if !DROP {
+                    self.children
+                        .remove_unchecked(self.children.metadata(), pos);
+                }
                 if let Some(node) = get_owned(child.load(Acquire, guard)) {
                     child.store(RawPtr::null(), Release);
                     node.clear::<DROP>(guard);

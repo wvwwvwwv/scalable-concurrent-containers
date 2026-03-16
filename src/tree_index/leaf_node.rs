@@ -14,9 +14,7 @@ use super::leaf::{
 };
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
-use crate::utils::{
-    LockPager, deref_unchecked, get_owned, take_snapshot, undefined, unwrap_unchecked,
-};
+use crate::utils::{LockPager, deref_unchecked, get_owned, take_snapshot, unwrap_unchecked};
 use crate::{Comparable, Guard};
 
 /// [`LeafNode`] contains a list of instances of `K, V` [`Leaf`].
@@ -88,8 +86,10 @@ impl<K, V> LeafNode<K, V> {
             },
             |pos, ()| {
                 let child = self.children.val(pos);
-                self.children
-                    .remove_unchecked(self.children.metadata(), pos);
+                if !DROP {
+                    self.children
+                        .remove_unchecked(self.children.metadata(), pos);
+                }
                 if let Some(leaf) = get_owned(child.load(Acquire, guard)) {
                     child.store(RawPtr::null(), Release);
                     drop(leaf);
@@ -375,11 +375,9 @@ where
                         // Data race resolution - see `LeafNode::search_entry`.
                         let result = child_ref.insert::<UPSERT>(key, val);
                         match result {
-                            InsertResult::Duplicate(..) if UPSERT => undefined(),
-                            InsertResult::Success | InsertResult::Duplicate(..) => {
-                                return Ok(result);
-                            }
-                            InsertResult::Full(k, v) => {
+                            InsertResult::Success => return Ok(result),
+                            InsertResult::Duplicate(..) if !UPSERT => return Ok(result),
+                            InsertResult::Duplicate(k, v) | InsertResult::Full(k, v) => {
                                 match self.split_leaf(child_ptr, child, None, pager, guard) {
                                     Ok(true) => {
                                         (key, val) = (k, v);
@@ -403,13 +401,29 @@ where
                 }
                 let result = unbounded.insert::<UPSERT>(key, val);
                 match result {
-                    InsertResult::Duplicate(..) if UPSERT => undefined(),
-                    InsertResult::Success | InsertResult::Duplicate(..) => return Ok(result),
+                    InsertResult::Success => return Ok(result),
+                    InsertResult::Duplicate(..) if !UPSERT => return Ok(result),
+                    InsertResult::Duplicate(k, v) => {
+                        match self.split_leaf(
+                            unbounded_ptr,
+                            &self.unbounded_child,
+                            None,
+                            pager,
+                            guard,
+                        ) {
+                            Ok(true) => {
+                                (key, val) = (k, v);
+                                continue;
+                            }
+                            Ok(false) => return Ok(InsertResult::Full(k, v)),
+                            Err(()) => return Err((k, v)),
+                        }
+                    }
                     InsertResult::Full(k, v) => {
                         match self.split_leaf(
                             unbounded_ptr,
                             &self.unbounded_child,
-                            if UPSERT { None } else { Some(&k) },
+                            Some(&k),
                             pager,
                             guard,
                         ) {
