@@ -352,8 +352,7 @@ where
                             InsertResult::Full(k, v) => {
                                 match self.split_node(child_ptr, child, pager, guard) {
                                     Ok(true) => {
-                                        key = k;
-                                        val = v;
+                                        (key, val) = (k, v);
                                         continue;
                                     }
                                     Ok(false) => return Ok(InsertResult::Full(k, v)),
@@ -380,8 +379,7 @@ where
                     InsertResult::Full(k, v) => {
                         match self.split_node(unbounded_ptr, &self.unbounded_child, pager, guard) {
                             Ok(true) => {
-                                key = k;
-                                val = v;
+                                (key, val) = (k, v);
                                 continue;
                             }
                             Ok(false) => return Ok(InsertResult::Full(k, v)),

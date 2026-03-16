@@ -71,6 +71,10 @@ pub(crate) const fn fake_ref<'l, T, U>(v: &T) -> &'l U {
     unsafe { &*ptr::from_ref(v).cast::<U>() }
 }
 
+/// Hint indicating that the code path is cold.
+#[cold]
+pub const fn cold_path() {}
+
 /// Hint indicating that the condition is likely to be true.
 #[allow(clippy::inline_always)]
 #[inline(always)]
@@ -78,9 +82,6 @@ pub const fn likely(cond: bool) -> bool {
     if cond {
         true
     } else {
-        #[cold]
-        #[inline]
-        const fn cold_path() {}
         cold_path();
         false
     }

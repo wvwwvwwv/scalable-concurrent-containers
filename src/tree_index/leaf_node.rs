@@ -372,8 +372,7 @@ where
                             InsertResult::Duplicate(k, v) | InsertResult::Full(k, v) => {
                                 match self.split_leaf(child_ptr, child, None, pager, guard) {
                                     Ok(true) => {
-                                        key = k;
-                                        val = v;
+                                        (key, val) = (k, v);
                                         continue;
                                     }
                                     Ok(false) => return Ok(InsertResult::Full(k, v)),
@@ -405,8 +404,7 @@ where
                             guard,
                         ) {
                             Ok(true) => {
-                                key = k;
-                                val = v;
+                                (key, val) = (k, v);
                                 continue;
                             }
                             Ok(false) => return Ok(InsertResult::Full(k, v)),
@@ -422,8 +420,7 @@ where
                             guard,
                         ) {
                             Ok(true) => {
-                                key = k;
-                                val = v;
+                                (key, val) = (k, v);
                                 continue;
                             }
                             Ok(false) => return Ok(InsertResult::Full(k, v)),

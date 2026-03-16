@@ -221,15 +221,11 @@ where
                                 return Err((k, v));
                             }
                             InsertResult::Full(k, v) => {
-                                key = k;
-                                val = v;
+                                (key, val) = (k, v);
                                 Node::split_root(root_ptr, &self.root, &mut pinned_pager, &guard);
                             }
                         },
-                        Err((k, v)) => {
-                            key = k;
-                            val = v;
-                        }
+                        Err((k, v)) => (key, val) = (k, v),
                     }
                 } else {
                     let new_root_ptr = Owned::new_with(Node::new_leaf_node).into_raw();
@@ -277,15 +273,11 @@ where
                             return Err((k, v));
                         }
                         InsertResult::Full(k, v) => {
-                            key = k;
-                            val = v;
+                            (key, val) = (k, v);
                             Node::split_root(root_ptr, &self.root, &mut (), &guard);
                         }
                     },
-                    Err((k, v)) => {
-                        key = k;
-                        val = v;
-                    }
+                    Err((k, v)) => (key, val) = (k, v),
                 }
             } else {
                 let new_root_ptr = Owned::new_with(Node::new_leaf_node).into_raw();
@@ -327,16 +319,12 @@ where
                         Ok(r) => match r {
                             InsertResult::Success => return,
                             InsertResult::Full(k, v) => {
-                                key = k;
-                                val = v;
+                                (key, val) = (k, v);
                                 Node::split_root(root_ptr, &self.root, &mut pinned_pager, &guard);
                             }
                             InsertResult::Duplicate(..) => undefined(),
                         },
-                        Err((k, v)) => {
-                            key = k;
-                            val = v;
-                        }
+                        Err((k, v)) => (key, val) = (k, v),
                     }
                 } else {
                     let new_root_ptr = Owned::new_with(Node::new_leaf_node).into_raw();
@@ -385,16 +373,12 @@ where
                     Ok(r) => match r {
                         InsertResult::Success => return,
                         InsertResult::Full(k, v) => {
-                            key = k;
-                            val = v;
+                            (key, val) = (k, v);
                             Node::split_root(root_ptr, &self.root, &mut (), &guard);
                         }
                         InsertResult::Duplicate(..) => undefined(),
                     },
-                    Err((k, v)) => {
-                        key = k;
-                        val = v;
-                    }
+                    Err((k, v)) => (key, val) = (k, v),
                 }
             } else {
                 let new_root_ptr = Owned::new_with(Node::new_leaf_node).into_raw();
