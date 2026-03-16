@@ -1,7 +1,7 @@
 use std::cell::UnsafeCell;
 use std::mem::{forget, needs_drop};
 use std::ops::Deref;
-use std::ptr::{self, NonNull, from_ref};
+use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize};
 
@@ -9,7 +9,7 @@ use saa::Lock;
 use sdd::{AtomicRaw, Epoch, Owned, RawPtr};
 
 use crate::data_block::DataBlock;
-use crate::utils::{AsyncGuard, deref_unchecked, fake_ref, get_owned, likely};
+use crate::utils::{AsyncGuard, deref_unchecked, fake_ref, get_owned, into_non_null, likely};
 use crate::{Equivalent, Guard};
 
 /// [`Bucket`] is a lock-protected fixed-size entry array.
@@ -678,7 +678,7 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
     #[inline]
     pub(crate) const fn from_bucket(bucket: &Bucket<K, V, L, TYPE>) -> Writer<K, V, L, TYPE> {
         Writer {
-            bucket_ptr: bucket_ptr(bucket),
+            bucket_ptr: into_non_null(bucket),
         }
     }
 
@@ -794,7 +794,7 @@ impl<'g, K, V, L: LruList, const TYPE: char> Reader<K, V, L, TYPE> {
             // The `bucket` was not killed, and will not be killed until the `Reader` is dropped.
             // This guarantees that the `BucketArray` will survive as long as the `Reader` is alive.
             Some(Reader {
-                bucket_ptr: bucket_ptr(bucket),
+                bucket_ptr: into_non_null(bucket),
             })
         } else {
             None
@@ -808,7 +808,7 @@ impl<'g, K, V, L: LruList, const TYPE: char> Reader<K, V, L, TYPE> {
     pub(crate) fn lock_sync(bucket: &Bucket<K, V, L, TYPE>) -> Option<Reader<K, V, L, TYPE>> {
         if likely(bucket.rw_lock.share_sync()) {
             Some(Reader {
-                bucket_ptr: bucket_ptr(bucket),
+                bucket_ptr: into_non_null(bucket),
             })
         } else {
             None
@@ -1248,14 +1248,6 @@ const fn partial_hash(hash: u64) -> u8 {
     hash as u8
 }
 
-/// Returns a pointer to a bucket.
-#[inline]
-const fn bucket_ptr<K, V, L: LruList, const TYPE: char>(
-    bucket: &Bucket<K, V, L, TYPE>,
-) -> NonNull<Bucket<K, V, L, TYPE>> {
-    unsafe { NonNull::new_unchecked(from_ref(bucket).cast_mut()) }
-}
-
 /// Returns a reference to the data block.
 #[inline]
 const fn data_block_ref<'l, K, V, const LEN: usize>(
@@ -1306,8 +1298,7 @@ mod test {
         #[test]
         fn evict_untracked(xs in 0..BUCKET_LEN * 2) {
             let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
-            let data_block_ptr =
-                unsafe { NonNull::new_unchecked(from_ref(&data_block).cast_mut()) };
+            let data_block_ptr = into_non_null(&data_block);
             let bucket: Bucket<usize, usize, DoublyLinkedList, CACHE> = Bucket::new();
             for v in 0..xs {
                 let writer = Writer::lock_sync(&bucket).unwrap();
@@ -1322,8 +1313,7 @@ mod test {
         #[test]
         fn evict_overflowed(xs in 1..BUCKET_LEN * 2) {
             let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
-            let data_block_ptr =
-                unsafe { NonNull::new_unchecked(from_ref(&data_block).cast_mut()) };
+            let data_block_ptr = into_non_null(&data_block);
             let bucket: Bucket<usize, usize, DoublyLinkedList, CACHE> = Bucket::new();
             let writer = Writer::lock_sync(&bucket).unwrap();
             for _ in 0..3 {
@@ -1368,8 +1358,7 @@ mod test {
         #[test]
         fn evict_tracked(xs in 0..BUCKET_LEN * 2) {
             let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
-            let data_block_ptr =
-                unsafe { NonNull::new_unchecked(from_ref(&data_block).cast_mut()) };
+            let data_block_ptr = into_non_null(&data_block);
             let bucket: Bucket<usize, usize, DoublyLinkedList, CACHE> = Bucket::new();
             for v in 0..xs {
                 let writer = Writer::lock_sync(&bucket).unwrap();
@@ -1410,8 +1399,7 @@ mod test {
         #[test]
         fn removed(xs in 0..BUCKET_LEN) {
             let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
-            let data_block_ptr =
-                unsafe { NonNull::new_unchecked(from_ref(&data_block).cast_mut()) };
+            let data_block_ptr = into_non_null(&data_block);
             let bucket: Bucket<usize, usize, DoublyLinkedList, CACHE> = Bucket::new();
             for v in 0..xs {
                 let writer = Writer::lock_sync(&bucket).unwrap();
@@ -1427,8 +1415,7 @@ mod test {
             }
             for v in 0..xs {
                 let writer = Writer::lock_sync(&bucket).unwrap();
-                let data_block_ptr =
-                    unsafe { NonNull::new_unchecked(from_ref(&data_block).cast_mut()) };
+                let data_block_ptr = into_non_null(&data_block);
                 let entry_ptr = writer.get_entry_ptr(data_block_ptr, &v, 0);
                 let mut iterated = 1;
                 let mut i = u32::from(writer.lru_list.read(u32::from(entry_ptr.pos)).1);

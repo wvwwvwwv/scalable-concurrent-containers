@@ -4,7 +4,7 @@ pub mod bucket_array;
 use std::hash::{BuildHasher, Hash};
 use std::mem::forget;
 use std::ops::Deref;
-use std::ptr::{self, NonNull, from_ref};
+use std::ptr::{self, NonNull};
 
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::AtomicUsize;
@@ -19,7 +19,9 @@ use sdd::{AtomicRaw, Owned, RawPtr};
 use super::data_block::DataBlock;
 use super::exit_guard::ExitGuard;
 use super::hash_table::bucket::Bucket;
-use super::utils::{AsyncGuard, cold_path, deref_unchecked, get_owned, unwrap_unchecked};
+use super::utils::{
+    AsyncGuard, cold_path, deref_unchecked, get_owned, into_non_null, unwrap_unchecked,
+};
 use super::{Equivalent, Guard};
 
 /// `HashTable` defines common functions for hash table implementations.
@@ -129,6 +131,7 @@ where
         if let Some(current_array) = self.bucket_array(guard) {
             current_array
         } else {
+            cold_path();
             self.allocate_bucket_array(guard)
         }
     }
@@ -1676,10 +1679,4 @@ const fn from_index_to_range(from_len: usize, to_len: usize, from_index: usize) 
         debug_assert!(start_index < to_len,);
         (start_index, start_index + 1)
     }
-}
-
-/// Turns a reference into a [`NonNull`] pointer.
-#[inline]
-const fn into_non_null<T: Sized>(t: &T) -> NonNull<T> {
-    unsafe { NonNull::new_unchecked(from_ref(t).cast_mut()) }
 }

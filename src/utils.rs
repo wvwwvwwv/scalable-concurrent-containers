@@ -1,7 +1,7 @@
 use std::cell::UnsafeCell;
 use std::hint::unreachable_unchecked;
 use std::pin::{Pin, pin};
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering;
 use std::sync::atomic::Ordering::Acquire;
 
@@ -69,6 +69,12 @@ pub(crate) fn get_owned<T>(a: RawPtr<'_, T>) -> Option<Owned<T>> {
 #[inline]
 pub(crate) const fn fake_ref<'l, T, U>(v: &T) -> &'l U {
     unsafe { &*ptr::from_ref(v).cast::<U>() }
+}
+
+/// Turns a reference into a [`NonNull`] pointer.
+#[inline]
+pub const fn into_non_null<T: Sized>(t: &T) -> NonNull<T> {
+    unsafe { NonNull::new_unchecked(ptr::from_ref(t).cast_mut()) }
 }
 
 /// Hint indicating that the code path is cold.

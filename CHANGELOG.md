@@ -6,6 +6,7 @@
 3.6.11
 
 * Doc updates.
+* Minor improvement on branch prediction hints.
 
 3.6.10
 
