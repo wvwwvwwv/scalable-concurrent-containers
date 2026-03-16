@@ -359,42 +359,40 @@ where
                             }
                             InsertResult::Full(k, v) => {
                                 match self.split_node(child_ptr, child, pager, guard) {
-                                    Ok(true) => {
-                                        (key, val) = (k, v);
-                                        continue;
-                                    }
+                                    Ok(true) => (key, val) = (k, v),
                                     Ok(false) => return Ok(InsertResult::Full(k, v)),
                                     Err(()) => return Err((k, v)),
                                 }
                             }
-                        };
+                        }
                     }
                 }
                 // It is not a hot loop - see `LeafNode::search_entry`.
                 continue;
             }
-
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
-                if !self.children.validate(metadata) {
-                    continue;
-                }
-                let insert_result = unbounded.insert::<P, UPSERT>(key, val, pager, guard)?;
-                match insert_result {
-                    InsertResult::Success | InsertResult::Duplicate(..) => {
-                        return Ok(insert_result);
-                    }
-                    InsertResult::Full(k, v) => {
-                        match self.split_node(unbounded_ptr, &self.unbounded_child, pager, guard) {
-                            Ok(true) => {
-                                (key, val) = (k, v);
-                                continue;
+                if self.children.validate(metadata) {
+                    let insert_result = unbounded.insert::<P, UPSERT>(key, val, pager, guard)?;
+                    match insert_result {
+                        InsertResult::Success | InsertResult::Duplicate(..) => {
+                            return Ok(insert_result);
+                        }
+                        InsertResult::Full(k, v) => {
+                            match self.split_node(
+                                unbounded_ptr,
+                                &self.unbounded_child,
+                                pager,
+                                guard,
+                            ) {
+                                Ok(true) => (key, val) = (k, v),
+                                Ok(false) => return Ok(InsertResult::Full(k, v)),
+                                Err(()) => return Err((k, v)),
                             }
-                            Ok(false) => return Ok(InsertResult::Full(k, v)),
-                            Err(()) => return Err((k, v)),
                         }
                     }
-                };
+                }
+                continue;
             }
             return Ok(InsertResult::Full(key, val));
         }
@@ -424,7 +422,7 @@ where
                 if let Some(child) = deref_unchecked(child_ptr) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
-                        let result = child.remove_if::<_, _, _>(key, condition, pager, guard)?;
+                        let result = child.remove_if(key, condition, pager, guard)?;
                         if result == RemoveResult::Retired {
                             return Ok(self.post_remove(None, guard).1);
                         }
@@ -436,15 +434,15 @@ where
             }
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
-                if !self.children.validate(metadata) {
-                    // Data race resolution - see `LeafNode::search_entry`.
-                    continue;
+                if self.children.validate(metadata) {
+                    let result = unbounded.remove_if(key, condition, pager, guard)?;
+                    if result == RemoveResult::Retired {
+                        return Ok(self.post_remove(None, guard).1);
+                    }
+                    return Ok(result);
                 }
-                let result = unbounded.remove_if::<_, _, _>(key, condition, pager, guard)?;
-                if result == RemoveResult::Retired {
-                    return Ok(self.post_remove(None, guard).1);
-                }
-                return Ok(result);
+                // Data race resolution - see `LeafNode::search_entry`.
+                continue;
             }
             return Ok(RemoveResult::Fail);
         }
@@ -1074,18 +1072,13 @@ mod test {
                             assert_eq!(internal_node.search_entry(&j, &guard), Some((&j, &j)));
                             if j == k - 1 {
                                 assert!(matches!(
-                                    internal_node.remove_if::<_, _, _>(
-                                        &j,
-                                        &mut |_| true,
-                                        &mut (),
-                                        &guard
-                                    ),
+                                    internal_node.remove_if(&j, &mut |_| true, &mut (), &guard),
                                     Ok(RemoveResult::Retired)
                                 ));
                             } else {
                                 assert!(
                                     internal_node
-                                        .remove_if::<_, _, _>(&j, &mut |_| true, &mut (), &guard)
+                                        .remove_if(&j, &mut |_| true, &mut (), &guard)
                                         .is_ok(),
                                 );
                             }
@@ -1170,12 +1163,9 @@ mod test {
                             break;
                         }
                         loop {
-                            if let Ok(r) = internal_node_clone.remove_if::<_, _, _>(
-                                &id,
-                                &mut |_| true,
-                                &mut (),
-                                &guard,
-                            ) {
+                            if let Ok(r) =
+                                internal_node_clone.remove_if(&id, &mut |_| true, &mut (), &guard)
+                            {
                                 match r {
                                     RemoveResult::Success | RemoveResult::Fail => break,
                                     RemoveResult::Frozen | RemoveResult::Retired => unreachable!(),
@@ -1183,12 +1173,9 @@ mod test {
                             }
                         }
                         assert!(internal_node_clone.search_entry(&id, &guard).is_none());
-                        if let Ok(RemoveResult::Success) = internal_node_clone.remove_if::<_, _, _>(
-                            &id,
-                            &mut |_| true,
-                            &mut (),
-                            &guard,
-                        ) {
+                        if let Ok(RemoveResult::Success) =
+                            internal_node_clone.remove_if(&id, &mut |_| true, &mut (), &guard)
+                        {
                             unreachable!()
                         }
                     }
@@ -1200,7 +1187,7 @@ mod test {
             }
             assert!(
                 internal_node
-                    .remove_if::<_, _, _>(&usize::MAX, &mut |_| true, &mut (), &Guard::new())
+                    .remove_if(&usize::MAX, &mut |_| true, &mut (), &Guard::new())
                     .is_ok()
             );
         }
@@ -1273,7 +1260,7 @@ mod test {
                                     assert_eq!(*f, *v);
                                     assert!(*f <= fixed_point);
                                 }
-                                let _result = internal_node_clone.remove_if::<_, _, _>(
+                                let _result = internal_node_clone.remove_if(
                                     &i,
                                     &mut |v| *v != fixed_point,
                                     &mut (),

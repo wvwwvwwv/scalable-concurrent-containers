@@ -472,7 +472,7 @@ where
                 let guard = Guard::new();
                 if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
                     if let Ok(result) =
-                        root.remove_if::<_, _, _>(key, &mut condition, &mut pinned_pager, &guard)
+                        root.remove_if(key, &mut condition, &mut pinned_pager, &guard)
                     {
                         match result {
                             RemoveResult::Success | RemoveResult::Retired => removed = true,
@@ -520,8 +520,7 @@ where
         loop {
             let guard = Guard::new();
             if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
-                if let Ok(result) = root.remove_if::<_, _, _>(key, &mut condition, &mut (), &guard)
-                {
+                if let Ok(result) = root.remove_if(key, &mut condition, &mut (), &guard) {
                     match result {
                         RemoveResult::Success | RemoveResult::Retired => removed = true,
                         RemoveResult::Fail => (),

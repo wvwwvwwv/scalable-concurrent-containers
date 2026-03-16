@@ -202,10 +202,8 @@ where
         P: LockPager,
     {
         match &self {
-            Self::Internal(internal_node) => {
-                internal_node.remove_if::<_, _, _>(key, condition, pager, guard)
-            }
-            Self::Leaf(leaf_node) => leaf_node.remove_if::<_, _, _>(key, condition, pager, guard),
+            Self::Internal(internal_node) => internal_node.remove_if(key, condition, pager, guard),
+            Self::Leaf(leaf_node) => leaf_node.remove_if(key, condition, pager, guard),
         }
     }
 
