@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.6.11
+
+* Doc updates.
+
 3.6.10
 
 * (Unstable API) Add `TreeIndex::{upsert_async, upsert_sync}`.

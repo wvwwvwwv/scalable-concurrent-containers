@@ -787,7 +787,7 @@ where
     ///
     /// # Note
     ///
-    /// This method guarantees that the closure reads the latest snapshot of the value by acquiring
+    /// This method allows the closure to mutate the value through interior mutability by acquiring
     /// a shared lock on the leaf node. If lock-free read-only access to entry is required, consider
     /// using [`TreeIndex::peek`], [`TreeIndex::peek_with`], or [`TreeIndex::peek_entry`].
     ///
@@ -832,7 +832,7 @@ where
     ///
     /// # Note
     ///
-    /// This method guarantees that the closure reads the latest snapshot of the value by acquiring
+    /// This method allows the closure to mutate the value through interior mutability by acquiring
     /// a shared lock on the leaf node. If lock-free read-only access to entry is required, consider
     /// using [`TreeIndex::peek`], [`TreeIndex::peek_with`], or [`TreeIndex::peek_entry`].
     ///
