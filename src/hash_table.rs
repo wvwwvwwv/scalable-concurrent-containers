@@ -240,7 +240,6 @@ where
         let mut current_array_ptr = self.bucket_array_var().load(Acquire, guard);
         while let Some(current_array) = deref_unchecked(current_array_ptr) {
             if let Some(old_array) = current_array.linked_array(guard) {
-                cold_path();
                 self.incremental_rehash_sync::<true>(current_array, guard);
                 let index = old_array.bucket_index(hash);
                 if let Some(entry) =
@@ -282,7 +281,6 @@ where
         while let Some(current_array) = async_guard.load_unchecked(self.bucket_array_var(), Acquire)
         {
             if current_array.has_linked_array() {
-                cold_path();
                 self.incremental_rehash_async(current_array, &async_guard)
                     .await;
                 if !self
@@ -323,7 +321,6 @@ where
         while let Some(current_array) = self.bucket_array(&guard) {
             let index = current_array.bucket_index(hash);
             if let Some(old_array) = current_array.linked_array(&guard) {
-                cold_path();
                 self.incremental_rehash_sync::<false>(current_array, &guard);
                 self.dedup_bucket_sync::<false>(current_array, old_array, index);
             }
@@ -352,7 +349,6 @@ where
         loop {
             let current_array = self.get_or_create_bucket_array(async_guard.guard());
             if current_array.has_linked_array() {
-                cold_path();
                 self.incremental_rehash_async(current_array, &async_guard)
                     .await;
                 if !self
@@ -396,7 +392,6 @@ where
             let current_array = self.get_or_create_bucket_array(&guard);
             let bucket_index = current_array.bucket_index(hash);
             if let Some(old_array) = current_array.linked_array(&guard) {
-                cold_path();
                 self.incremental_rehash_sync::<false>(current_array, &guard);
                 self.dedup_bucket_sync::<false>(current_array, old_array, bucket_index);
             }
@@ -432,7 +427,6 @@ where
         while let Some(current_array) = async_guard.load_unchecked(self.bucket_array_var(), Acquire)
         {
             if current_array.has_linked_array() {
-                cold_path();
                 self.incremental_rehash_async(current_array, &async_guard)
                     .await;
                 if !self
@@ -470,7 +464,6 @@ where
         while let Some(current_array) = self.bucket_array(&guard) {
             let bucket_index = current_array.bucket_index(hash);
             if let Some(old_array) = current_array.linked_array(&guard) {
-                cold_path();
                 self.incremental_rehash_sync::<false>(current_array, &guard);
                 self.dedup_bucket_sync::<false>(current_array, old_array, bucket_index);
             }
@@ -497,7 +490,6 @@ where
     ) -> Option<LockedBucket<K, V, L, TYPE>> {
         if let Some(current_array) = self.bucket_array(guard) {
             if current_array.has_linked_array() {
-                cold_path();
                 return None;
             }
             let bucket_index = current_array.bucket_index(hash);

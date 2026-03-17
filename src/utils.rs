@@ -93,34 +93,6 @@ pub const fn likely(cond: bool) -> bool {
     }
 }
 
-/// Hint indicating that the data is likely to be read.
-#[allow(clippy::inline_always)]
-#[inline(always)]
-pub fn will_read<T>(t: &T) {
-    #[cfg(target_arch = "x86")]
-    {
-        unsafe {
-            std::arch::x86::_mm_prefetch(
-                ptr::from_ref(t).cast::<i8>(),
-                std::arch::x86::_MM_HINT_T1,
-            );
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        unsafe {
-            std::arch::x86_64::_mm_prefetch(
-                ptr::from_ref(t).cast::<i8>(),
-                std::arch::x86_64::_MM_HINT_T1,
-            );
-        }
-    }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64",)))]
-    {
-        let _: &T = t;
-    }
-}
-
 /// Marker indicating that execution of any code following it is undefined behavior.
 #[inline]
 pub(crate) const fn undefined() -> ! {

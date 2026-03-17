@@ -14,7 +14,7 @@ use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 use saa::Lock;
 
 use crate::data_block::DataBlock;
-use crate::utils::{cold_path, likely, take_snapshot, will_read};
+use crate::utils::{cold_path, likely, take_snapshot};
 use crate::{Comparable, Guard};
 
 /// [`Leaf`] is an ordered array of key-value pairs.
@@ -1159,7 +1159,6 @@ impl<'l, K, V> Iter<'l, K, V> {
             let Some(leaf) = (unsafe { self.leaf.next.load(Acquire).as_ref() }) else {
                 break;
             };
-            will_read(&leaf.next);
             let metadata = leaf.metadata.load(Acquire);
             found_unlinked |= !ptr::eq(leaf.prev.load(Relaxed), self.leaf);
 
@@ -1347,7 +1346,6 @@ impl<'l, K, V> RevIter<'l, K, V> {
             let Some(leaf) = (unsafe { self.leaf.prev.load(Acquire).as_ref() }) else {
                 break;
             };
-            will_read(&leaf.prev);
             let metadata = leaf.metadata.load(Acquire);
             found_unlinked |= !ptr::eq(leaf.next.load(Relaxed), self.leaf);
 
@@ -1410,6 +1408,42 @@ mod test {
     use tokio::sync::Barrier;
 
     use super::*;
+
+    #[test]
+    fn leaf_layout() {
+        println!(
+            "Layout {:?}",
+            std::alloc::Layout::new::<Leaf::<usize, usize>>()
+        );
+        println!(
+            "array: {:?}",
+            std::mem::offset_of!(Leaf::<usize, usize>, array)
+        );
+        println!(
+            "prev: {:?}",
+            std::mem::offset_of!(Leaf::<usize, usize>, prev)
+        );
+        println!(
+            "next: {:?}",
+            std::mem::offset_of!(Leaf::<usize, usize>, next)
+        );
+        println!(
+            "lock: {:?}",
+            std::mem::offset_of!(Leaf::<usize, usize>, lock)
+        );
+        println!(
+            "metadata: {:?}",
+            std::mem::offset_of!(Array::<usize, usize>, metadata)
+        );
+        println!(
+            "data_block: {:?}",
+            std::mem::offset_of!(Array::<usize, usize>, data_block)
+        );
+        println!(
+            "bitmap: {:?}",
+            std::mem::offset_of!(Array::<usize, usize>, bitmap)
+        );
+    }
 
     #[test]
     fn array() {

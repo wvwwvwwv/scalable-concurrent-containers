@@ -20,6 +20,7 @@ use crate::{Comparable, Guard};
 /// [`LeafNode`] contains a list of instances of `K, V` [`Leaf`].
 ///
 /// The layout of a leaf node: `|ptr(entry array)/max(child keys)|...|ptr(entry array)|`
+#[repr(C)]
 pub struct LeafNode<K, V> {
     /// A child [`Leaf`] that has no upper key bound.
     ///
@@ -984,6 +985,28 @@ mod test {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use tokio::sync::Barrier;
+
+    #[test]
+    fn leaf_node_layout() {
+        let leaf_node = Node::Leaf(LeafNode::<usize, usize>::new());
+        println!("Node {:?}", std::ptr::from_ref(&leaf_node));
+        let Node::Leaf(leaf_node) = &leaf_node else {
+            return;
+        };
+        println!("LeafNode {:?}", std::ptr::from_ref(leaf_node));
+        println!(
+            "unbounded: {:?}",
+            std::mem::offset_of!(LeafNode::<usize, usize>, unbounded_child)
+        );
+        println!(
+            "children: {:?}",
+            std::mem::offset_of!(LeafNode::<usize, usize>, children)
+        );
+        println!(
+            "lock: {:?}",
+            std::mem::offset_of!(LeafNode::<usize, usize>, lock)
+        );
+    }
 
     #[test]
     fn basic() {
