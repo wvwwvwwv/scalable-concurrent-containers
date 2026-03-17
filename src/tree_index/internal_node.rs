@@ -17,9 +17,7 @@ use crate::utils::{
 };
 use crate::{Comparable, Guard};
 
-/// Internal node.
-///
-/// The layout of an internal node: `|ptr(children)/max(child keys)|...|ptr(children)|`.
+/// [`InternalNode`] is a parent of [`Node`].
 pub struct InternalNode<K, V> {
     /// A child [`Node`] that has no upper key bound.
     ///

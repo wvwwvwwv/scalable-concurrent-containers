@@ -17,9 +17,7 @@ use crate::exit_guard::ExitGuard;
 use crate::utils::{LockPager, deref_unchecked, get_owned, take_snapshot, unwrap_unchecked};
 use crate::{Comparable, Guard};
 
-/// [`LeafNode`] contains a list of instances of `K, V` [`Leaf`].
-///
-/// The layout of a leaf node: `|ptr(entry array)/max(child keys)|...|ptr(entry array)|`
+/// [`LeafNode`] is an ordered collection or [`Leaf`].
 pub struct LeafNode<K, V> {
     /// A child [`Leaf`] that has no upper key bound.
     ///
