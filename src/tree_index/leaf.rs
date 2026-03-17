@@ -32,6 +32,7 @@ pub struct Leaf<K, V> {
     pub(super) lock: Lock,
 }
 
+#[repr(C)]
 pub struct Array<K, V> {
     /// Metadata for entry and array states.
     ///
