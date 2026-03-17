@@ -21,19 +21,17 @@ use crate::{Comparable, Guard};
 ///
 /// A constructed key-value pair entry is never dropped until the entire [`Leaf`] instance is
 /// dropped.
-#[repr(C)]
 pub struct Leaf<K, V> {
+    /// [`Array`] containing the key-value pairs.
+    array: Array<K, V>,
     /// Pointer to the previous [`Leaf`].
     pub(super) prev: AtomicPtr<Leaf<K, V>>,
     /// Pointer to the next [`Leaf`].
     pub(super) next: AtomicPtr<Leaf<K, V>>,
-    /// [`Array`] containing the key-value pairs.
-    array: Array<K, V>,
     /// Lock to protect the linked list.
     pub(super) lock: Lock,
 }
 
-#[repr(C)]
 pub struct Array<K, V> {
     /// Metadata for entry and array states.
     ///
@@ -44,10 +42,10 @@ pub struct Array<K, V> {
     /// The entry state transitions as follows.
     /// * `unreachable -> rank -> unreachable`.
     metadata: AtomicUsize,
-    /// Bitmap representing the occupancy state of each entry in the data block.
-    bitmap: AtomicU32,
     /// [`DataBlock`] containing the key-value pairs.
     data_block: DataBlock<K, V, { DIMENSION.len as usize }>,
+    /// Bitmap representing the occupancy state of each entry in the data block.
+    bitmap: AtomicU32,
 }
 
 /// The number of entries and number of state bits per entry.
@@ -1410,42 +1408,6 @@ mod test {
     use tokio::sync::Barrier;
 
     use super::*;
-
-    #[test]
-    fn leaf_layout() {
-        println!(
-            "Layout {:?}",
-            std::alloc::Layout::new::<Leaf::<usize, usize>>()
-        );
-        println!(
-            "array: {:?}",
-            std::mem::offset_of!(Leaf::<usize, usize>, array)
-        );
-        println!(
-            "prev: {:?}",
-            std::mem::offset_of!(Leaf::<usize, usize>, prev)
-        );
-        println!(
-            "next: {:?}",
-            std::mem::offset_of!(Leaf::<usize, usize>, next)
-        );
-        println!(
-            "lock: {:?}",
-            std::mem::offset_of!(Leaf::<usize, usize>, lock)
-        );
-        println!(
-            "metadata: {:?}",
-            std::mem::offset_of!(Array::<usize, usize>, metadata)
-        );
-        println!(
-            "data_block: {:?}",
-            std::mem::offset_of!(Array::<usize, usize>, data_block)
-        );
-        println!(
-            "bitmap: {:?}",
-            std::mem::offset_of!(Array::<usize, usize>, bitmap)
-        );
-    }
 
     #[test]
     fn array() {

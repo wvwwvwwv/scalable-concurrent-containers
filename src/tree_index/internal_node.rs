@@ -20,7 +20,6 @@ use crate::{Comparable, Guard};
 /// Internal node.
 ///
 /// The layout of an internal node: `|ptr(children)/max(child keys)|...|ptr(children)|`.
-#[repr(C)]
 pub struct InternalNode<K, V> {
     /// A child [`Node`] that has no upper key bound.
     ///
@@ -1053,32 +1052,6 @@ mod test {
             children: Array::new(),
             lock: Lock::default(),
         }
-    }
-
-    #[test]
-    fn internal_node_layout() {
-        println!(
-            "Layout {:?}",
-            std::alloc::Layout::new::<Node::<usize, usize>>()
-        );
-        let internal_node = Node::Internal(new_level_3_node());
-        println!("InternalNode {:?}", ptr::from_ref(&internal_node));
-        let Node::Internal(internal_node) = &internal_node else {
-            return;
-        };
-        println!("Internal {:?}", ptr::from_ref(internal_node));
-        println!(
-            "unbounded: {:?}",
-            std::mem::offset_of!(InternalNode::<usize, usize>, unbounded_child)
-        );
-        println!(
-            "children: {:?}",
-            std::mem::offset_of!(InternalNode::<usize, usize>, children)
-        );
-        println!(
-            "lock: {:?}",
-            std::mem::offset_of!(InternalNode::<usize, usize>, lock)
-        );
     }
 
     #[test]
