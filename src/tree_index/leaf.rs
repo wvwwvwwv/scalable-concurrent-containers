@@ -21,13 +21,14 @@ use crate::{Comparable, Guard};
 ///
 /// A constructed key-value pair entry is never dropped until the entire [`Leaf`] instance is
 /// dropped.
+#[repr(C)]
 pub struct Leaf<K, V> {
-    /// [`Array`] containing the key-value pairs.
-    array: Array<K, V>,
     /// Pointer to the previous [`Leaf`].
     pub(super) prev: AtomicPtr<Leaf<K, V>>,
     /// Pointer to the next [`Leaf`].
     pub(super) next: AtomicPtr<Leaf<K, V>>,
+    /// [`Array`] containing the key-value pairs.
+    array: Array<K, V>,
     /// Lock to protect the linked list.
     pub(super) lock: Lock,
 }
@@ -43,10 +44,10 @@ pub struct Array<K, V> {
     /// The entry state transitions as follows.
     /// * `unreachable -> rank -> unreachable`.
     metadata: AtomicUsize,
-    /// [`DataBlock`] containing the key-value pairs.
-    data_block: DataBlock<K, V, { DIMENSION.len as usize }>,
     /// Bitmap representing the occupancy state of each entry in the data block.
     bitmap: AtomicU32,
+    /// [`DataBlock`] containing the key-value pairs.
+    data_block: DataBlock<K, V, { DIMENSION.len as usize }>,
 }
 
 /// The number of entries and number of state bits per entry.
