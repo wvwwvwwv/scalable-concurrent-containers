@@ -172,11 +172,12 @@ let hashindex: HashIndex<usize, AtomicUsize> = HashIndex::default();
 
 assert!(hashindex.insert_sync(1, AtomicUsize::new(1)).is_ok());
 
+// `peek` and `peek_with` are lock-free.
+assert_eq!(hashindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(1));
+
 // `read_async` and `read_sync` acquire a shared lock on the bucket, thereby
 // allowing safe modification of values through interior mutability.
 assert_eq!(hashindex.read_sync(&1, |_, v| v.fetch_add(3, Relaxed)), Some(1));
-
-// `peek` and `peek_with` are lock-free.
 assert_eq!(hashindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(4));
 
 let future_insert = hashindex.insert_async(2, AtomicUsize::new(1));
@@ -256,15 +257,15 @@ assert_eq!(hashcache.remove_sync(&2).unwrap(), (2, 0));
 
 ### Locking behavior
 
-Read access is lock-free and non-blocking with an exception; `read_async` and `read_sync` operations acquire a shared lock on the target leaf node. Write access to an entry is lock-free and non-blocking as long as no structural changes are required. However, when nodes are split or merged by a write operation, other write operations on keys in the affected range are blocked.
+Read access is lock-free and non-blocking with an exception; unlike `peek` and `peek_with`, `read_async` and `read_sync` operations acquire a shared lock on the target leaf node to prevent the entry from being moved by concurrent split operations. Write access to an entry is lock-free and non-blocking as long as no structural changes are required. However, when nodes are split or truncated by a write operation, other write operations on keys in the affected range are blocked.
 
 ### Entry lifetime
 
-`TreeIndex` does not drop removed entries immediately. Instead, they are dropped when the leaf node is cleared or split, making `TreeIndex` a suboptimal choice if the workload is write-heavy.
+`TreeIndex` does not drop removed entries immediately. Instead, they are dropped when the leaf node is cleared or split, making `TreeIndex` a suboptimal choice if the workload is remove-heavy.
 
 ### Examples
 
-Locks are acquired or awaited when internal nodes are split or merged, however blocking operations do not affect lock-free read operations.
+Locks are acquired or awaited when internal nodes are split or truncated, however blocking operations do not affect lock-free read operations.
 
 ```rust
 use std::sync::atomic::AtomicUsize;

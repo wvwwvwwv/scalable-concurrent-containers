@@ -14,7 +14,7 @@ use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 use saa::Lock;
 
 use crate::data_block::DataBlock;
-use crate::utils::{likely, take_snapshot};
+use crate::utils::{cold_path, likely, take_snapshot, will_read};
 use crate::{Comparable, Guard};
 
 /// [`Leaf`] is an ordered array of key-value pairs.
@@ -649,6 +649,7 @@ where
         let mut metadata = self.metadata.load(Acquire);
         loop {
             if (metadata & Dimension::state_mask()) != 0 {
+                cold_path();
                 if bitmap_pos != DIMENSION.len {
                     self.bitmap.fetch_and(!(1 << bitmap_pos), Release);
                 }
@@ -748,6 +749,7 @@ where
     {
         let metadata = self.metadata.load(Acquire);
         if Dimension::is_frozen(metadata) {
+            cold_path();
             return RemoveResult::Frozen;
         }
         if let Some(pos) = self.search_slot(key, metadata) {
@@ -1157,6 +1159,7 @@ impl<'l, K, V> Iter<'l, K, V> {
             let Some(leaf) = (unsafe { self.leaf.next.load(Acquire).as_ref() }) else {
                 break;
             };
+            will_read(&leaf.next);
             let metadata = leaf.metadata.load(Acquire);
             found_unlinked |= !ptr::eq(leaf.prev.load(Relaxed), self.leaf);
 
@@ -1344,6 +1347,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
             let Some(leaf) = (unsafe { self.leaf.prev.load(Acquire).as_ref() }) else {
                 break;
             };
+            will_read(&leaf.prev);
             let metadata = leaf.metadata.load(Acquire);
             found_unlinked |= !ptr::eq(leaf.next.load(Relaxed), self.leaf);
 
