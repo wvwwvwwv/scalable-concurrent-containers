@@ -22,12 +22,12 @@ use crate::{Comparable, Guard};
 /// A constructed key-value pair entry is never dropped until the entire [`Leaf`] instance is
 /// dropped.
 pub struct Leaf<K, V> {
+    /// [`Array`] containing the key-value pairs.
+    array: Array<K, V>,
     /// Pointer to the previous [`Leaf`].
     pub(super) prev: AtomicPtr<Leaf<K, V>>,
     /// Pointer to the next [`Leaf`].
     pub(super) next: AtomicPtr<Leaf<K, V>>,
-    /// [`Array`] containing the key-value pairs.
-    array: Array<K, V>,
     /// Lock to protect the linked list.
     pub(super) lock: Lock,
 }
