@@ -621,25 +621,13 @@ where
             return Err(());
         }
 
-        let target = unwrap_unchecked(deref_unchecked(full_leaf_ptr));
-        if !target.is_full() {
-            // An entry reservation was cancelled.
-            return Ok(true);
-        }
-
-        let is_full = self.children.is_full();
-
-        // The metadata of `target` should be frozen for stable distribution of entries.
-        target.freeze();
-        let exit_guard = ExitGuard::new((), |()| {
-            target.unfreeze();
-        });
-
         let mut low_key_leaf = None;
         let mut high_key_leaf = None;
         let mut boundary_pos = 0;
         let mut downgrade_target = false;
-
+        let is_full = self.children.is_full();
+        let target = unwrap_unchecked(deref_unchecked(full_leaf_ptr));
+        let exit_guard = ExitGuard::new((), |()| target.unfreeze());
         let distributed = target.distribute(
             |boundary, len, ordered| {
                 // E.g., `boundary == 2, len == 2`, then `i` can be as large as `1`: `high_key_leaf`

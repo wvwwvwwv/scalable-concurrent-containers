@@ -12,6 +12,7 @@ use super::leaf::{
 use super::leaf_node::Locker as LeafNodeLocker;
 use super::leaf_node::RemoveRangeState;
 use super::node::Node;
+use crate::exit_guard::ExitGuard;
 use crate::utils::{
     LockPager, deref_unchecked, get_owned, take_snapshot, undefined, unwrap_unchecked,
 };
@@ -651,6 +652,7 @@ where
                 let mut low_key_node = None;
                 let mut high_key_node = None;
                 let mut boundary_node = None;
+                let exit_guard = ExitGuard::new((), |()| target.children.unfreeze());
                 if !target.children.distribute(
                     |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
@@ -755,7 +757,7 @@ where
                 }
 
                 // Ownership of entries has been transferred to the new internal nodes.
-                target.children.freeze();
+                exit_guard.forget();
                 target_locker.unlock_retire();
             }
             Node::Leaf(target) => {
@@ -772,6 +774,7 @@ where
                 let mut low_key_node = None;
                 let mut high_key_node = None;
                 let mut boundary_node = None;
+                let exit_guard = ExitGuard::new((), |()| target.children.unfreeze());
                 if !target.children.distribute(
                     |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
@@ -870,7 +873,7 @@ where
                 }
 
                 // Ownership of entries has been transferred to the new leaf nodes.
-                target.children.freeze();
+                exit_guard.forget();
                 target_locker.unlock_retire();
             }
         }

@@ -466,9 +466,10 @@ impl<K, V> Array<K, V> {
 
     /// Freezes the [`Array`] temporarily.
     #[inline]
-    pub(super) fn freeze(&self) {
-        let prev = self.metadata.fetch_or(Dimension::FROZEN, AcqRel);
-        debug_assert!(!Dimension::is_frozen(prev));
+    pub(super) fn freeze(&self) -> usize {
+        let metadata = self.metadata.fetch_or(Dimension::FROZEN, AcqRel);
+        debug_assert!(!Dimension::is_frozen(metadata));
+        metadata
     }
 
     /// Unfreezes the [`Array`].
@@ -479,7 +480,7 @@ impl<K, V> Array<K, V> {
         self.metadata.store(Dimension::unfreeze(metadata), Release);
     }
 
-    /// Distributes entries to other arrays.
+    /// Distributes entries to other arrays after freezing itself.
     ///
     /// `dist` is a function to distribute entries to other containers where the first argument is
     /// the key, the second argument is the value, the third argument is the position, and the
@@ -490,7 +491,7 @@ impl<K, V> Array<K, V> {
         prepare: P,
         mut dist: F,
     ) -> bool {
-        let metadata = self.metadata.load(Acquire);
+        let metadata = self.freeze();
         let bitmap = self.bitmap.load(Relaxed);
         let (boundary, len, ordered) = Self::optimal_boundary(metadata, bitmap);
         if !prepare(boundary, len, ordered) {
@@ -707,6 +708,11 @@ where
                     })
                     .is_err()
                 {
+                    new_metadata = self.metadata.load(Acquire);
+                    if new_metadata != metadata {
+                        metadata = new_metadata;
+                        continue;
+                    }
                     if UPSERT && found_duplicate {
                         return InsertResult::Duplicate(key, val);
                     }
@@ -1619,11 +1625,8 @@ mod test {
         assert!(matches!(leaf.insert::<false>(1, 17), InsertResult::Success));
         assert!(matches!(leaf.insert::<false>(0, 17), InsertResult::Success));
 
-        let leaf1 = Leaf::new();
-        leaf1.freeze();
-        let leaf2 = Leaf::new();
-        leaf2.freeze();
-        leaf.freeze();
+        let leaf1 = Leaf::new_frozen();
+        let leaf2 = Leaf::new_frozen();
         leaf.distribute(
             |_, _, _| true,
             |k, v, _, i| {
