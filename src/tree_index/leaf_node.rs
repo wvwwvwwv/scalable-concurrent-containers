@@ -18,6 +18,7 @@ use crate::utils::{LockPager, deref_unchecked, get_owned, take_snapshot, unwrap_
 use crate::{Comparable, Guard};
 
 /// [`LeafNode`] is an ordered collection or [`Leaf`].
+#[repr(C)]
 pub struct LeafNode<K, V> {
     /// A child [`Leaf`] that has no upper key bound.
     ///
@@ -620,8 +621,13 @@ where
             return Err(());
         }
 
-        let is_full = self.children.is_full();
         let target = unwrap_unchecked(deref_unchecked(full_leaf_ptr));
+        if !target.is_full() {
+            // An entry reservation was cancelled.
+            return Ok(true);
+        }
+
+        let is_full = self.children.is_full();
 
         // The metadata of `target` should be frozen for stable distribution of entries.
         target.freeze();

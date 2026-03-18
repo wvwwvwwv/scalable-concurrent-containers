@@ -181,16 +181,14 @@ impl<K, V> TreeIndex<K, V> {
 
     /// Clears all the nodes and entries.
     #[inline]
-    fn clear_all<const DROP: bool>(&self) -> bool {
+    fn clear_all<const DROP: bool>(&self) {
         let guard = Guard::new();
         let root_ptr = self.root.swap(RawPtr::null(), Acquire, &guard);
         let Some(root) = deref_unchecked(root_ptr) else {
-            return false;
+            return;
         };
         root.clear::<DROP>(&guard);
         drop(get_owned(root_ptr));
-        guard.accelerate();
-        true
     }
 }
 
@@ -1150,10 +1148,9 @@ impl<K, V> Default for TreeIndex<K, V> {
 impl<K, V> Drop for TreeIndex<K, V> {
     #[inline]
     fn drop(&mut self) {
-        if self.clear_all::<true>() {
-            for _ in 0..3 {
-                Guard::new().accelerate();
-            }
+        self.clear_all::<true>();
+        for _ in 0..4 {
+            Guard::new().accelerate();
         }
     }
 }
