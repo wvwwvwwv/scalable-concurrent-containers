@@ -648,6 +648,32 @@ where
     #[inline]
     pub(super) fn insert<const UPSERT: bool>(&self, key: K, val: V) -> InsertResult<K, V> {
         let mut bitmap_pos = DIMENSION.len;
+        if UPSERT {
+            // `Acquire` is needed to synchronize with previous failed insertion attempts.
+            #[allow(clippy::cast_possible_truncation)]
+            if self
+                .bitmap
+                .fetch_update(AcqRel, Acquire, |bitmap| {
+                    bitmap_pos = bitmap.trailing_ones() as u8;
+                    if bitmap_pos == DIMENSION.len {
+                        return None;
+                    }
+                    Some(bitmap | (1 << bitmap_pos))
+                })
+                .is_err()
+            {
+                return InsertResult::Full(key, val);
+            }
+            debug_assert!(bitmap_pos < DIMENSION.len);
+
+            // Write the key and value into the data block.
+            self.data_block.write(
+                DIMENSION.slot_pos(bitmap_pos) as usize,
+                take_snapshot(&key),
+                take_snapshot(&val),
+            );
+        }
+
         let mut metadata = self.metadata.load(Acquire);
         loop {
             if (metadata & Dimension::state_mask()) != 0 {
@@ -662,7 +688,6 @@ where
             let mut max_min_rank = 0;
             let mut new_metadata = metadata;
             let mut mutable_metadata = metadata;
-            let mut found_duplicate = false;
             for pos in 0..DIMENSION.len {
                 if mutable_metadata == 0 {
                     break;
@@ -679,7 +704,6 @@ where
                             if UPSERT {
                                 max_min_rank = rank - 1;
                                 new_metadata = metadata & (!(DIMENSION.rank_mask(pos)));
-                                found_duplicate = true;
                                 break;
                             }
                             if bitmap_pos != DIMENSION.len {
@@ -694,7 +718,7 @@ where
                 mutable_metadata >>= DIMENSION.bits;
             }
 
-            if bitmap_pos == DIMENSION.len {
+            if !UPSERT && bitmap_pos == DIMENSION.len {
                 // `Acquire` is needed to synchronize with previous failed insertion attempts.
                 #[allow(clippy::cast_possible_truncation)]
                 if self
@@ -708,14 +732,6 @@ where
                     })
                     .is_err()
                 {
-                    new_metadata = self.metadata.load(Acquire);
-                    if new_metadata != metadata {
-                        metadata = new_metadata;
-                        continue;
-                    }
-                    if UPSERT && found_duplicate {
-                        return InsertResult::Duplicate(key, val);
-                    }
                     return InsertResult::Full(key, val);
                 }
                 debug_assert!(bitmap_pos < DIMENSION.len);

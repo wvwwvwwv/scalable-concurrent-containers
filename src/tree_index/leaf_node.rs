@@ -14,7 +14,9 @@ use super::leaf::{
 };
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
-use crate::utils::{LockPager, deref_unchecked, get_owned, take_snapshot, unwrap_unchecked};
+use crate::utils::{
+    LockPager, deref_unchecked, get_owned, take_snapshot, undefined, unwrap_unchecked,
+};
 use crate::{Comparable, Guard};
 
 /// [`LeafNode`] is an ordered collection or [`Leaf`].
@@ -374,14 +376,28 @@ where
                         // Data race resolution - see `LeafNode::search_entry`.
                         let result = child_ref.insert::<UPSERT>(key, val);
                         match result {
-                            InsertResult::Success => return Ok(result),
-                            InsertResult::Duplicate(..) if !UPSERT => return Ok(result),
-                            InsertResult::Duplicate(k, v) | InsertResult::Full(k, v) => {
-                                match self.split_leaf(child_ptr, child, None, pager, guard) {
-                                    Ok(true) => (key, val) = (k, v),
-                                    Ok(false) => return Ok(InsertResult::Full(k, v)),
-                                    Err(()) => return Err((k, v)),
+                            InsertResult::Duplicate(..) if UPSERT => undefined(),
+                            InsertResult::Success | InsertResult::Duplicate(..) => {
+                                return Ok(result);
+                            }
+                            InsertResult::Full(k, v) => {
+                                let Some(_locker) = Locker::try_lock(self) else {
+                                    if self.is_retired() {
+                                        // Let the parent node clean up this node.
+                                        return Ok(InsertResult::Full(k, v));
+                                    } else if pager.try_wait::<false>(&self.lock) {
+                                        // Do not wait-and-acquire the lock as it is most likely that the leaf has already
+                                        // been split by the time it acquires the lock.
+                                        (key, val) = (k, v);
+                                        continue;
+                                    }
+                                    return Err((k, v));
+                                };
+                                if child_ptr != child.load(Relaxed, guard) {
+                                    (key, val) = (k, v);
+                                    continue;
                                 }
+                                return Ok(self.split_leaf::<UPSERT>(child_ptr, child, k, v, guard));
                             }
                         }
                     }
@@ -395,33 +411,29 @@ where
                 if self.children.validate(metadata) {
                     let result = unbounded.insert::<UPSERT>(key, val);
                     match result {
-                        InsertResult::Success => return Ok(result),
-                        InsertResult::Duplicate(..) if !UPSERT => return Ok(result),
-                        InsertResult::Duplicate(k, v) => {
-                            match self.split_leaf(
-                                unbounded_ptr,
-                                &self.unbounded_child,
-                                None,
-                                pager,
-                                guard,
-                            ) {
-                                Ok(true) => (key, val) = (k, v),
-                                Ok(false) => return Ok(InsertResult::Full(k, v)),
-                                Err(()) => return Err((k, v)),
-                            }
-                        }
+                        InsertResult::Duplicate(..) if UPSERT => undefined(),
+                        InsertResult::Success | InsertResult::Duplicate(..) => return Ok(result),
                         InsertResult::Full(k, v) => {
-                            match self.split_leaf(
+                            let Some(_locker) = Locker::try_lock(self) else {
+                                if self.is_retired() {
+                                    return Ok(InsertResult::Full(k, v));
+                                } else if pager.try_wait::<false>(&self.lock) {
+                                    (key, val) = (k, v);
+                                    continue;
+                                }
+                                return Err((k, v));
+                            };
+                            if unbounded_ptr != self.unbounded_child.load(Relaxed, guard) {
+                                (key, val) = (k, v);
+                                continue;
+                            }
+                            return Ok(self.split_leaf::<UPSERT>(
                                 unbounded_ptr,
                                 &self.unbounded_child,
-                                Some(&k),
-                                pager,
+                                k,
+                                v,
                                 guard,
-                            ) {
-                                Ok(true) => (key, val) = (k, v),
-                                Ok(false) => return Ok(InsertResult::Full(k, v)),
-                                Err(()) => return Err((k, v)),
-                            }
+                            ));
                         }
                     }
                 }
@@ -589,44 +601,22 @@ where
         Ok(num_leaves)
     }
 
-    /// Splits a full leaf.
-    ///
-    /// Returns `false` if the parent node needs to be split.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if locking failed or the full leaf node was changed.
+    /// Splits a full leaf and tries to insert the new key-value pair.
     #[allow(clippy::too_many_lines)]
-    fn split_leaf<P: LockPager>(
+    fn split_leaf<const UPSERT: bool>(
         &self,
-        full_leaf_ptr: RawPtr<Leaf<K, V>>,
-        full_leaf: &AtomicRaw<Leaf<K, V>>,
-        key: Option<&K>,
-        pager: &mut P,
+        target_ptr: RawPtr<Leaf<K, V>>,
+        target_ref: &AtomicRaw<Leaf<K, V>>,
+        key: K,
+        val: V,
         guard: &Guard,
-    ) -> Result<bool, ()> {
-        let Some(_locker) = Locker::try_lock(self) else {
-            if self.is_retired() {
-                // Let the parent node clean up this node.
-                return Ok(false);
-            } else if pager.try_wait::<false>(&self.lock) {
-                // Do not wait-and-acquire the lock as it is most likely that the leaf has already
-                // been split by the time it acquires the lock.
-                return Ok(true);
-            }
-            return Err(());
-        };
-
-        if full_leaf_ptr != full_leaf.load(Relaxed, guard) {
-            return Err(());
-        }
-
+    ) -> InsertResult<K, V> {
         let mut low_key_leaf = None;
         let mut high_key_leaf = None;
         let mut boundary_pos = 0;
         let mut downgrade_target = false;
         let is_full = self.children.is_full();
-        let target = unwrap_unchecked(deref_unchecked(full_leaf_ptr));
+        let target = unwrap_unchecked(deref_unchecked(target_ptr));
         let exit_guard = ExitGuard::new((), |()| target.unfreeze());
         let distributed = target.distribute(
             |boundary, len, ordered| {
@@ -635,9 +625,9 @@ where
                 if (boundary as usize) < len && is_full {
                     // No space for new leaves.
                     return false;
-                } else if ordered {
+                } else if self.unbounded_child.load(Relaxed, guard) == target_ptr && ordered {
                     debug_assert!(!is_full);
-                    if key.is_some_and(|k| target.key(DIMENSION.ideal_max_key_pos()) < k) {
+                    if target.key(DIMENSION.ideal_max_key_pos()) < &key {
                         // Heuristics to avoid a leaf split.
                         downgrade_target = true;
                         return false;
@@ -670,8 +660,10 @@ where
             // input is larger than the maximum key of the full leaf and entries in the full leaf
             // are perfectly ordered.
             let max_key = target.key(DIMENSION.ideal_max_key_pos()).clone();
-            let new_leaf_ptr = Owned::new_with(Leaf::new).into_raw();
+            let new_leaf_ptr = Owned::new_with(Leaf::new_frozen).into_raw();
             let new_leaf = unwrap_unchecked(deref_unchecked(new_leaf_ptr));
+            new_leaf.insert_unchecked(key, val, 0);
+            new_leaf.unfreeze();
             new_leaf.prev.store(from_ref(target).cast_mut(), Relaxed);
             new_leaf.lock.lock_sync();
 
@@ -687,15 +679,15 @@ where
             );
             let result = self
                 .children
-                .insert::<false>(max_key, AtomicRaw::new(full_leaf_ptr));
+                .insert::<false>(max_key, AtomicRaw::new(target_ptr));
             debug_assert!(matches!(result, InsertResult::Success));
 
             self.unbounded_child.store(new_leaf_ptr, Release);
             let released = new_leaf.lock.release_lock();
             debug_assert!(released);
-            return Ok(true);
+            return InsertResult::Success;
         } else if !distributed {
-            return Ok(false);
+            return InsertResult::Full(key, val);
         }
 
         // Data race with iterators if the following code is executed without new leaves locked.
@@ -711,12 +703,17 @@ where
         low_key_leaf.lock.lock_sync();
         let low_key_leaf_lock = &low_key_leaf.get_guarded_ref(guard).lock;
 
-        if let Some(high_key_leaf) = high_key_leaf {
+        let result = if let Some(high_key_leaf) = high_key_leaf {
             let low_key_max = low_key_leaf.key(boundary_pos).clone();
 
             // Unfreeze the leaves; those leaves now take ownership of the copied values.
             low_key_leaf.unfreeze();
             high_key_leaf.unfreeze();
+            let result = if low_key_max < key {
+                high_key_leaf.insert::<UPSERT>(key, val)
+            } else {
+                low_key_leaf.insert::<UPSERT>(key, val)
+            };
 
             low_key_leaf
                 .next
@@ -742,20 +739,23 @@ where
             );
 
             // Take the max key-value stored in the low key leaf as the leaf key.
-            let result = self
+            let inserted = self
                 .children
                 .insert::<false>(low_key_max, AtomicRaw::new(low_key_leaf.into_raw()));
-            debug_assert!(matches!(result, InsertResult::Success));
+            debug_assert!(matches!(inserted, InsertResult::Success));
             let released = low_key_leaf_lock.release_lock();
             debug_assert!(released);
 
-            debug_assert!(full_leaf.load(Relaxed, guard) == full_leaf_ptr);
-            full_leaf.store(high_key_leaf.into_raw(), Release);
+            debug_assert!(target_ref.load(Relaxed, guard) == target_ptr);
+            target_ref.store(high_key_leaf.into_raw(), Release);
             let released = high_key_leaf_lock.release_lock();
             debug_assert!(released);
+
+            result
         } else {
             // Unfreeze the leaf; it now takes ownership of the copied values.
             low_key_leaf.unfreeze();
+            let result = low_key_leaf.insert::<UPSERT>(key, val);
 
             target.update_link(
                 |prev_next, next_prev, prev_ptr, next_ptr, _| {
@@ -771,17 +771,19 @@ where
                 guard,
             );
 
-            debug_assert!(full_leaf.load(Relaxed, guard) == full_leaf_ptr);
-            full_leaf.store(low_key_leaf.into_raw(), Release);
+            debug_assert!(target_ref.load(Relaxed, guard) == target_ptr);
+            target_ref.store(low_key_leaf.into_raw(), Release);
             let released = low_key_leaf_lock.release_lock();
             debug_assert!(released);
-        }
+
+            result
+        };
 
         // The removed leaf stays frozen: ownership of the copied values is transferred.
         exit_guard.forget();
-        drop(get_owned(full_leaf_ptr));
+        drop(get_owned(target_ptr));
 
-        Ok(true)
+        result
     }
 
     /// Tries to delete retired leaves after a successful removal of an entry.
