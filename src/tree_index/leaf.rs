@@ -14,7 +14,7 @@ use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 use saa::Lock;
 
 use crate::data_block::DataBlock;
-use crate::utils::{cold_path, likely, take_snapshot};
+use crate::utils::{cold_path, likely, snapshot};
 use crate::{Comparable, Guard};
 
 /// [`Leaf`] is an ordered array of key-value pairs.
@@ -655,22 +655,18 @@ where
                 .bitmap
                 .fetch_update(AcqRel, Acquire, |bitmap| {
                     bitmap_pos = bitmap.trailing_ones() as u8;
-                    if bitmap_pos == DIMENSION.len {
-                        return None;
-                    }
-                    Some(bitmap | (1 << bitmap_pos))
+                    (bitmap_pos != DIMENSION.len).then_some(bitmap | (1 << bitmap_pos))
                 })
                 .is_err()
             {
                 return InsertResult::Full(key, val);
             }
-            debug_assert!(bitmap_pos < DIMENSION.len);
 
             // Write the key and value into the data block.
             self.data_block.write(
                 DIMENSION.slot_pos(bitmap_pos) as usize,
-                take_snapshot(&key),
-                take_snapshot(&val),
+                snapshot(&key),
+                snapshot(&val),
             );
         }
 
@@ -725,22 +721,18 @@ where
                     .bitmap
                     .fetch_update(AcqRel, Acquire, |bitmap| {
                         bitmap_pos = bitmap.trailing_ones() as u8;
-                        if bitmap_pos == DIMENSION.len {
-                            return None;
-                        }
-                        Some(bitmap | (1 << bitmap_pos))
+                        (bitmap_pos != DIMENSION.len).then_some(bitmap | (1 << bitmap_pos))
                     })
                     .is_err()
                 {
                     return InsertResult::Full(key, val);
                 }
-                debug_assert!(bitmap_pos < DIMENSION.len);
 
                 // Write the key and value into the data block.
                 self.data_block.write(
                     DIMENSION.slot_pos(bitmap_pos) as usize,
-                    take_snapshot(&key),
-                    take_snapshot(&val),
+                    snapshot(&key),
+                    snapshot(&val),
                 );
             }
 

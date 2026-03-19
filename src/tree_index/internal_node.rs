@@ -13,9 +13,7 @@ use super::leaf_node::Locker as LeafNodeLocker;
 use super::leaf_node::RemoveRangeState;
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
-use crate::utils::{
-    LockPager, deref_unchecked, get_owned, take_snapshot, undefined, unwrap_unchecked,
-};
+use crate::utils::{LockPager, deref_unchecked, get_owned, snapshot, undefined, unwrap_unchecked};
 use crate::{Comparable, Guard};
 
 /// [`InternalNode`] is a parent of [`Node`].
@@ -676,16 +674,14 @@ where
                                 // Need to adjust the reference count of  `v` before `target` is frozen.
                                 debug_assert!(!is_full);
                                 boundary_node.replace((
-                                    ManuallyDrop::new(take_snapshot(k)),
+                                    ManuallyDrop::new(snapshot(k)),
                                     v.load(Acquire, guard),
                                 ));
                             } else {
                                 let v = AtomicRaw::new(v.load(Acquire, guard));
-                                low_key_internal_node.children.insert_unchecked(
-                                    take_snapshot(k),
-                                    v,
-                                    i,
-                                );
+                                low_key_internal_node
+                                    .children
+                                    .insert_unchecked(snapshot(k), v, i);
                             }
                         } else {
                             debug_assert!(!is_full);
@@ -698,7 +694,7 @@ where
                             };
                             let v = AtomicRaw::new(v.load(Acquire, guard));
                             high_key_internal_node.children.insert_unchecked(
-                                take_snapshot(k),
+                                snapshot(k),
                                 v,
                                 i - boundary,
                             );
@@ -795,14 +791,14 @@ where
                                 // Need to adjust the reference count of  `v` before `target` is frozen.
                                 debug_assert!(!is_full);
                                 boundary_node.replace((
-                                    ManuallyDrop::new(take_snapshot(k)),
+                                    ManuallyDrop::new(snapshot(k)),
                                     v.load(Acquire, guard),
                                 ));
                             } else {
                                 let v = AtomicRaw::new(v.load(Acquire, guard));
                                 low_key_leaf_node
                                     .children
-                                    .insert_unchecked(take_snapshot(k), v, i);
+                                    .insert_unchecked(snapshot(k), v, i);
                             }
                         } else {
                             debug_assert!(!is_full);
@@ -813,7 +809,7 @@ where
                             };
                             let v = AtomicRaw::new(v.load(Acquire, guard));
                             high_key_leaf_node.children.insert_unchecked(
-                                take_snapshot(k),
+                                snapshot(k),
                                 v,
                                 i - boundary,
                             );

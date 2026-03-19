@@ -7,7 +7,7 @@
 
 * Doc updates.
 * Minor improvement on branch prediction hints.
-* Minor `TreeIndex::drop` optimization.
+* Minor `TreeIndex::{drop, upsert}` optimization.
 
 3.6.10
 

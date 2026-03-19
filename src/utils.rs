@@ -54,7 +54,7 @@ pub(crate) const fn unwrap_unchecked<T>(v: Option<T>) -> T {
 
 /// Takes the current snapshot of the value.
 #[inline]
-pub(crate) const fn take_snapshot<T>(v: &T) -> T {
+pub(crate) const fn snapshot<T>(v: &T) -> T {
     unsafe { ptr::from_ref(v).read() }
 }
 
