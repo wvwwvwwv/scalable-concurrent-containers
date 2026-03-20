@@ -343,7 +343,7 @@ where
             };
             match root.compare_exchange(root_ptr, new_root_ptr, AcqRel, Acquire, guard) {
                 Ok(_) => {
-                    internal_node.children.freeze();
+                    internal_node.children.freeze::<true>();
                     locker.unlock_retire();
                     drop(get_owned(root_ptr));
                     root_ptr = new_root_ptr;

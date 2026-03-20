@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.6.12
+
+* Stabilize `TreeIndex::upsert`.
+
 3.6.11
 
 * Doc updates.

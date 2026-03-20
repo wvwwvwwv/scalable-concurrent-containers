@@ -651,7 +651,7 @@ where
                 let mut high_key_node = None;
                 let mut boundary_node = None;
                 let exit_guard = ExitGuard::new((), |()| target.children.unfreeze());
-                if !target.children.distribute(
+                if !target.children.distribute::<_, _, true>(
                     |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
                         // large as `2`, and the unbounded child goes to `high_key_node`.
@@ -771,7 +771,7 @@ where
                 let mut high_key_node = None;
                 let mut boundary_node = None;
                 let exit_guard = ExitGuard::new((), |()| target.children.unfreeze());
-                if !target.children.distribute(
+                if !target.children.distribute::<_, _, true>(
                     |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
                         // large as `2`, and the unbounded child goes to `high_key_node`.

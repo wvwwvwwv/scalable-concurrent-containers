@@ -312,16 +312,8 @@ assert_eq!(iter.next().unwrap(), (&1, &10));
 assert_eq!(iter.next().unwrap(), (&2, &11));
 assert_eq!(iter.next().unwrap(), (&3, &13));
 assert!(iter.next().is_none());
-```
 
-A specific range of keys can be scanned.
-
-```rust
-use scc::{Guard, TreeIndex};
-
-let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
-
-for i in 0..10 {
+for i in 4..10 {
     assert!(treeindex.insert_sync(i, 10).is_ok());
 }
 

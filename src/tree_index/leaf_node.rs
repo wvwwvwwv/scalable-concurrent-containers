@@ -612,7 +612,7 @@ where
         let mut downgrade = false;
         let target = unwrap_unchecked(deref_unchecked(target_ptr));
         let exit_guard = ExitGuard::new((), |()| target.unfreeze());
-        if !target.distribute(
+        if !target.distribute::<_, _, false>(
             |boundary, len, ordered| {
                 // E.g., `boundary == 2, len == 2`, then `i` can be as large as `1`: `high_key_leaf`
                 // is not needed.

@@ -466,8 +466,14 @@ impl<K, V> Array<K, V> {
 
     /// Freezes the [`Array`] temporarily.
     #[inline]
-    pub(super) fn freeze(&self) -> usize {
-        let metadata = self.metadata.fetch_or(Dimension::FROZEN, AcqRel);
+    pub(super) fn freeze<const RELAXED: bool>(&self) -> usize {
+        let metadata = if RELAXED {
+            let metadata = self.metadata.load(Relaxed);
+            self.metadata.store(metadata | Dimension::FROZEN, Relaxed);
+            metadata
+        } else {
+            self.metadata.fetch_or(Dimension::FROZEN, AcqRel)
+        };
         debug_assert!(!Dimension::is_frozen(metadata));
         metadata
     }
@@ -486,12 +492,16 @@ impl<K, V> Array<K, V> {
     /// the key, the second argument is the value, the third argument is the position, and the
     /// fourth argument is the boundary.
     #[inline]
-    pub(super) fn distribute<P: FnOnce(u8, usize, bool) -> bool, F: FnMut(&K, &V, u8, u8)>(
+    pub(super) fn distribute<
+        P: FnOnce(u8, usize, bool) -> bool,
+        F: FnMut(&K, &V, u8, u8),
+        const RELAXED: bool,
+    >(
         &self,
         prepare: P,
         mut dist: F,
     ) -> bool {
-        let metadata = self.freeze();
+        let metadata = self.freeze::<RELAXED>();
         let bitmap = self.bitmap.load(Relaxed);
         let (boundary, len, ordered) = Self::optimal_boundary(metadata, bitmap);
         if !prepare(boundary, len, ordered) {
@@ -1635,7 +1645,7 @@ mod test {
 
         let leaf1 = Leaf::new_frozen();
         let leaf2 = Leaf::new_frozen();
-        leaf.distribute(
+        leaf.distribute::<_, _, true>(
             |_, _, _| true,
             |k, v, _, i| {
                 if *k < 20 {
