@@ -189,7 +189,6 @@ impl<K, V> Leaf<K, V> {
             Option<&AtomicPtr<Self>>,
             *const Leaf<K, V>,
             *const Leaf<K, V>,
-            &AtomicPtr<Self>,
         ),
     >(
         &self,
@@ -230,7 +229,6 @@ impl<K, V> Leaf<K, V> {
                 next.map(|n| &n.prev),
                 prev_ptr,
                 next_ptr,
-                &self.next,
             );
         }
 
@@ -250,7 +248,8 @@ impl<K, V> Leaf<K, V> {
     #[inline]
     pub(super) fn unlink(&self, guard: &Guard) {
         self.update_link(
-            |prev_next, next_prev, prev_ptr, next_ptr, _| {
+            #[inline]
+            |prev_next, next_prev, prev_ptr, next_ptr| {
                 // `self`, on the other hand, keeps its pointers.
                 if let Some(prev_next) = prev_next {
                     prev_next.store(next_ptr.cast_mut(), Release);
@@ -489,8 +488,8 @@ impl<K, V> Array<K, V> {
     /// Distributes entries to other arrays after freezing itself.
     ///
     /// `dist` is a function to distribute entries to other containers where the first argument is
-    /// the key, the second argument is the value, the third argument is the position, and the
-    /// fourth argument is the boundary.
+    /// the key, the second argument is the value, the third argument is the boundary, and the
+    /// fourth argument is the index.
     #[inline]
     pub(super) fn distribute<
         P: FnOnce(u8, usize, bool) -> bool,
@@ -700,9 +699,8 @@ where
                 }
                 let rank = DIMENSION.rank_first(mutable_metadata);
                 if rank < min_max_rank && rank > max_min_rank {
-                    match self.compare(pos, &key) {
-                        Ordering::Less => max_min_rank = max_min_rank.max(rank),
-                        Ordering::Greater => {
+                    match key.compare(self.key(pos)) {
+                        Ordering::Less => {
                             min_max_rank = min_max_rank.min(rank);
                             new_metadata += 1 << (pos * DIMENSION.bits);
                         }
@@ -717,6 +715,7 @@ where
                             }
                             return InsertResult::Duplicate(key, val);
                         }
+                        Ordering::Greater => max_min_rank = max_min_rank.max(rank),
                     }
                 } else if rank > min_max_rank {
                     new_metadata += 1 << (pos * DIMENSION.bits);
@@ -852,7 +851,6 @@ where
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank < min_max_rank && rank > max_min_rank {
                 match key.compare(self.key(pos)) {
-                    Ordering::Greater => max_min_rank = max_min_rank.max(rank),
                     Ordering::Less => {
                         if min_max_rank > rank {
                             min_max_rank = rank;
@@ -860,6 +858,7 @@ where
                         }
                     }
                     Ordering::Equal => return (Some(self.val(pos)), metadata),
+                    Ordering::Greater => max_min_rank = max_min_rank.max(rank),
                 }
             }
             mutable_metadata >>= DIMENSION.bits;
@@ -886,23 +885,15 @@ where
             }
             let rank = DIMENSION.rank_first(mutable_metadata);
             if rank < min_max_rank && rank > max_min_rank {
-                match self.compare(pos, key) {
-                    Ordering::Less => max_min_rank = max_min_rank.max(rank),
-                    Ordering::Greater => min_max_rank = min_max_rank.min(rank),
+                match key.compare(self.key(pos)) {
+                    Ordering::Less => min_max_rank = min_max_rank.min(rank),
                     Ordering::Equal => return Some(pos),
+                    Ordering::Greater => max_min_rank = max_min_rank.max(rank),
                 }
             }
             mutable_metadata >>= DIMENSION.bits;
         }
         None
-    }
-
-    #[inline]
-    fn compare<Q>(&self, pos: u8, key: &Q) -> Ordering
-    where
-        Q: Comparable<K> + ?Sized,
-    {
-        key.compare(self.key(pos)).reverse()
     }
 }
 

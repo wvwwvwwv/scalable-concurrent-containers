@@ -72,6 +72,7 @@ impl<K, V> LeafNode<K, V> {
         }
 
         self.children.for_each_pos(
+            #[inline]
             |frozen, _| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
@@ -83,6 +84,7 @@ impl<K, V> LeafNode<K, V> {
                 }
                 Some(())
             },
+            #[inline]
             |pos, ()| {
                 let child = self.children.val(pos);
                 if !DROP {
@@ -613,6 +615,7 @@ where
         let target = unwrap_unchecked(deref_unchecked(target_ptr));
         let exit_guard = ExitGuard::new((), |()| target.unfreeze());
         if !target.distribute::<_, _, false>(
+            #[inline]
             |boundary, len, ordered| {
                 // E.g., `boundary == 2, len == 2`, then `i` can be as large as `1`: `high_key_leaf`
                 // is not needed.
@@ -631,6 +634,7 @@ where
                     true
                 }
             },
+            #[inline]
             |k, v, boundary, i| {
                 // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
                 if i < boundary {
@@ -657,9 +661,10 @@ where
                 new_leaf.lock.lock_sync();
 
                 target.update_link(
-                    |_, next_prev, _, next_ptr, target_next| {
+                    #[inline]
+                    |_, next_prev, _, next_ptr| {
                         new_leaf.next.store(next_ptr.cast_mut(), Relaxed);
-                        target_next.store(from_ref(new_leaf).cast_mut(), Release);
+                        target.next.store(from_ref(new_leaf).cast_mut(), Release);
                         if let Some(next_prev) = next_prev {
                             next_prev.store(from_ref(new_leaf).cast_mut(), Release);
                         }
@@ -715,7 +720,8 @@ where
             high_key_leaf_lock.lock_sync();
 
             target.update_link(
-                |prev_next, next_prev, prev_ptr, next_ptr, _| {
+                #[inline]
+                |prev_next, next_prev, prev_ptr, next_ptr| {
                     low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
                     high_key_leaf.next.store(next_ptr.cast_mut(), Relaxed);
                     if let Some(prev_next) = prev_next {
@@ -749,7 +755,8 @@ where
             debug_assert!(!matches!(result, InsertResult::Full(..)));
 
             target.update_link(
-                |prev_next, next_prev, prev_ptr, next_ptr, _| {
+                #[inline]
+                |prev_next, next_prev, prev_ptr, next_ptr| {
                     low_key_leaf.prev.store(prev_ptr.cast_mut(), Relaxed);
                     low_key_leaf.next.store(next_ptr.cast_mut(), Relaxed);
                     if let Some(prev_next) = prev_next {
@@ -873,6 +880,7 @@ impl<K, V> Drop for LeafNode<K, V> {
     fn drop(&mut self) {
         // Need to manually drop each leaf node.
         self.children.for_each_pos(
+            #[inline]
             |frozen, _| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
@@ -882,6 +890,7 @@ impl<K, V> Drop for LeafNode<K, V> {
                 drop(get_owned(self.unbounded_child.load(Acquire, &guard)));
                 Some(guard)
             },
+            #[inline]
             |pos, guard| {
                 drop(get_owned(self.children.val(pos).load(Acquire, guard)));
             },

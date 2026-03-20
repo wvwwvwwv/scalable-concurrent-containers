@@ -65,6 +65,7 @@ impl<K, V> InternalNode<K, V> {
         }
 
         self.children.for_each_pos(
+            #[inline]
             |frozen, _| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
@@ -76,6 +77,7 @@ impl<K, V> InternalNode<K, V> {
                 }
                 Some(())
             },
+            #[inline]
             |pos, ()| {
                 let child = self.children.val(pos);
                 if !DROP {
@@ -652,6 +654,7 @@ where
                 let mut boundary_node = None;
                 let exit_guard = ExitGuard::new((), |()| target.children.unfreeze());
                 if !target.children.distribute::<_, _, true>(
+                    #[inline]
                     |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
                         // large as `2`, and the unbounded child goes to `high_key_node`.
@@ -772,6 +775,7 @@ where
                 let mut boundary_node = None;
                 let exit_guard = ExitGuard::new((), |()| target.children.unfreeze());
                 if !target.children.distribute::<_, _, true>(
+                    #[inline]
                     |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
                         // large as `2`, and the unbounded child goes to `high_key_node`.
@@ -985,6 +989,7 @@ impl<K, V> Drop for InternalNode<K, V> {
     fn drop(&mut self) {
         // Need to manually drop each node.
         self.children.for_each_pos(
+            #[inline]
             |frozen, _| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
@@ -994,6 +999,7 @@ impl<K, V> Drop for InternalNode<K, V> {
                 drop(get_owned(self.unbounded_child.load(Acquire, &guard)));
                 Some(guard)
             },
+            #[inline]
             |pos, guard| {
                 drop(get_owned(self.children.val(pos).load(Acquire, guard)));
             },
