@@ -924,6 +924,7 @@ where
             from_index_to_range(old_array.len(), current_array.len(), old_index);
         let unlock = ExitGuard::new(
             (current_array, target_index, end_target_index),
+            #[inline]
             |(current_array, target_index, end_target_index)| {
                 for i in target_index..end_target_index {
                     let writer = Writer::from_bucket(current_array.bucket(i));
@@ -975,12 +976,16 @@ where
             };
             forget(writer);
         }
-        let unlock = ExitGuard::new((), |()| {
-            for i in target_index..end_target_index {
-                let writer = Writer::from_bucket(current_array.bucket(i));
-                drop(writer);
-            }
-        });
+        let unlock = ExitGuard::new(
+            (),
+            #[inline]
+            |()| {
+                for i in target_index..end_target_index {
+                    let writer = Writer::from_bucket(current_array.bucket(i));
+                    drop(writer);
+                }
+            },
+        );
 
         self.relocate_bucket(
             current_array,
@@ -1168,9 +1173,13 @@ where
             async_guard.load_unchecked(current_array.linked_array_var(), Acquire)
         {
             if let Some(current) = Self::start_incremental_rehash(old_array) {
-                let rehashing_guard = ExitGuard::new((old_array, current), |(old_array, prev)| {
-                    Self::end_incremental_rehash(old_array, prev, false);
-                });
+                let rehashing_guard = ExitGuard::new(
+                    (old_array, current),
+                    #[inline]
+                    |(old_array, prev)| {
+                        Self::end_incremental_rehash(old_array, prev, false);
+                    },
+                );
 
                 for bucket_index in
                     rehashing_guard.1..(rehashing_guard.1 + BUCKET_LEN * 2).min(old_array.len())
@@ -1214,9 +1223,13 @@ where
     ) {
         if let Some(old_array) = current_array.linked_array(guard) {
             if let Some(current) = Self::start_incremental_rehash(old_array) {
-                let rehashing_guard = ExitGuard::new((old_array, current), |(old_array, prev)| {
-                    Self::end_incremental_rehash(old_array, prev, false);
-                });
+                let rehashing_guard = ExitGuard::new(
+                    (old_array, current),
+                    #[inline]
+                    |(old_array, prev)| {
+                        Self::end_incremental_rehash(old_array, prev, false);
+                    },
+                );
 
                 for bucket_index in
                     rehashing_guard.1..(rehashing_guard.1 + BUCKET_LEN * 2).min(old_array.len())
@@ -1353,15 +1366,19 @@ where
 
         if try_drop_table {
             // Try to drop the hash table with all the buckets locked.
-            let mut writer_guard = ExitGuard::new((0, false), |(len, success): (usize, bool)| {
-                for i in 0..len {
-                    let writer = Writer::from_bucket(current_array.bucket(i));
-                    if success {
-                        debug_assert_eq!(writer.len(), 0);
-                        writer.kill();
+            let mut writer_guard = ExitGuard::new(
+                (0, false),
+                #[inline]
+                |(len, success): (usize, bool)| {
+                    for i in 0..len {
+                        let writer = Writer::from_bucket(current_array.bucket(i));
+                        if success {
+                            debug_assert_eq!(writer.len(), 0);
+                            writer.kill();
+                        }
                     }
-                }
-            });
+                },
+            );
 
             if !(0..current_array.len()).any(|i| {
                 if let Ok(Some(writer)) = Writer::try_lock(current_array.bucket(i)) {
