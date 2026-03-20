@@ -468,8 +468,8 @@ impl<K, V> Array<K, V> {
     #[inline]
     pub(super) fn freeze<const RELAXED: bool>(&self) -> usize {
         let metadata = if RELAXED {
-            let metadata = self.metadata.load(Relaxed);
-            self.metadata.store(metadata | Dimension::FROZEN, Relaxed);
+            let metadata = self.metadata.load(Acquire);
+            self.metadata.store(metadata | Dimension::FROZEN, Release);
             metadata
         } else {
             self.metadata.fetch_or(Dimension::FROZEN, AcqRel)
