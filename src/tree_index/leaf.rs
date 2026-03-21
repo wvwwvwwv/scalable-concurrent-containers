@@ -872,6 +872,7 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
+        mutable_metadata &= !Dimension::state_mask();
         let mut min_max_rank = u8::MAX;
         let mut max_min_rank = 0;
         for pos in 0..DIMENSION.len {
@@ -1007,7 +1008,7 @@ impl Dimension {
     #[inline]
     const fn slot_pos(self, bitmap_pos: u8) -> u8 {
         let unit_len = self.bits.next_power_of_two();
-        if self.len > 4 && bitmap_pos < self.len - self.len % unit_len {
+        if bitmap_pos < self.len - self.len % unit_len {
             return (bitmap_pos - bitmap_pos % unit_len) + (bitmap_pos + 1) % unit_len;
         }
         bitmap_pos
