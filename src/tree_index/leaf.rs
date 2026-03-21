@@ -183,18 +183,15 @@ impl<K, V> Leaf<K, V> {
 
     /// Updates the linked list state around this entry.
     #[inline]
-    pub(super) fn update_link<
+    pub(super) fn update_link<F>(&self, f: F)
+    where
         F: FnOnce(
             Option<&AtomicPtr<Self>>,
             Option<&AtomicPtr<Self>>,
             *const Leaf<K, V>,
             *const Leaf<K, V>,
         ),
-    >(
-        &self,
-        f: F,
-        _guard: &Guard,
-    ) {
+    {
         let mut prev_ptr = self.prev.load(Acquire);
         loop {
             if let Some(prev) = unsafe { prev_ptr.as_ref() } {
@@ -246,7 +243,7 @@ impl<K, V> Leaf<K, V> {
 
     /// Deletes itself from the linked list.
     #[inline]
-    pub(super) fn unlink(&self, guard: &Guard) {
+    pub(super) fn unlink(&self) {
         self.update_link(
             #[inline]
             |prev_next, next_prev, prev_ptr, next_ptr| {
@@ -258,7 +255,6 @@ impl<K, V> Leaf<K, V> {
                     next_prev.store(prev_ptr.cast_mut(), Release);
                 }
             },
-            guard,
         );
     }
 
@@ -489,7 +485,7 @@ impl<K, V> Array<K, V> {
     ///
     /// `dist` is a function to distribute entries to other containers where the first argument is
     /// the key, the second argument is the value, the third argument is the boundary, and the
-    /// fourth argument is the index.
+    /// fourth argument is `rank - 1`.
     #[inline]
     pub(super) fn distribute<
         P: FnOnce(u8, usize, bool) -> bool,
@@ -633,8 +629,8 @@ impl<K, V> Array<K, V> {
     #[inline]
     const fn build_index(mut mutable_metadata: usize) -> [u8; DIMENSION.len as usize + 1] {
         let mut index = [u8::MAX; DIMENSION.len as usize + 1];
-        let mut pos = 0;
         *at_mut(&mut index, 0) = 0;
+        let mut pos = 0;
         mutable_metadata &= !Dimension::state_mask();
         while mutable_metadata != 0 {
             let rank = DIMENSION.rank_first(mutable_metadata);
@@ -876,7 +872,6 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        mutable_metadata &= !Dimension::state_mask();
         let mut min_max_rank = u8::MAX;
         let mut max_min_rank = 0;
         for pos in 0..DIMENSION.len {
@@ -1171,10 +1166,7 @@ impl<'l, K, V> Iter<'l, K, V> {
     {
         let max_key = self.get().map(|(k, _)| k);
         let mut found_unlinked = false;
-        loop {
-            let Some(leaf) = (unsafe { self.leaf.next.load(Acquire).as_ref() }) else {
-                break;
-            };
+        while let Some(leaf) = unsafe { self.leaf.next.load(Acquire).as_ref() } {
             let metadata = leaf.metadata.load(Acquire);
             found_unlinked |= !ptr::eq(leaf.prev.load(Relaxed), self.leaf);
 
@@ -1358,10 +1350,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
     {
         let min_key = self.get().map(|(k, _)| k);
         let mut found_unlinked = false;
-        loop {
-            let Some(leaf) = (unsafe { self.leaf.prev.load(Acquire).as_ref() }) else {
-                break;
-            };
+        while let Some(leaf) = unsafe { self.leaf.prev.load(Acquire).as_ref() } {
             let metadata = leaf.metadata.load(Acquire);
             found_unlinked |= !ptr::eq(leaf.next.load(Relaxed), self.leaf);
 

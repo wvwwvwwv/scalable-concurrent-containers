@@ -536,7 +536,7 @@ where
                     self.children.remove_unchecked(self.children.metadata(), i);
                     if let Some(leaf) = get_owned(child.load(Acquire, guard)) {
                         child.store(RawPtr::null(), Release);
-                        leaf.unlink(guard);
+                        leaf.unlink();
                     }
                 }
                 RemoveRangeState::MaybeAbove => {
@@ -669,7 +669,6 @@ where
                             next_prev.store(from_ref(new_leaf).cast_mut(), Release);
                         }
                     },
-                    guard,
                 );
                 let result = self
                     .children
@@ -731,7 +730,6 @@ where
                         next_prev.store(high_key_leaf.as_ptr().cast_mut(), Release);
                     }
                 },
-                guard,
             );
 
             // Take the max key-value stored in the low key leaf as the leaf key.
@@ -766,7 +764,6 @@ where
                         next_prev.store(low_key_leaf.as_ptr().cast_mut(), Release);
                     }
                 },
-                guard,
             );
 
             debug_assert!(target_ref.load(Relaxed, guard) == target_ptr);
@@ -799,7 +796,7 @@ where
             let leaf_ptr = leaf.load(Acquire, guard);
             let leaf_ref = unwrap_unchecked(deref_unchecked(leaf_ptr));
             if leaf_ref.is_retired() {
-                leaf_ref.unlink(guard);
+                leaf_ref.unlink();
 
                 // As soon as the leaf is removed from the leaf node, the next leaf can store keys
                 // that are smaller than those that were previously stored in the removed leaf node.
@@ -820,7 +817,7 @@ where
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                 if unbounded.is_retired() {
-                    unbounded.unlink(guard);
+                    unbounded.unlink();
                     self.unbounded_child.store(RawPtr::null(), Release);
                     drop(get_owned(unbounded_ptr));
                 } else {

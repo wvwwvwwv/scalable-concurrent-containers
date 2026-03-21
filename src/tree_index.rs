@@ -267,8 +267,8 @@ where
     /// ```
     #[inline]
     pub fn insert_sync(&self, mut key: K, mut val: V) -> Result<(), (K, V)> {
+        let guard = Guard::new();
         loop {
-            let guard = Guard::new();
             let root_ptr = self.root.load(Acquire, &guard);
             if let Some(root) = deref_unchecked(root_ptr) {
                 match root.insert::<(), false>(key, val, &mut (), &guard) {
@@ -515,9 +515,9 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
+        let guard = Guard::new();
         let mut removed = false;
         loop {
-            let guard = Guard::new();
             if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
                 if let Ok(result) = root.remove_if(key, &mut condition, &mut (), &guard) {
                     match result {
@@ -632,8 +632,8 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        let start_unbounded = matches!(range.start_bound(), Unbounded);
         let guard = Guard::new();
+        let start_unbounded = matches!(range.start_bound(), Unbounded);
 
         // Remove internal nodes, and individual entries in affected leaves.
         //
@@ -840,8 +840,8 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
+        let guard = Guard::new();
         loop {
-            let guard = Guard::new();
             if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
                 match root.read_entry(key, reader, &mut (), &guard) {
                     Ok(r) => return r,
@@ -906,7 +906,7 @@ where
     #[inline]
     pub fn is_empty(&self) -> bool {
         let guard = Guard::new();
-        !self.iter(&guard).any(|_| true)
+        self.iter(&guard).next().is_none()
     }
 
     /// Returns an [`Iter`].
