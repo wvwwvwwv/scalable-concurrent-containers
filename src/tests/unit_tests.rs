@@ -2526,7 +2526,6 @@ mod treeindex {
             assert!(tree.remove_sync(&k));
         }
         assert_eq!(tree.len(), 0);
-        drop(tree);
 
         while INST_CNT.load(Relaxed) != 0 {
             Guard::new().accelerate();
@@ -2621,7 +2620,6 @@ mod treeindex {
             assert!(tree.remove_sync(&format!("{k}")));
         }
         assert_eq!(tree.len(), 0);
-        drop(tree);
 
         while INST_CNT.load(Relaxed) != 0 {
             Guard::new().accelerate();
@@ -2657,10 +2655,8 @@ mod treeindex {
         for k in (0..data_size).rev() {
             assert!(tree.remove_sync(&format!("{k}")));
         }
-        drop(tree);
 
         while INST_CNT.load(Relaxed) > 0 {
-            println!("{}", INST_CNT.load(Relaxed));
             Guard::new().accelerate();
         }
 

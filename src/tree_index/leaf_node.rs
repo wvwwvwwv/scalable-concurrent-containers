@@ -1020,29 +1020,12 @@ mod test {
         ));
         assert!(matches!(
             leaf_node.remove_if("MY GOODNESS!", &mut |_| true, &mut (), &guard),
-            Ok(RemoveResult::Success)
+            Ok(RemoveResult::Retired)
         ));
-        loop {
-            assert!(matches!(
-                leaf_node.insert::<(), false>("HI".to_owned(), "HO".to_owned(), &mut (), &guard),
-                Ok(InsertResult::Success)
-            ));
-            if matches!(
-                leaf_node.remove_if("HI", &mut |_| true, &mut (), &guard),
-                Ok(RemoveResult::Retired)
-            ) {
-                assert!(matches!(
-                    leaf_node.insert::<(), false>(
-                        "HI".to_owned(),
-                        "HO".to_owned(),
-                        &mut (),
-                        &guard
-                    ),
-                    Ok(InsertResult::Full(..))
-                ));
-                break;
-            }
-        }
+        assert!(matches!(
+            leaf_node.insert::<(), false>("HI".to_owned(), "HO".to_owned(), &mut (), &guard),
+            Ok(InsertResult::Full(..))
+        ));
     }
 
     #[test]
