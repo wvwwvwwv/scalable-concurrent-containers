@@ -73,7 +73,7 @@ impl<K, V> LeafNode<K, V> {
 
         self.children.for_each_pos(
             #[inline]
-            |frozen, _| {
+            |frozen| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
                     return None;
@@ -878,7 +878,7 @@ impl<K, V> Drop for LeafNode<K, V> {
         // Need to manually drop each leaf node.
         self.children.for_each_pos(
             #[inline]
-            |frozen, _| {
+            |frozen| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
                     return None;
@@ -1020,12 +1020,29 @@ mod test {
         ));
         assert!(matches!(
             leaf_node.remove_if("MY GOODNESS!", &mut |_| true, &mut (), &guard),
-            Ok(RemoveResult::Retired)
+            Ok(RemoveResult::Success)
         ));
-        assert!(matches!(
-            leaf_node.insert::<(), false>("HI".to_owned(), "HO".to_owned(), &mut (), &guard),
-            Ok(InsertResult::Full(..))
-        ));
+        loop {
+            assert!(matches!(
+                leaf_node.insert::<(), false>("HI".to_owned(), "HO".to_owned(), &mut (), &guard),
+                Ok(InsertResult::Success)
+            ));
+            if matches!(
+                leaf_node.remove_if("HI", &mut |_| true, &mut (), &guard),
+                Ok(RemoveResult::Retired)
+            ) {
+                assert!(matches!(
+                    leaf_node.insert::<(), false>(
+                        "HI".to_owned(),
+                        "HO".to_owned(),
+                        &mut (),
+                        &guard
+                    ),
+                    Ok(InsertResult::Full(..))
+                ));
+                break;
+            }
+        }
     }
 
     #[test]

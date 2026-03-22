@@ -66,7 +66,7 @@ impl<K, V> InternalNode<K, V> {
 
         self.children.for_each_pos(
             #[inline]
-            |frozen, _| {
+            |frozen| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
                     return None;
@@ -986,7 +986,7 @@ impl<K, V> Drop for InternalNode<K, V> {
         // Need to manually drop each node.
         self.children.for_each_pos(
             #[inline]
-            |frozen, _| {
+            |frozen| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
                     return None;

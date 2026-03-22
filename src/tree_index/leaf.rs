@@ -427,7 +427,9 @@ impl<K, V> Array<K, V> {
     pub(super) fn remove_unchecked(&self, mut metadata: usize, pos: u8) -> RemoveResult {
         loop {
             let mut new_metadata = metadata & !DIMENSION.rank_mask(pos);
-            if new_metadata == 0 {
+            if new_metadata == 0
+                && self.bitmap.load(Relaxed).trailing_ones() == u32::from(DIMENSION.len)
+            {
                 new_metadata |= Dimension::RETIRED;
             }
             match self
@@ -513,17 +515,14 @@ impl<K, V> Array<K, V> {
 
     /// Iterates over reachable positions.
     #[inline]
-    pub(crate) fn for_each_pos<C, P: FnOnce(bool, bool) -> Option<C>, F: FnMut(u8, &mut C)>(
+    pub(crate) fn for_each_pos<C, P: FnOnce(bool) -> Option<C>, F: FnMut(u8, &mut C)>(
         &self,
         p: P,
         mut f: F,
     ) {
         let metadata = self.metadata.load(Acquire);
-        if let Some(mut context) = p(
-            Dimension::is_frozen(metadata),
-            Dimension::is_retired(metadata),
-        ) {
-            let mut mutable_metadata = metadata & (!Dimension::state_mask());
+        if let Some(mut context) = p(Dimension::is_frozen(metadata)) {
+            let mut mutable_metadata = metadata & !Dimension::FROZEN;
             for pos in 0..DIMENSION.len {
                 if mutable_metadata == 0 {
                     break;
@@ -1679,9 +1678,20 @@ mod test {
         assert_eq!(leaf.remove_if(&11, &mut |_| true), RemoveResult::Success);
         assert_eq!(leaf.remove_if(&19, &mut |_| true), RemoveResult::Success);
         assert_eq!(leaf.remove_if(&20, &mut |_| true), RemoveResult::Success);
-        assert_eq!(leaf.remove_if(&32, &mut |_| true), RemoveResult::Retired);
 
-        assert!(matches!(leaf.insert::<false>(5, 3), InsertResult::Full(..)));
+        loop {
+            if leaf.remove_if(&32, &mut |_| true) == RemoveResult::Retired {
+                assert!(matches!(
+                    leaf.insert::<false>(32, 32),
+                    InsertResult::Full(..)
+                ));
+                break;
+            }
+            assert!(matches!(
+                leaf.insert::<false>(32, 32),
+                InsertResult::Success
+            ));
+        }
     }
 
     proptest! {
@@ -1708,13 +1718,8 @@ mod test {
             }
             for i in 0..remove {
                 if i < insert {
-                    if i == insert - 1 {
-                        assert!(matches!(array.remove_if(&i, &mut |_| true), RemoveResult::Retired));
-                        for i in 0..insert {
-                            assert!(matches!(array.insert::<false>(i, i), InsertResult::Full(..)));
-                        }
-                    } else {
-                        assert!(matches!(array.remove_if(&i, &mut |_| true), RemoveResult::Success));
+                    if matches!(array.remove_if(&i, &mut |_| true), RemoveResult::Retired) {
+                        assert!(matches!(array.insert::<false>(i, i), InsertResult::Full(..)));
                     }
                 } else {
                     assert!(matches!(array.remove_if(&i, &mut |_| true), RemoveResult::Fail));
@@ -1836,7 +1841,7 @@ mod test {
                                 if i != k {
                                     let _result = leaf_clone.insert::<false>(i, i);
                                 }
-                                assert!(!leaf_clone.is_retired());
+                                assert!(!leaf_clone.is_empty());
                                 assert_eq!(leaf_clone.search_entry(&k).unwrap(), (&k, &k));
                             }
                             for i in 0..workload_size {
