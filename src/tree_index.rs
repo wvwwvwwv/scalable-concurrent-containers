@@ -370,8 +370,8 @@ where
     /// ```
     #[inline]
     pub fn upsert_sync(&self, mut key: K, mut val: V) {
+        let guard = Guard::new();
         loop {
-            let guard = Guard::new();
             let root_ptr = self.root.load(Acquire, &guard);
             if let Some(root) = deref_unchecked(root_ptr) {
                 match root.insert::<(), true>(key, val, &mut (), &guard) {
@@ -473,11 +473,8 @@ where
                     if let Ok(result) =
                         root.remove_if(key, &mut condition, &mut pinned_pager, &guard)
                     {
-                        match result {
-                            RemoveResult::Success | RemoveResult::Retired => removed = true,
-                            RemoveResult::Fail => (),
-                            RemoveResult::Frozen => undefined(),
-                        }
+                        removed |=
+                            result == RemoveResult::Success || result == RemoveResult::Retired;
                         if !root.cleanup_needed()
                             || Node::cleanup_root(&self.root, &mut pinned_pager, &guard)
                         {
@@ -517,22 +514,15 @@ where
     {
         let guard = Guard::new();
         let mut removed = false;
-        loop {
-            if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
-                if let Ok(result) = root.remove_if(key, &mut condition, &mut (), &guard) {
-                    match result {
-                        RemoveResult::Success | RemoveResult::Retired => removed = true,
-                        RemoveResult::Fail => (),
-                        RemoveResult::Frozen => undefined(),
-                    }
-                    if !root.cleanup_needed() || Node::cleanup_root(&self.root, &mut (), &guard) {
-                        return removed;
-                    }
+        while let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
+            if let Ok(result) = root.remove_if(key, &mut condition, &mut (), &guard) {
+                removed |= result == RemoveResult::Success || result == RemoveResult::Retired;
+                if !root.cleanup_needed() || Node::cleanup_root(&self.root, &mut (), &guard) {
+                    return removed;
                 }
-            } else {
-                return removed;
             }
         }
+        removed
     }
 
     /// Removes keys in the specified range.
