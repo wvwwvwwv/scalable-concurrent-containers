@@ -616,10 +616,19 @@ impl<K, V> Array<K, V> {
             bitmap >>= 1;
         }
 
-        if boundary < DIMENSION.len {
-            boundary += 1;
+        if len > (3 * DIMENSION.len) / 4 {
+            // Recommend the caller to split the leaf if the load factor is higher than `3/4`.
+            let ordered = boundary == DIMENSION.len * 2 - 1;
+            if len == DIMENSION.len && boundary < DIMENSION.len {
+                boundary = boundary.div_ceil(2);
+            } else {
+                boundary = (boundary + len - DIMENSION.len) / 2;
+            }
+            (boundary, len as usize, ordered)
+        } else {
+            // Expect the caller would reorganize the leaf.
+            (DIMENSION.len, len as usize, false)
         }
-        (boundary / 2, len, boundary == DIMENSION.len * 2 - 1)
     }
 
     /// Builds a rank to position map from metadata.
@@ -1595,6 +1604,75 @@ mod test {
                 ),
                 (7, DIMENSION.len as usize, false)
             );
+        }
+    }
+
+    #[test]
+    fn optimal_boundary() {
+        if size_of::<usize>() == 8 {
+            let data = [
+                (
+                    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+                    14,
+                    1,
+                    true,
+                ),
+                (
+                    [0, 1, 2, 3, 4, 5, 6, 7, 9, 8, 10, 11, 12, 13, 14],
+                    13,
+                    2,
+                    false,
+                ),
+                (
+                    [0, 1, 2, 3, 4, 5, 6, 7, 9, 8, 11, 10, 12, 13, 14],
+                    12,
+                    3,
+                    false,
+                ),
+                (
+                    [1, 0, 2, 3, 4, 6, 5, 7, 9, 8, 11, 10, 12, 14, 13],
+                    9,
+                    6,
+                    false,
+                ),
+                (
+                    [1, 0, 3, 2, 4, 6, 5, 7, 9, 8, 11, 10, 12, 14, 13],
+                    8,
+                    7,
+                    false,
+                ),
+                (
+                    [7, 6, 5, 4, 3, 2, 1, 0, 8, 9, 10, 11, 12, 13, 14],
+                    7,
+                    7,
+                    false,
+                ),
+            ];
+            for (array, expect, rev_expect, ordered) in data {
+                for rev in [false, true] {
+                    let leaf = Leaf::new();
+                    if rev {
+                        for k in array.iter().rev() {
+                            leaf.insert::<true>(*k, *k);
+                        }
+                    } else {
+                        for k in array {
+                            leaf.insert::<true>(k, k);
+                        }
+                    }
+                    let optimal_boundary = Array::<usize, usize>::optimal_boundary(
+                        leaf.metadata.load(Relaxed),
+                        leaf.bitmap.load(Relaxed),
+                    );
+                    assert_eq!(
+                        optimal_boundary.0,
+                        if rev { rev_expect } else { expect },
+                        "{rev} {expect}"
+                    );
+                    assert_eq!(optimal_boundary.1, 15);
+                    assert!((ordered && !rev) == optimal_boundary.2);
+                }
+            }
         }
     }
 
