@@ -619,10 +619,11 @@ impl<K, V> Array<K, V> {
         if len > (3 * DIMENSION.len) / 4 {
             // Recommend the caller to split the leaf if the load factor is higher than `3/4`.
             let ordered = boundary == DIMENSION.len * 2 - 1;
-            if len == DIMENSION.len && boundary < DIMENSION.len {
+            boundary = boundary + len - DIMENSION.len;
+            if boundary < len {
                 boundary = boundary.div_ceil(2);
             } else {
-                boundary = (boundary + len - DIMENSION.len) / 2;
+                boundary /= 2;
             }
             (boundary, len as usize, ordered)
         } else {

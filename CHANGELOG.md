@@ -6,6 +6,7 @@
 3.6.12
 
 * Stabilize `TreeIndex::upsert`.
+* Fix `TreeIndex` split boundary calculation.
 
 3.6.11
 
