@@ -807,8 +807,7 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        let metadata = self.metadata.load(Acquire);
-        self.search_slot(key, metadata)
+        self.search_slot(key, self.metadata.load(Acquire))
             .map(|i| (self.key(i), self.val(i)))
     }
 
@@ -818,8 +817,8 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        let metadata = self.metadata.load(Acquire);
-        self.search_slot(key, metadata).map(|i| self.val(i))
+        self.search_slot(key, self.metadata.load(Acquire))
+            .map(|i| self.val(i))
     }
 
     /// Returns the minimum entry among those that are not `Ordering::Less` than the given key.

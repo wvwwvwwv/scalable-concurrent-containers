@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::mem::{ManuallyDrop, forget};
 use std::ops::RangeBounds;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -136,15 +137,14 @@ where
                         return child.search_entry(key, guard);
                     }
                 }
-            } else {
-                let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-                if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
-                    if self.children.validate(metadata) {
-                        return unbounded.search_entry(key, guard);
-                    }
-                } else {
-                    return None;
+            } else if let Some(unbounded) =
+                deref_unchecked(self.unbounded_child.load(Acquire, guard))
+            {
+                if self.children.validate(metadata) {
+                    return unbounded.search_entry(key, guard);
                 }
+            } else {
+                return None;
             }
         }
     }
@@ -165,15 +165,14 @@ where
                         return child.search_value(key, guard);
                     }
                 }
-            } else {
-                let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-                if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
-                    if self.children.validate(metadata) {
-                        return unbounded.search_value(key, guard);
-                    }
-                } else {
-                    return None;
+            } else if let Some(unbounded) =
+                deref_unchecked(self.unbounded_child.load(Acquire, guard))
+            {
+                if self.children.validate(metadata) {
+                    return unbounded.search_value(key, guard);
                 }
+            } else {
+                return None;
             }
         }
     }
@@ -199,15 +198,14 @@ where
                         return child.read_entry(key, reader, pager, guard);
                     }
                 }
-            } else {
-                let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-                if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
-                    if self.children.validate(metadata) {
-                        return unbounded.read_entry(key, reader, pager, guard);
-                    }
-                } else {
-                    return Ok(None);
+            } else if let Some(unbounded) =
+                deref_unchecked(self.unbounded_child.load(Acquire, guard))
+            {
+                if self.children.validate(metadata) {
+                    return unbounded.read_entry(key, reader, pager, guard);
                 }
+            } else {
+                return Ok(None);
             }
         }
     }
@@ -417,8 +415,7 @@ where
         loop {
             let (child, metadata) = self.children.min_greater_equal(key);
             if let Some(child) = child {
-                let child_ptr = child.load(Acquire, guard);
-                if let Some(child) = deref_unchecked(child_ptr) {
+                if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
                         // Data race resolution - see `LeafNode::search_entry`.
                         let result = child.remove_if(key, condition, pager, guard)?;
@@ -431,8 +428,7 @@ where
                 // It is not a hot loop - see `LeafNode::search_entry`.
                 continue;
             }
-            let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
+            if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
                 if self.children.validate(metadata) {
                     let result = unbounded.remove_if(key, condition, pager, guard)?;
                     if result == RemoveResult::Retired {
@@ -661,8 +657,8 @@ where
                         }
                         true
                     },
-                    |k, v, boundary, i| {
-                        if i < boundary {
+                    |k, v, boundary, i| match i.cmp(&boundary) {
+                        Ordering::Less => {
                             let low_key_internal_node = low_key_node.get_or_insert_with(|| {
                                 Owned::new_with(Node::new_internal_node_frozen)
                             });
@@ -671,20 +667,18 @@ where
                             else {
                                 undefined();
                             };
-                            if i == boundary - 1 {
-                                debug_assert!(!is_full);
-                                boundary_node.replace((
-                                    ManuallyDrop::new(snapshot(k)),
-                                    v.load(Acquire, guard),
-                                ));
-                            } else {
-                                low_key_internal_node.children.insert_unchecked(
-                                    snapshot(k),
-                                    AtomicRaw::new(v.load(Acquire, guard)),
-                                    i,
-                                );
-                            }
-                        } else {
+                            low_key_internal_node.children.insert_unchecked(
+                                snapshot(k),
+                                AtomicRaw::new(v.load(Acquire, guard)),
+                                i,
+                            );
+                        }
+                        Ordering::Equal => {
+                            debug_assert!(!is_full);
+                            boundary_node
+                                .replace((ManuallyDrop::new(snapshot(k)), v.load(Acquire, guard)));
+                        }
+                        Ordering::Greater => {
                             debug_assert!(!is_full);
                             let high_key_node = high_key_node.get_or_insert_with(|| {
                                 Owned::new_with(Node::new_internal_node_frozen)
@@ -696,7 +690,7 @@ where
                             high_key_internal_node.children.insert_unchecked(
                                 snapshot(k),
                                 AtomicRaw::new(v.load(Acquire, guard)),
-                                i - boundary,
+                                i - boundary - 1,
                             );
                         }
                     },
@@ -781,27 +775,25 @@ where
                         }
                         true
                     },
-                    |k, v, boundary, i| {
-                        if i < boundary {
+                    |k, v, boundary, i| match i.cmp(&boundary) {
+                        Ordering::Less => {
                             let low_key_node = low_key_node
                                 .get_or_insert_with(|| Owned::new_with(Node::new_leaf_node_frozen));
                             let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
                                 undefined();
                             };
-                            if i == boundary - 1 {
-                                debug_assert!(!is_full);
-                                boundary_node.replace((
-                                    ManuallyDrop::new(snapshot(k)),
-                                    v.load(Acquire, guard),
-                                ));
-                            } else {
-                                low_key_leaf_node.children.insert_unchecked(
-                                    snapshot(k),
-                                    AtomicRaw::new(v.load(Acquire, guard)),
-                                    i,
-                                );
-                            }
-                        } else {
+                            low_key_leaf_node.children.insert_unchecked(
+                                snapshot(k),
+                                AtomicRaw::new(v.load(Acquire, guard)),
+                                i,
+                            );
+                        }
+                        Ordering::Equal => {
+                            debug_assert!(!is_full);
+                            boundary_node
+                                .replace((ManuallyDrop::new(snapshot(k)), v.load(Acquire, guard)));
+                        }
+                        Ordering::Greater => {
                             debug_assert!(!is_full);
                             let high_key_node = high_key_node
                                 .get_or_insert_with(|| Owned::new_with(Node::new_leaf_node_frozen));
@@ -811,7 +803,7 @@ where
                             high_key_leaf_node.children.insert_unchecked(
                                 snapshot(k),
                                 AtomicRaw::new(v.load(Acquire, guard)),
-                                i - boundary,
+                                i - boundary - 1,
                             );
                         }
                     },
