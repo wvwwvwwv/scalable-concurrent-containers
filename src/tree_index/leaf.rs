@@ -453,6 +453,20 @@ impl<K, V> Array<K, V> {
     }
 
     /// Compares the given metadata value with the current one.
+    ///
+    /// Metadata validation is needed to avoid possible data races between writers and readers. For
+    /// instance, when a writer is splitting a node where a reader tries to read an entry in the
+    /// affected key range.
+    ///
+    ///  - Writer: start to insert an intermediate low key leaf.
+    ///  - Reader: read the metadata that does not contain the intermediate low key leaf.
+    ///  - Writer: insert the intermediate low key leaf.
+    ///  - Writer: replace the high key leaf pointer.
+    ///  - Reader: read the new high key leaf pointer.
+    ///  - Reader: *cannot read keys in the intermediate low key leaf*.
+    ///
+    /// This kind of data races can be resolved by the reader validating the metadata after reading
+    /// the pointer.
     #[inline]
     pub(super) fn validate(&self, metadata: usize) -> bool {
         // `Relaxed` is sufficient as long as the caller has load-acquired its contents.
@@ -579,10 +593,9 @@ impl<K, V> Array<K, V> {
     ///
     /// Returns a number in `[1, len)` that represents the recommended number of entries in
     /// the left-side node. The number is calculated as follows for each adjacent slot:
-    /// - Initial `score = len`.
-    /// - Rank increased: `score += 1`.
-    /// - Rank decreased: `score -= 1`.
-    /// - Take `(score / 2).max(1)`.
+    /// - Initial `score = 1`.
+    /// - Rank increased: `score += 2`.
+    /// - Take `score.div_ceil(2)` if `score < len` or `score / 2` if `score >= len`.
     ///
     /// For instance, when the length of an [`Array`] is 7,
     /// - Returns 6 for `rank = [1, 2, 3, 4, 5, 6, 7]`.
@@ -594,7 +607,7 @@ impl<K, V> Array<K, V> {
     /// - Returns 1 for `rank = [7, 6, 5, 4, 3, 2, 1]`.
     #[inline]
     const fn optimal_boundary(metadata: usize, mut bitmap: u32) -> (u8, usize, bool) {
-        let mut boundary = DIMENSION.len;
+        let mut boundary = 1;
         let mut prev_rank = 0;
         let mut len = 0;
         let mut bitmap_pos = 0;
@@ -604,10 +617,8 @@ impl<K, V> Array<K, V> {
                 let rank = DIMENSION.rank_at(metadata, pos);
                 if rank != 0 {
                     len += 1;
-                    if prev_rank > rank {
-                        boundary -= 1;
-                    } else if prev_rank != 0 {
-                        boundary += 1;
+                    if prev_rank != 0 && prev_rank < rank {
+                        boundary += 2;
                     }
                     prev_rank = rank;
                 }
@@ -619,7 +630,6 @@ impl<K, V> Array<K, V> {
         if len > (3 * DIMENSION.len) / 4 {
             // Recommend the caller to split the leaf if the load factor is higher than `3/4`.
             let ordered = boundary == DIMENSION.len * 2 - 1;
-            boundary = boundary + len - DIMENSION.len;
             if boundary < len {
                 boundary = boundary.div_ceil(2);
             } else {

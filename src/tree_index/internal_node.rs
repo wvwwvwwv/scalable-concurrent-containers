@@ -133,7 +133,6 @@ where
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
                         return child.search_entry(key, guard);
                     }
                 }
@@ -161,7 +160,6 @@ where
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
                         return child.search_value(key, guard);
                     }
                 }
@@ -194,7 +192,6 @@ where
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
                         return child.read_entry(key, reader, pager, guard);
                     }
                 }
@@ -289,11 +286,11 @@ where
                             return Some(iter);
                         }
                     } else {
-                        // It is not a hot loop - see `LeafNode::search_entry`.
+                        // It is not a hot loop - see `Array::validate`.
                         continue;
                     }
                 } else {
-                    // It is not a hot loop - see `LeafNode::search_entry`.
+                    // It is not a hot loop - see `Array::validate`.
                     continue;
                 }
             }
@@ -347,7 +344,6 @@ where
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child_ref) = deref_unchecked(child_ptr) {
                     if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
                         let insert_result =
                             child_ref.insert::<P, UPSERT>(key, val, pager, guard)?;
                         match insert_result {
@@ -364,7 +360,7 @@ where
                         }
                     }
                 }
-                // It is not a hot loop - see `LeafNode::search_entry`.
+                // It is not a hot loop - see `Array::validate`.
                 continue;
             }
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
@@ -417,7 +413,6 @@ where
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
                         let result = child.remove_if(key, condition, pager, guard)?;
                         if result == RemoveResult::Retired {
                             return Ok(self.post_remove(None, guard).1);
@@ -425,7 +420,7 @@ where
                         return Ok(result);
                     }
                 }
-                // It is not a hot loop - see `LeafNode::search_entry`.
+                // It is not a hot loop - see `Array::validate`.
                 continue;
             }
             if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
@@ -436,7 +431,6 @@ where
                     }
                     return Ok(result);
                 }
-                // Data race resolution - see `LeafNode::search_entry`.
                 continue;
             }
             return Ok(RemoveResult::Fail);

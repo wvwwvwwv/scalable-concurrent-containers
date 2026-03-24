@@ -140,15 +140,6 @@ where
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
-                        // Data race with split.
-                        //  - Writer: start to insert an intermediate low key leaf.
-                        //  - Reader: read the metadata not including the intermediate low key leaf.
-                        //  - Writer: insert the intermediate low key leaf.
-                        //  - Writer: replace the high key leaf pointer.
-                        //  - Reader: read the new high key leaf pointer
-                        // Consequently, the reader may miss keys in the low key leaf.
-                        //
-                        // Resolution: metadata validation.
                         return child.search_entry(key);
                     }
                 }
@@ -181,11 +172,9 @@ where
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
                         return child.search_val(key);
                     }
                 }
-                // Data race resolution - see `LeafNode::search_entry`.
             } else if let Some(unbounded) =
                 deref_unchecked(self.unbounded_child.load(Acquire, guard))
             {
@@ -297,7 +286,7 @@ where
                         break child;
                     }
                 }
-                // It is not a hot loop - see `LeafNode::search_entry`.
+                // It is not a hot loop - see `Array::validate`.
                 continue;
             }
             if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
@@ -373,7 +362,6 @@ where
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child_ref) = deref_unchecked(child_ptr) {
                     if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
                         let result = child_ref.insert::<UPSERT>(key, val);
                         match result {
                             InsertResult::Duplicate(..) if UPSERT => undefined(),
@@ -392,7 +380,7 @@ where
                         }
                     }
                 }
-                // It is not a hot loop - see `LeafNode::search_entry`.
+                // It is not a hot loop - see `Array::validate`.
                 continue;
             }
 
@@ -447,7 +435,6 @@ where
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
-                        // Data race resolution - see `LeafNode::search_entry`.
                         let result = child.remove_if(key, condition);
                         if result == RemoveResult::Frozen {
                             // Its entries may be being relocated.
@@ -463,7 +450,7 @@ where
                         return Ok(result);
                     }
                 }
-                // It is not a hot loop - see `LeafNode::search_entry`.
+                // It is not a hot loop - see `Array::validate`.
                 continue;
             }
             if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
@@ -480,7 +467,6 @@ where
                     }
                     return Ok(result);
                 }
-                // Data race resolution - see `LeafNode::search_entry`.
                 continue;
             }
             return Ok(RemoveResult::Fail);
