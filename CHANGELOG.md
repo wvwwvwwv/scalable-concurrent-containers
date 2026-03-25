@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.6.13
+
+* Relax unnecessary `'static` lifetime constraints.
+
 3.6.12
 
 * Fix `TreeIndex` split boundary calculation.

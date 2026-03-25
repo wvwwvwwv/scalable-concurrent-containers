@@ -362,8 +362,8 @@ where
 
 impl<K, V> fmt::Debug for Node<K, V>
 where
-    K: 'static + Clone + fmt::Debug + Ord,
-    V: 'static + fmt::Debug,
+    K: Clone + fmt::Debug + Ord,
+    V: fmt::Debug,
 {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

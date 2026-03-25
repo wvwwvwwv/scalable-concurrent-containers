@@ -1101,8 +1101,8 @@ where
 
 impl<K, V> fmt::Debug for TreeIndex<K, V>
 where
-    K: 'static + Clone + fmt::Debug + Ord,
-    V: 'static + fmt::Debug,
+    K: Clone + fmt::Debug + Ord,
+    V: fmt::Debug,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let guard = Guard::new();
@@ -1297,8 +1297,7 @@ where
 
 impl<K, V> Clone for Iter<'_, '_, K, V>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
 {
     #[inline]
     fn clone(&self) -> Self {
@@ -1759,8 +1758,7 @@ where
 
 impl<K, V, Q, R> Clone for Range<'_, '_, K, V, Q, R>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
     Q: Comparable<K> + ?Sized,
     R: Clone + RangeBounds<Q>,
 {

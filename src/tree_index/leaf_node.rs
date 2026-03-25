@@ -823,8 +823,8 @@ where
 
 impl<K, V> fmt::Debug for LeafNode<K, V>
 where
-    K: 'static + Clone + fmt::Debug + Ord,
-    V: 'static + fmt::Debug,
+    K: Clone + fmt::Debug + Ord,
+    V: fmt::Debug,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let guard = Guard::new();

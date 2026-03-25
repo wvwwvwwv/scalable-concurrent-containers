@@ -291,8 +291,8 @@ impl<K, V> Leaf<K, V> {
 
 impl<K, V> fmt::Debug for Leaf<K, V>
 where
-    K: 'static + Clone + fmt::Debug + Ord,
-    V: 'static + fmt::Debug,
+    K: Clone + fmt::Debug + Ord,
+    V: fmt::Debug,
 {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -663,8 +663,7 @@ impl<K, V> Array<K, V> {
 
 impl<K, V> Array<K, V>
 where
-    K: 'static + Ord,
-    V: 'static,
+    K: Ord,
 {
     /// Inserts a key-value pair.
     #[inline]
@@ -911,8 +910,8 @@ where
 
 impl<K, V> fmt::Debug for Array<K, V>
 where
-    K: 'static + Clone + fmt::Debug + Ord,
-    V: 'static + fmt::Debug,
+    K: Clone + fmt::Debug + Ord,
+    V: fmt::Debug,
 {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
