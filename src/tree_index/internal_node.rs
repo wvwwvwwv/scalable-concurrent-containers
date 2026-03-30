@@ -25,7 +25,7 @@ pub struct InternalNode<K, V> {
     /// until it splits.
     pub(super) unbounded_child: AtomicRaw<Node<K, V>>,
     /// Children of the [`InternalNode`].
-    pub(super) children: Array<K, AtomicRaw<Node<K, V>>>,
+    pub(super) children: Array<ManuallyDrop<K>, AtomicRaw<Node<K, V>>>,
     /// [`Lock`] to protect the [`InternalNode`].
     pub(super) lock: Lock,
 }
@@ -129,7 +129,7 @@ where
         Q: Comparable<K> + ?Sized,
     {
         loop {
-            let (child, metadata) = self.children.min_greater_equal(key);
+            let (child, metadata) = self.children.min_greater_equal_manually_drop(key);
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
@@ -156,7 +156,7 @@ where
         Q: Comparable<K> + ?Sized,
     {
         loop {
-            let (child, metadata) = self.children.min_greater_equal(key);
+            let (child, metadata) = self.children.min_greater_equal_manually_drop(key);
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
@@ -188,7 +188,7 @@ where
         Q: Comparable<K> + ?Sized,
     {
         loop {
-            let (child, metadata) = self.children.min_greater_equal(key);
+            let (child, metadata) = self.children.min_greater_equal_manually_drop(key);
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
@@ -278,7 +278,7 @@ where
     {
         loop {
             // Firstly, try to find a key in the optimal child.
-            let (child, metadata) = self.children.min_greater_equal(key);
+            let (child, metadata) = self.children.min_greater_equal_manually_drop(key);
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
@@ -339,7 +339,7 @@ where
         guard: &Guard,
     ) -> Result<InsertResult<K, V>, (K, V)> {
         loop {
-            let (child, metadata) = self.children.min_greater_equal(&key);
+            let (child, metadata) = self.children.min_greater_equal_manually_drop(&key);
             if let Some(child) = child {
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child_ref) = deref_unchecked(child_ptr) {
@@ -409,7 +409,7 @@ where
         P: LockPager,
     {
         loop {
-            let (child, metadata) = self.children.min_greater_equal(key);
+            let (child, metadata) = self.children.min_greater_equal_manually_drop(key);
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
@@ -477,7 +477,7 @@ where
         for pos in ArrayIter::new(&self.children) {
             let key = self.children.key(pos);
             let node = self.children.val(pos);
-            current_state = current_state.next(key, range, start_unbounded);
+            current_state = current_state.next(&**key, range, start_unbounded);
             match current_state {
                 RemoveRangeState::Below => {
                     num_children += 1;
@@ -669,8 +669,7 @@ where
                         }
                         Ordering::Equal => {
                             debug_assert!(!is_full);
-                            boundary_node
-                                .replace((ManuallyDrop::new(snapshot(k)), v.load(Acquire, guard)));
+                            boundary_node.replace((snapshot(k), v.load(Acquire, guard)));
                         }
                         Ordering::Greater => {
                             debug_assert!(!is_full);
@@ -721,10 +720,9 @@ where
                         .unbounded_child
                         .store(target_unbounded_ptr, Relaxed);
 
-                    let result = self.children.insert::<false>(
-                        ManuallyDrop::into_inner(boundary_key),
-                        AtomicRaw::new(low_key_node.into_raw()),
-                    );
+                    let result = self
+                        .children
+                        .insert::<false>(boundary_key, AtomicRaw::new(low_key_node.into_raw()));
                     debug_assert!(matches!(result, InsertResult::Success));
                     target_ref.store(high_key_node.into_raw(), Release);
                 } else {
@@ -835,10 +833,9 @@ where
                         .unbounded_child
                         .store(boundary_leaf_node_ptr, Relaxed);
 
-                    let result = self.children.insert::<false>(
-                        ManuallyDrop::into_inner(boundary_key),
-                        AtomicRaw::new(low_key_node.into_raw()),
-                    );
+                    let result = self
+                        .children
+                        .insert::<false>(boundary_key, AtomicRaw::new(low_key_node.into_raw()));
                     debug_assert!(matches!(result, InsertResult::Success));
                     target_ref.store(high_key_node.into_raw(), Release);
                 } else {

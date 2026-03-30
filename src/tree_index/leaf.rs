@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fmt;
-use std::mem::{forget, needs_drop};
+use std::mem::{ManuallyDrop, forget, needs_drop};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::{Deref, RangeBounds};
 use std::ptr;
@@ -905,6 +905,45 @@ where
             mutable_metadata >>= DIMENSION.bits;
         }
         None
+    }
+}
+
+impl<K, V> Array<ManuallyDrop<K>, V> {
+    /// Special version of [`Self::min_greater_equal`] for `ManuallyDrop<K>`.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(super) fn min_greater_equal_manually_drop<Q>(&self, key: &Q) -> (Option<&V>, usize)
+    where
+        Q: Comparable<K> + ?Sized,
+    {
+        let metadata = self.metadata.load(Acquire);
+        let mut min_max_rank = u8::MAX;
+        let mut max_min_rank = 0;
+        let mut min_max_pos = DIMENSION.len;
+        let mut mutable_metadata = metadata;
+        for pos in 0..DIMENSION.len {
+            if mutable_metadata == 0 {
+                break;
+            }
+            let rank = DIMENSION.rank_first(mutable_metadata);
+            if rank < min_max_rank && rank > max_min_rank {
+                match key.compare(self.key(pos)) {
+                    Ordering::Less => {
+                        if min_max_rank > rank {
+                            min_max_rank = rank;
+                            min_max_pos = pos;
+                        }
+                    }
+                    Ordering::Equal => return (Some(self.val(pos)), metadata),
+                    Ordering::Greater => max_min_rank = max_min_rank.max(rank),
+                }
+            }
+            mutable_metadata >>= DIMENSION.bits;
+        }
+        (
+            (min_max_pos != DIMENSION.len).then(|| self.val(min_max_pos)),
+            metadata,
+        )
     }
 }
 
