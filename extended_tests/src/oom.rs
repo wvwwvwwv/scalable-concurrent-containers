@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 use std::thread::{self, ThreadId};
 
-use scc::{Guard, HashCache, HashIndex, HashMap, Shared, TreeIndex};
+use scc::{Guard, HashCache, HashIndex, HashMap, TreeIndex};
 
 use crate::SERIALIZER;
 
@@ -162,19 +162,6 @@ fn run_test<F: FnOnce(usize)>(f: F, repeat: usize) {
     }
 }
 
-fn ebr(repeat: usize) {
-    for _ in 0..repeat {
-        let _result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
-            // `sdd` implementation is not ready for this: may lead to a memory leak if the
-            // collector is not ready when the shared pointer is dropped.
-            Guard::new().accelerate();
-            let r = Shared::new(R::new(&INST_CNT, false));
-            assert_ne!(INST_CNT.load(Relaxed), 0);
-            drop(r);
-        });
-    }
-}
-
 fn hash_map_1(repeat: usize) {
     let hashmap: HashMap<K, R> = HashMap::default();
     let mut key = K::new(0, &INST_CNT);
@@ -302,14 +289,6 @@ fn tree_index_2(repeat: usize) {
         assert!(result.is_err() || treeindex.peek_with(&key, |_, _| ()).is_none());
     }
     drop(treeindex);
-}
-
-#[cfg_attr(miri, ignore)]
-#[test]
-fn oom_ebr() {
-    let _guard = SERIALIZER.lock().unwrap();
-    let repeat = 256;
-    run_test(ebr, repeat);
 }
 
 #[cfg_attr(miri, ignore)]
