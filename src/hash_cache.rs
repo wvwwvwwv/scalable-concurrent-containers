@@ -18,7 +18,7 @@ use super::hash_table::MAXIMUM_CAPACITY_LIMIT;
 use super::hash_table::bucket::{CACHE, DoublyLinkedList, EntryPtr};
 use super::hash_table::bucket_array::BucketArray;
 use super::hash_table::{HashTable, LockedBucket};
-use super::utils::{fake_ref, get_owned};
+use super::utils::{drop_in_place, fake_ref};
 use super::{Equivalent, Guard};
 
 /// Scalable asynchronous/concurrent 32-way associative cache backed by [`HashMap`](super::HashMap).
@@ -1256,13 +1256,7 @@ where
 {
     #[inline]
     fn drop(&mut self) {
-        if let Some(bucket_array) = get_owned(self.bucket_array.load(Acquire, fake_ref(self))) {
-            unsafe {
-                // The entire array does not need to wait for an epoch change as no references will
-                // remain outside the lifetime of the `HashCache`.
-                bucket_array.drop_in_place();
-            }
-        }
+        drop_in_place(self.bucket_array.load(Acquire, fake_ref(self)));
         for _ in 0..4 {
             Guard::new().accelerate();
         }

@@ -15,7 +15,8 @@ use super::leaf_node::RemoveRangeState;
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
 use crate::utils::{
-    LockPager, deref_unchecked, drop_in_place, get_owned, snapshot, undefined, unwrap_unchecked,
+    LockPager, deref_unchecked, drop_in_place, fake_ref, get_owned, snapshot, undefined,
+    unwrap_unchecked,
 };
 use crate::{Comparable, Guard};
 
@@ -935,13 +936,12 @@ impl<K, V> Drop for InternalNode<K, V> {
                     // This internal node has no ownership of any nodes.
                     return None;
                 }
-                let guard = Guard::new();
-                drop_in_place(self.unbounded_child.load(Acquire, &guard));
-                Some(guard)
+                drop_in_place(self.unbounded_child.load(Acquire, fake_ref(self)));
+                Some(())
             },
             #[inline]
-            |pos, guard| {
-                drop_in_place(self.children.val(pos).load(Acquire, guard));
+            |pos, ()| {
+                drop_in_place(self.children.val(pos).load(Acquire, fake_ref(self)));
             },
         );
     }

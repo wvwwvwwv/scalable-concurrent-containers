@@ -16,7 +16,9 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire};
 
 use sdd::{AtomicRaw, Owned, RawPtr};
 
-use crate::utils::{AsyncPager, deref_unchecked, drop_in_place, get_owned, likely, undefined};
+use crate::utils::{
+    AsyncPager, deref_unchecked, drop_in_place, fake_ref, get_owned, likely, undefined,
+};
 use crate::{Comparable, Guard};
 use leaf::Iter as LeafIter;
 use leaf::RevIter as LeafRevIter;
@@ -1126,7 +1128,7 @@ impl<K, V> Default for TreeIndex<K, V> {
 impl<K, V> Drop for TreeIndex<K, V> {
     #[inline]
     fn drop(&mut self) {
-        drop_in_place(self.root.load(Acquire, &Guard::new()));
+        drop_in_place(self.root.load(Acquire, fake_ref(self)));
         for _ in 0..4 {
             Guard::new().accelerate();
         }
