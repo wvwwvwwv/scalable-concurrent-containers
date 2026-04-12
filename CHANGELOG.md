@@ -3,8 +3,9 @@
 
 ## Version 3
 
-3.6.13
+3.7.0
 
+* API update: `TreeIndex::{Iter, Range}` no longer allow references to outlive the `TreeIndex`.
 * Relax unnecessary `'static` lifetime constraints.
 
 3.6.12

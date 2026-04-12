@@ -2415,11 +2415,11 @@ mod treeindex {
 
     static_assertions::assert_not_impl_any!(TreeIndex<Rc<String>, Rc<String>>: Send, Sync);
     static_assertions::assert_impl_all!(TreeIndex<String, String>: Send, Sync, UnwindSafe);
-    static_assertions::assert_impl_all!(Iter<'static, 'static, String, String>: UnwindSafe);
-    static_assertions::assert_impl_all!(Range<'static, 'static, String, String, String, RangeInclusive<String>>: UnwindSafe);
+    static_assertions::assert_impl_all!(Iter<'static, String, String>: UnwindSafe);
+    static_assertions::assert_impl_all!(Range<'static, String, String, String, RangeInclusive<String>>: UnwindSafe);
     static_assertions::assert_not_impl_any!(TreeIndex<String, *const String>: Send, Sync);
-    static_assertions::assert_not_impl_any!(Iter<'static, 'static, String, *const String>: Send, Sync);
-    static_assertions::assert_not_impl_any!(Range<'static, 'static, String, *const String, String, RangeInclusive<String>>: Send, Sync);
+    static_assertions::assert_not_impl_any!(Iter<'static, String, *const String>: Send, Sync);
+    static_assertions::assert_not_impl_any!(Range<'static, String, *const String, String, RangeInclusive<String>>: Send, Sync);
 
     #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
     struct CmpTest(String, usize);

@@ -72,46 +72,46 @@ pub struct TreeIndex<K, V> {
 ///
 /// An [`Iter`] iterates over all the entries that exist during the lifetime of the [`Iter`] in
 /// monotonically increasing order.
-pub struct Iter<'t, 'g, K, V> {
+pub struct Iter<'t, K, V> {
     root: &'t AtomicRaw<Node<K, V>>,
-    forward: Option<LeafIter<'g, K, V>>,
-    backward: Option<LeafRevIter<'g, K, V>>,
-    guard: &'g Guard,
+    forward: Option<LeafIter<'t, K, V>>,
+    backward: Option<LeafRevIter<'t, K, V>>,
+    guard: &'t Guard,
 }
 
 /// An iterator over a sub-range of entries in a [`TreeIndex`].
-pub struct Range<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> {
+pub struct Range<'t, K, V, Q: ?Sized, R: RangeBounds<Q>> {
     root: &'t AtomicRaw<Node<K, V>>,
-    forward: Option<LeafIter<'g, K, V>>,
-    backward: Option<LeafRevIter<'g, K, V>>,
+    forward: Option<LeafIter<'t, K, V>>,
+    backward: Option<LeafRevIter<'t, K, V>>,
     bounds: R,
     check_upper_bound: bool,
     check_lower_bound: bool,
-    guard: &'g Guard,
+    guard: &'t Guard,
     query: PhantomData<fn() -> Q>,
 }
 
 /// Proximity of the [`Iter`] to the key passed to [`TreeIndex::locate`].
-pub enum Proximity<'t, 'g, K, V> {
+pub enum Proximity<'t, K, V> {
     /// [`Iter`] that points to the exact key.
     ///
     /// [`Iter::get`] returns the exact key.
-    Exact(Iter<'t, 'g, K, V>),
+    Exact(Iter<'t, K, V>),
     /// [`Iter`] that points to the closest smaller key and the closest larger key.
     ///
     /// [`Iter::get`] returns the closest smaller key, and [`Iter::get_back`] returns the closest
     /// larger key.
-    Between(Iter<'t, 'g, K, V>),
+    Between(Iter<'t, K, V>),
     /// [`Iter`] that points to the closest smaller key.
     ///
     /// The [`TreeIndex`] does not contain any larger keys than the specified key, and
     /// [`Iter::get_back`] returns the closest smaller key.
-    Smaller(Iter<'t, 'g, K, V>),
+    Smaller(Iter<'t, K, V>),
     /// [`Iter`] that points to the closest larger key.
     ///
     /// The [`TreeIndex`] does not contain any smaller keys than the specified key, and
     /// [`Iter::get`] returns the closest larger key.
-    Larger(Iter<'t, 'g, K, V>),
+    Larger(Iter<'t, K, V>),
     /// The [`TreeIndex`] is empty.
     Empty,
 }
@@ -920,7 +920,7 @@ where
     /// assert_eq!(iter.next_back(), None);
     /// ```
     #[inline]
-    pub const fn iter<'t, 'g>(&'t self, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
+    pub const fn iter<'t>(&'t self, guard: &'t Guard) -> Iter<'t, K, V> {
         Iter::new(&self.root, guard)
     }
 
@@ -941,11 +941,11 @@ where
     /// assert_eq!(treeindex.range(4..=8, &guard).count(), 0);
     /// ```
     #[inline]
-    pub const fn range<'t, 'g, Q, R: RangeBounds<Q>>(
+    pub const fn range<'t, Q, R: RangeBounds<Q>>(
         &'t self,
         range: R,
-        guard: &'g Guard,
-    ) -> Range<'t, 'g, K, V, Q, R>
+        guard: &'t Guard,
+    ) -> Range<'t, K, V, Q, R>
     where
         Q: Comparable<K> + ?Sized,
     {
@@ -999,7 +999,7 @@ where
     ///     unreachable!();
     /// };
     /// ```
-    pub fn locate<'t, 'g, Q>(&'t self, key: &Q, guard: &'g Guard) -> Proximity<'t, 'g, K, V>
+    pub fn locate<'t, Q>(&'t self, key: &Q, guard: &'t Guard) -> Proximity<'t, K, V>
     where
         Q: Comparable<K> + ?Sized,
     {
@@ -1156,7 +1156,7 @@ where
 
 impl<K, V> UnwindSafe for TreeIndex<K, V> {}
 
-impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
+impl<'t, K, V> Iter<'t, K, V> {
     /// Returns the entry that the forward iterator points to.
     ///
     /// # Examples
@@ -1177,7 +1177,7 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     /// ```
     #[inline]
     #[must_use]
-    pub const fn get(&self) -> Option<(&'g K, &'g V)> {
+    pub const fn get(&self) -> Option<(&'t K, &'t V)> {
         if let Some(iter) = self.forward.as_ref() {
             iter.get()
         } else {
@@ -1205,7 +1205,7 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     /// ```
     #[inline]
     #[must_use]
-    pub const fn get_back(&self) -> Option<(&'g K, &'g V)> {
+    pub const fn get_back(&self) -> Option<(&'t K, &'t V)> {
         if let Some(rev_iter) = self.backward.as_ref() {
             rev_iter.get()
         } else {
@@ -1260,8 +1260,8 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     }
 
     #[inline]
-    const fn new(root: &'t AtomicRaw<Node<K, V>>, guard: &'g Guard) -> Iter<'t, 'g, K, V> {
-        Iter::<'t, 'g, K, V> {
+    const fn new(root: &'t AtomicRaw<Node<K, V>>, guard: &'t Guard) -> Iter<'t, K, V> {
+        Iter::<'t, K, V> {
             root,
             forward: None,
             backward: None,
@@ -1270,15 +1270,15 @@ impl<'t, 'g, K, V> Iter<'t, 'g, K, V> {
     }
 }
 
-impl<'g, K, V> Iter<'_, 'g, K, V>
+impl<'t, K, V> Iter<'t, K, V>
 where
     K: Ord,
 {
     /// Checks if the both ends of the iterators collide.
     fn check_collision<const FORWARD: bool>(
         &self,
-        entry: (&'g K, &'g V),
-    ) -> Option<(&'g K, &'g V)> {
+        entry: (&'t K, &'t V),
+    ) -> Option<(&'t K, &'t V)> {
         let other_entry = if FORWARD {
             self.backward.as_ref().and_then(LeafRevIter::get)
         } else {
@@ -1295,7 +1295,7 @@ where
     }
 }
 
-impl<K, V> Clone for Iter<'_, '_, K, V>
+impl<K, V> Clone for Iter<'_, K, V>
 where
     K: Clone + Ord,
 {
@@ -1310,7 +1310,7 @@ where
     }
 }
 
-impl<K, V> fmt::Debug for Iter<'_, '_, K, V> {
+impl<K, V> fmt::Debug for Iter<'_, K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Iter")
             .field("forward_iter", &self.forward)
@@ -1319,7 +1319,7 @@ impl<K, V> fmt::Debug for Iter<'_, '_, K, V> {
     }
 }
 
-impl<K, V> DoubleEndedIterator for Iter<'_, '_, K, V>
+impl<K, V> DoubleEndedIterator for Iter<'_, K, V>
 where
     K: 'static + Clone + Ord,
     V: 'static,
@@ -1358,12 +1358,12 @@ where
     }
 }
 
-impl<'g, K, V> Iterator for Iter<'_, 'g, K, V>
+impl<'t, K, V> Iterator for Iter<'t, K, V>
 where
     K: 'static + Clone + Ord,
     V: 'static,
 {
-    type Item = (&'g K, &'g V);
+    type Item = (&'t K, &'t V);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -1399,13 +1399,13 @@ where
     }
 }
 
-impl<'t, 'g, K, V, Q, R> From<Range<'t, 'g, K, V, Q, R>> for Iter<'t, 'g, K, V>
+impl<'t, K, V, Q, R> From<Range<'t, K, V, Q, R>> for Iter<'t, K, V>
 where
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
     #[inline]
-    fn from(range: Range<'t, 'g, K, V, Q, R>) -> Self {
+    fn from(range: Range<'t, K, V, Q, R>) -> Self {
         Self {
             root: range.root,
             forward: range.forward,
@@ -1415,23 +1415,23 @@ where
     }
 }
 
-impl<K, V> FusedIterator for Iter<'_, '_, K, V>
+impl<K, V> FusedIterator for Iter<'_, K, V>
 where
     K: 'static + Clone + Ord,
     V: 'static,
 {
 }
 
-impl<K, V> UnwindSafe for Iter<'_, '_, K, V> {}
+impl<K, V> UnwindSafe for Iter<'_, K, V> {}
 
-impl<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, 'g, K, V, Q, R> {
+impl<'t, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, K, V, Q, R> {
     #[inline]
     const fn new(
         root: &'t AtomicRaw<Node<K, V>>,
         range: R,
-        guard: &'g Guard,
-    ) -> Range<'t, 'g, K, V, Q, R> {
-        Range::<'t, 'g, K, V, Q, R> {
+        guard: &'t Guard,
+    ) -> Range<'t, K, V, Q, R> {
+        Range::<'t, K, V, Q, R> {
             root,
             forward: None,
             backward: None,
@@ -1444,7 +1444,7 @@ impl<'t, 'g, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, 'g, K, V, Q, R> {
     }
 }
 
-impl<'g, K, V, Q, R> Range<'_, 'g, K, V, Q, R>
+impl<'t, K, V, Q, R> Range<'t, K, V, Q, R>
 where
     K: 'static + Clone + Ord,
     V: 'static,
@@ -1473,7 +1473,7 @@ where
     /// assert_eq!(range.get(), None);
     /// ```
     #[inline]
-    pub fn get(&self) -> Option<(&'g K, &'g V)> {
+    pub fn get(&self) -> Option<(&'t K, &'t V)> {
         self.forward.as_ref().and_then(|iter| {
             if let Some(entry) = iter.get() {
                 if !self.check_upper_bound || self.check_upper_bound(entry.0) {
@@ -1506,7 +1506,7 @@ where
     /// assert_eq!(range.get_back(), None);
     /// ```
     #[inline]
-    pub fn get_back(&self) -> Option<(&'g K, &'g V)> {
+    pub fn get_back(&self) -> Option<(&'t K, &'t V)> {
         self.backward.as_ref().and_then(|rev_iter| {
             if let Some(entry) = rev_iter.get() {
                 if !self.check_lower_bound || self.check_lower_bound(entry.0) {
@@ -1573,7 +1573,7 @@ where
     }
 
     /// Starts forward iteration.
-    fn start_forward(&mut self) -> Option<(&'g K, &'g V)> {
+    fn start_forward(&mut self) -> Option<(&'t K, &'t V)> {
         let root = deref_unchecked(self.root.load(Acquire, self.guard))?;
         let mut leaf_iter = match self.bounds.start_bound() {
             Excluded(k) | Included(k) => root.approximate::<_, true>(k, self.guard),
@@ -1609,7 +1609,7 @@ where
     }
 
     /// Starts backward iteration.
-    fn start_backward(&mut self) -> Option<(&'g K, &'g V)> {
+    fn start_backward(&mut self) -> Option<(&'t K, &'t V)> {
         let root = deref_unchecked(self.root.load(Acquire, self.guard))?;
         let mut leaf_iter = match self.bounds.end_bound() {
             Excluded(k) | Included(k) => root
@@ -1647,7 +1647,7 @@ where
 
     /// Moves to the next entry without checking the bounds.
     #[inline]
-    fn forward_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
+    fn forward_unbounded(&mut self) -> Option<(&'t K, &'t V)> {
         if self.forward.is_none() {
             return self.start_forward();
         }
@@ -1673,7 +1673,7 @@ where
 
     /// Moves to the prev entry without checking the bounds.
     #[inline]
-    fn backward_unbounded(&mut self) -> Option<(&'g K, &'g V)> {
+    fn backward_unbounded(&mut self) -> Option<(&'t K, &'t V)> {
         if self.backward.is_none() {
             return self.start_backward();
         }
@@ -1699,7 +1699,7 @@ where
 
     /// Sets whether to check the upper bound.
     #[inline]
-    fn set_check_upper_bound(&mut self, max_key: Option<&'g K>) {
+    fn set_check_upper_bound(&mut self, max_key: Option<&'t K>) {
         self.check_upper_bound = match self.bounds.end_bound() {
             Excluded(key) => max_key.is_some_and(|k| key.compare(k).is_le()),
             Included(key) => max_key.is_some_and(|k| key.compare(k).is_lt()),
@@ -1709,7 +1709,7 @@ where
 
     /// Sets whether to check the upper bound.
     #[inline]
-    fn set_check_lower_bound(&mut self, min_key: Option<&'g K>) {
+    fn set_check_lower_bound(&mut self, min_key: Option<&'t K>) {
         self.check_lower_bound = match self.bounds.start_bound() {
             Excluded(key) => min_key.is_some_and(|k| key.compare(k).is_ge()),
             Included(key) => min_key.is_some_and(|k| key.compare(k).is_gt()),
@@ -1720,8 +1720,8 @@ where
     /// Checks if the both ends of the iterators collide.
     fn check_collision<const FORWARD: bool>(
         &self,
-        entry: (&'g K, &'g V),
-    ) -> Option<(&'g K, &'g V)> {
+        entry: (&'t K, &'t V),
+    ) -> Option<(&'t K, &'t V)> {
         let other_entry = if FORWARD {
             self.backward.as_ref().and_then(LeafRevIter::get)
         } else {
@@ -1756,7 +1756,7 @@ where
     }
 }
 
-impl<K, V, Q, R> Clone for Range<'_, '_, K, V, Q, R>
+impl<K, V, Q, R> Clone for Range<'_, K, V, Q, R>
 where
     K: Clone + Ord,
     Q: Comparable<K> + ?Sized,
@@ -1777,7 +1777,7 @@ where
     }
 }
 
-impl<K, V, Q: ?Sized, R: RangeBounds<Q>> fmt::Debug for Range<'_, '_, K, V, Q, R> {
+impl<K, V, Q: ?Sized, R: RangeBounds<Q>> fmt::Debug for Range<'_, K, V, Q, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Range")
             .field("forward_iter", &self.forward)
@@ -1788,7 +1788,7 @@ impl<K, V, Q: ?Sized, R: RangeBounds<Q>> fmt::Debug for Range<'_, '_, K, V, Q, R
     }
 }
 
-impl<K, V, Q, R> DoubleEndedIterator for Range<'_, '_, K, V, Q, R>
+impl<K, V, Q, R> DoubleEndedIterator for Range<'_, K, V, Q, R>
 where
     K: 'static + Clone + Ord,
     V: 'static,
@@ -1809,14 +1809,14 @@ where
         None
     }
 }
-impl<'g, K, V, Q, R> Iterator for Range<'_, 'g, K, V, Q, R>
+impl<'t, K, V, Q, R> Iterator for Range<'t, K, V, Q, R>
 where
     K: 'static + Clone + Ord,
     V: 'static,
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
-    type Item = (&'g K, &'g V);
+    type Item = (&'t K, &'t V);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -1833,7 +1833,7 @@ where
     }
 }
 
-impl<K, V, Q, R> FusedIterator for Range<'_, '_, K, V, Q, R>
+impl<K, V, Q, R> FusedIterator for Range<'_, K, V, Q, R>
 where
     K: 'static + Clone + Ord,
     V: 'static,
@@ -1842,14 +1842,14 @@ where
 {
 }
 
-impl<K, V, Q, R> UnwindSafe for Range<'_, '_, K, V, Q, R>
+impl<K, V, Q, R> UnwindSafe for Range<'_, K, V, Q, R>
 where
     Q: ?Sized,
     R: RangeBounds<Q> + UnwindSafe,
 {
 }
 
-impl<K, V> fmt::Debug for Proximity<'_, '_, K, V> {
+impl<K, V> fmt::Debug for Proximity<'_, K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Exact(iter) => f.debug_tuple("Exact").field(iter).finish(),
