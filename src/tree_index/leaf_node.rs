@@ -14,7 +14,9 @@ use super::leaf::{
 };
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
-use crate::utils::{LockPager, deref_unchecked, get_owned, snapshot, undefined, unwrap_unchecked};
+use crate::utils::{
+    LockPager, deref_unchecked, drop_in_place, get_owned, snapshot, undefined, unwrap_unchecked,
+};
 use crate::{Comparable, Guard};
 
 /// [`LeafNode`] is an ordered collection or [`Leaf`].
@@ -64,9 +66,9 @@ impl<K, V> LeafNode<K, V> {
 
     /// Clears the node.
     #[inline]
-    pub(super) fn clear<const DROP: bool>(&self, guard: &Guard) {
-        let locker = if DROP { None } else { Locker::try_lock(self) };
-        if !DROP && locker.is_none() {
+    pub(super) fn clear(&self, guard: &Guard) {
+        let locker = Locker::try_lock(self);
+        if locker.is_none() {
             // Let the garbage collector clear the leaf node.
             return;
         }
@@ -87,10 +89,8 @@ impl<K, V> LeafNode<K, V> {
             #[inline]
             |pos, ()| {
                 let child = self.children.val(pos);
-                if !DROP {
-                    self.children
-                        .remove_unchecked(self.children.metadata(), pos);
-                }
+                self.children
+                    .remove_unchecked(self.children.metadata(), pos);
                 if let Some(leaf) = get_owned(child.load(Acquire, guard)) {
                     child.store(RawPtr::null(), Release);
                     drop(leaf);
@@ -98,12 +98,10 @@ impl<K, V> LeafNode<K, V> {
             },
         );
 
-        if !DROP {
-            let Some(locker) = locker else {
-                return;
-            };
-            locker.unlock_retire();
-        }
+        let Some(locker) = locker else {
+            return;
+        };
+        locker.unlock_retire();
     }
 
     /// Returns `true` if the [`LeafNode`] has retired.
@@ -870,12 +868,12 @@ impl<K, V> Drop for LeafNode<K, V> {
                     return None;
                 }
                 let guard = Guard::new();
-                drop(get_owned(self.unbounded_child.load(Acquire, &guard)));
+                drop_in_place(self.unbounded_child.load(Acquire, &guard));
                 Some(guard)
             },
             #[inline]
             |pos, guard| {
-                drop(get_owned(self.children.val(pos).load(Acquire, guard)));
+                drop_in_place(self.children.val(pos).load(Acquire, guard));
             },
         );
     }

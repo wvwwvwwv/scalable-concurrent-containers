@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire};
 
 use sdd::{AtomicRaw, Owned, RawPtr};
 
-use crate::utils::{AsyncPager, deref_unchecked, get_owned, likely, undefined};
+use crate::utils::{AsyncPager, deref_unchecked, drop_in_place, get_owned, likely, undefined};
 use crate::{Comparable, Guard};
 use leaf::Iter as LeafIter;
 use leaf::RevIter as LeafRevIter;
@@ -159,7 +159,13 @@ impl<K, V> TreeIndex<K, V> {
     /// ```
     #[inline]
     pub fn clear(&self) {
-        self.clear_all::<false>();
+        let guard = Guard::new();
+        let root_ptr = self.root.swap(RawPtr::null(), Acquire, &guard);
+        let Some(root) = deref_unchecked(root_ptr) else {
+            return;
+        };
+        root.clear(&guard);
+        drop(get_owned(root_ptr));
     }
 
     /// Returns the depth of the [`TreeIndex`].
@@ -177,18 +183,6 @@ impl<K, V> TreeIndex<K, V> {
     pub fn depth(&self) -> usize {
         let guard = Guard::new();
         deref_unchecked(self.root.load(Acquire, &guard)).map_or(0, |root| root.depth(1, &guard))
-    }
-
-    /// Clears all the nodes and entries.
-    #[inline]
-    fn clear_all<const DROP: bool>(&self) {
-        let guard = Guard::new();
-        let root_ptr = self.root.swap(RawPtr::null(), Acquire, &guard);
-        let Some(root) = deref_unchecked(root_ptr) else {
-            return;
-        };
-        root.clear::<DROP>(&guard);
-        drop(get_owned(root_ptr));
     }
 }
 
@@ -1134,7 +1128,7 @@ impl<K, V> Default for TreeIndex<K, V> {
 impl<K, V> Drop for TreeIndex<K, V> {
     #[inline]
     fn drop(&mut self) {
-        self.clear_all::<true>();
+        drop_in_place(self.root.load(Acquire, &Guard::new()));
         for _ in 0..4 {
             Guard::new().accelerate();
         }

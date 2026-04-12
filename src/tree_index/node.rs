@@ -42,10 +42,10 @@ impl<K, V> Node<K, V> {
 
     /// Clears the node.
     #[inline]
-    pub(super) fn clear<const DROP: bool>(&self, guard: &Guard) {
+    pub(super) fn clear(&self, guard: &Guard) {
         match self {
-            Self::Internal(internal_node) => internal_node.clear::<DROP>(guard),
-            Self::Leaf(leaf_node) => leaf_node.clear::<DROP>(guard),
+            Self::Internal(internal_node) => internal_node.clear(guard),
+            Self::Leaf(leaf_node) => leaf_node.clear(guard),
         }
     }
 

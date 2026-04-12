@@ -64,6 +64,16 @@ pub(crate) fn get_owned<T>(a: RawPtr<'_, T>) -> Option<Owned<T>> {
     unsafe { Owned::from_raw(a) }
 }
 
+/// Drops the pointed-to instance of the supplied [`RawPtr`].
+#[inline]
+pub(crate) fn drop_in_place<T>(a: RawPtr<'_, T>) {
+    unsafe {
+        if let Some(owned) = Owned::from_raw(a) {
+            owned.drop_in_place();
+        }
+    }
+}
+
 /// Returns a fake reference for passing a reference to `U` when it is ensured that the returned
 /// reference is never used.
 #[inline]
