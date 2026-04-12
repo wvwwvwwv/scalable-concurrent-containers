@@ -4,22 +4,22 @@ use std::collections::hash_map::RandomState;
 use std::fmt::{self, Debug};
 use std::hash::{BuildHasher, Hash};
 use std::iter::FusedIterator;
+use std::mem::needs_drop;
 use std::ops::{Deref, RangeInclusive};
 use std::panic::UnwindSafe;
 use std::ptr;
-use std::sync::atomic::AtomicU8;
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
+use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicUsize;
-use sdd::{AtomicRaw, Epoch, Owned, RawPtr};
+use sdd::{AtomicRaw, Owned, PrivateCollector};
 
 use super::hash_table::bucket::{Bucket, EntryPtr, INDEX};
 use super::hash_table::bucket_array::BucketArray;
 use super::hash_table::{HashTable, LockedBucket};
-use super::utils::{deref_unchecked, fake_ref, get_owned};
+use super::utils::{fake_ref, get_owned};
 use super::{Equivalent, Guard};
 
 /// Scalable asynchronous/concurrent hash index.
@@ -52,9 +52,8 @@ where
 {
     bucket_array: AtomicRaw<BucketArray<K, V, (), INDEX>>,
     build_hasher: H,
-    garbage_chain: AtomicRaw<BucketArray<K, V, (), INDEX>>,
-    garbage_epoch: AtomicU8,
     minimum_capacity: AtomicUsize,
+    private_collector: PrivateCollector,
 }
 
 /// [`Entry`] represents a single entry in a [`HashIndex`].
@@ -137,9 +136,8 @@ where
         Self {
             bucket_array: AtomicRaw::null(),
             build_hasher,
-            garbage_chain: AtomicRaw::null(),
-            garbage_epoch: AtomicU8::new(u8::MAX),
             minimum_capacity: AtomicUsize::new(0),
+            private_collector: PrivateCollector::new(),
         }
     }
 
@@ -150,9 +148,8 @@ where
         Self {
             bucket_array: AtomicRaw::null(),
             build_hasher,
-            garbage_chain: AtomicRaw::null(),
-            garbage_epoch: AtomicU8::new(u8::MAX),
             minimum_capacity: AtomicUsize::new(0),
+            private_collector: PrivateCollector::new(),
         }
     }
 
@@ -192,40 +189,8 @@ where
         Self {
             bucket_array: array,
             build_hasher,
-            garbage_chain: AtomicRaw::null(),
-            garbage_epoch: AtomicU8::new(u8::MAX),
             minimum_capacity,
-        }
-    }
-
-    /// Deallocates garbage bucket arrays if they are unreachable.
-    fn dealloc_garbage(&self, force_collect: bool) {
-        let guard = Guard::new();
-        let head_ptr = self.garbage_chain.load(Acquire, &guard);
-        if head_ptr.is_null() {
-            return;
-        }
-        if force_collect
-            || Epoch::try_from(self.garbage_epoch.load(Acquire))
-                .is_ok_and(|e| !e.in_same_generation(guard.epoch()))
-        {
-            if self
-                .garbage_chain
-                .compare_exchange(head_ptr, RawPtr::null(), Acquire, Relaxed, &guard)
-                .is_ok()
-            {
-                let mut ptr = head_ptr;
-                while let Some(garbage_bucket_array) = get_owned(ptr) {
-                    ptr = garbage_bucket_array.linked_array_var().swap(
-                        RawPtr::null(),
-                        Acquire,
-                        &guard,
-                    );
-                    unsafe { garbage_bucket_array.drop_in_place() };
-                }
-            }
-        } else {
-            guard.set_has_garbage();
+            private_collector: PrivateCollector::new(),
         }
     }
 }
@@ -296,7 +261,6 @@ where
     /// ```
     #[inline]
     pub async fn entry_async(&self, key: K) -> Entry<'_, K, V, H> {
-        self.reclaim_memory();
         let hash = self.hash(&key);
         let locked_bucket = self.writer_async(hash).await;
         let entry_ptr = locked_bucket.search(&key, hash);
@@ -374,7 +338,6 @@ where
     /// ```
     #[inline]
     pub fn try_entry(&self, key: K) -> Option<Entry<'_, K, V, H>> {
-        self.reclaim_memory();
         let hash = self.hash(&key);
         let guard = Guard::new();
         let locked_bucket = self.try_reserve_bucket(hash, &guard)?;
@@ -457,7 +420,6 @@ where
         &self,
         mut pred: P,
     ) -> Option<OccupiedEntry<'_, K, V, H>> {
-        self.reclaim_memory();
         let mut entry = None;
         self.for_each_writer_async(0, 0, |locked_bucket, _| {
             let mut entry_ptr = EntryPtr::null();
@@ -498,7 +460,6 @@ where
         &self,
         mut pred: P,
     ) -> Option<OccupiedEntry<'_, K, V, H>> {
-        self.reclaim_memory();
         let mut entry = None;
         let guard = Guard::new();
         self.for_each_writer_sync(0, 0, &guard, |locked_bucket, _| {
@@ -539,7 +500,6 @@ where
     /// ```
     #[inline]
     pub async fn insert_async(&self, key: K, val: V) -> Result<(), (K, V)> {
-        self.reclaim_memory();
         let hash = self.hash(&key);
         let locked_bucket = self.writer_async(hash).await;
         if locked_bucket.search(&key, hash).is_valid() {
@@ -572,7 +532,6 @@ where
     /// ```
     #[inline]
     pub fn insert_sync(&self, key: K, val: V) -> Result<(), (K, V)> {
-        self.reclaim_memory();
         let hash = self.hash(&key);
         let locked_bucket = self.writer_sync(hash);
         if locked_bucket.search(&key, hash).is_valid() {
@@ -654,7 +613,6 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.reclaim_memory();
         let hash = self.hash(key);
         let Some(mut locked_bucket) = self.optional_writer_async(hash).await else {
             return false;
@@ -691,7 +649,6 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.reclaim_memory();
         let hash = self.hash(key);
         let Some(mut locked_bucket) = self.optional_writer_sync(hash) else {
             return false;
@@ -726,7 +683,6 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.reclaim_memory();
         let hash = self.hash(key);
         let locked_bucket = self.optional_writer_async(hash).await?;
         let entry_ptr = locked_bucket.search(key, hash);
@@ -764,7 +720,6 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.reclaim_memory();
         let hash = self.hash(key);
         let locked_bucket = self.optional_writer_sync(hash)?;
         let entry_ptr = locked_bucket.search(key, hash);
@@ -807,7 +762,6 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.reclaim_memory();
         self.peek_entry(key, guard).map(|(_, v)| v)
     }
 
@@ -839,7 +793,6 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.reclaim_memory();
         let guard = Guard::new();
         self.peek_entry(key, &guard).map(|(k, v)| reader(k, v))
     }
@@ -941,7 +894,6 @@ where
     /// ```
     #[inline]
     pub async fn iter_async<F: FnMut(&K, &V) -> bool>(&self, mut f: F) -> bool {
-        self.reclaim_memory();
         let mut result = true;
         self.for_each_reader_async(|reader, data_block| {
             let mut entry_ptr = EntryPtr::null();
@@ -983,7 +935,6 @@ where
     /// ```
     #[inline]
     pub fn iter_sync<F: FnMut(&K, &V) -> bool>(&self, mut f: F) -> bool {
-        self.reclaim_memory();
         let mut result = true;
         let guard = Guard::new();
         self.for_each_reader_sync(&guard, |reader, data_block| {
@@ -1017,7 +968,6 @@ where
     /// ```
     #[inline]
     pub async fn retain_async<F: FnMut(&K, &V) -> bool>(&self, mut pred: F) {
-        self.reclaim_memory();
         self.for_each_writer_async(0, 0, |mut locked_bucket, removed| {
             let mut entry_ptr = EntryPtr::null();
             while entry_ptr.find_next(&locked_bucket.writer) {
@@ -1059,7 +1009,6 @@ where
     /// ```
     #[inline]
     pub fn retain_sync<F: FnMut(&K, &V) -> bool>(&self, mut pred: F) {
-        self.reclaim_memory();
         let guard = Guard::new();
         self.for_each_writer_sync(0, 0, &guard, |mut locked_bucket, removed| {
             let mut entry_ptr = EntryPtr::null();
@@ -1249,14 +1198,6 @@ where
             guard,
         }
     }
-
-    /// Reclaims memory by dropping all garbage bucket arrays if they are unreachable.
-    #[inline]
-    fn reclaim_memory(&self) {
-        if !self.garbage_chain.is_null(Acquire) {
-            self.dealloc_garbage(false);
-        }
-    }
 }
 
 impl<K, V, H> Clone for HashIndex<K, V, H>
@@ -1283,7 +1224,6 @@ where
 {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.reclaim_memory();
         let guard = Guard::new();
         f.debug_map().entries(self.iter(&guard)).finish()
     }
@@ -1370,7 +1310,6 @@ where
                 bucket_array.drop_in_place();
             }
         }
-        self.dealloc_garbage(true);
         for _ in 0..4 {
             Guard::new().accelerate();
         }
@@ -1408,19 +1347,10 @@ where
 
     #[inline]
     fn defer_reclaim(&self, bucket_array: Owned<BucketArray<K, V, (), INDEX>>, guard: &Guard) {
-        guard.accelerate();
-        self.reclaim_memory();
-        self.garbage_epoch.swap(u8::from(guard.epoch()), Release);
-        let bucket_array_ptr = bucket_array.into_raw();
-        let Some(prev_head) = get_owned(self.garbage_chain.swap(bucket_array_ptr, AcqRel, guard))
-        else {
-            return;
-        };
-        // The bucket array will be dropped when the epoch enters the next generation.
-        if let Some(bucket_array) = deref_unchecked(bucket_array_ptr) {
-            bucket_array
-                .linked_array_var()
-                .swap(prev_head.into_raw(), Release, guard);
+        if needs_drop::<(K, V)>() {
+            unsafe {
+                self.private_collector.collect_owned(bucket_array, guard);
+            }
         }
     }
 
@@ -1443,7 +1373,6 @@ where
 {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.reclaim_memory();
         let guard = Guard::new();
         if !self
             .iter(&guard)

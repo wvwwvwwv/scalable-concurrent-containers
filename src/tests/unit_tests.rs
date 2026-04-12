@@ -2406,7 +2406,6 @@ mod treeindex {
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
-    use sdd::suspend;
     use tokio::sync::Barrier as AsyncBarrier;
     use tokio::task;
 
@@ -2570,7 +2569,6 @@ mod treeindex {
                         }
                     }
                     tree.clear();
-                    assert!(suspend());
                 }
                 drop(tree);
             }));
