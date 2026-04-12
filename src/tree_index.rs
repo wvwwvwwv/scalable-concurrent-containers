@@ -159,13 +159,11 @@ impl<K, V> TreeIndex<K, V> {
     /// ```
     #[inline]
     pub fn clear(&self) {
-        let guard = Guard::new();
-        let root_ptr = self.root.swap(RawPtr::null(), Acquire, &guard);
-        let Some(root) = deref_unchecked(root_ptr) else {
-            return;
-        };
-        root.clear(&guard);
-        drop(get_owned(root_ptr));
+        drop(get_owned(self.root.swap(
+            RawPtr::null(),
+            Acquire,
+            &Guard::new(),
+        )));
     }
 
     /// Returns the depth of the [`TreeIndex`].
