@@ -2689,6 +2689,64 @@ mod treeindex {
     }
 
     #[test]
+    fn local_ref() {
+        struct L<'a>(&'a AtomicUsize, usize);
+        impl<'a> L<'a> {
+            fn new(cnt: &'a AtomicUsize, key: usize) -> Self {
+                cnt.fetch_add(1, Relaxed);
+                L(cnt, key)
+            }
+        }
+        impl Clone for L<'_> {
+            fn clone(&self) -> Self {
+                self.0.fetch_add(1, Relaxed);
+                Self(self.0, self.1)
+            }
+        }
+        impl Drop for L<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Relaxed);
+            }
+        }
+        impl Eq for L<'_> {}
+        impl Ord for L<'_> {
+            fn cmp(&self, other: &Self) -> Ordering {
+                self.1.cmp(&other.1)
+            }
+        }
+        impl PartialEq for L<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                self.1 == other.1
+            }
+        }
+        impl PartialOrd for L<'_> {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        let workload_size = 2048;
+        let cnt = AtomicUsize::new(0);
+        let treeindex: TreeIndex<L, L> = TreeIndex::default();
+
+        for k in 0..workload_size {
+            assert!(
+                treeindex
+                    .insert_sync(L::new(&cnt, k), L::new(&cnt, k))
+                    .is_ok()
+            );
+        }
+        assert!(cnt.load(Relaxed) >= workload_size * 2);
+
+        for k in 0..workload_size / 2 {
+            assert!(treeindex.remove_sync(&L::new(&cnt, k)));
+        }
+
+        drop(treeindex);
+        assert_eq!(cnt.load(Relaxed), 0);
+    }
+
+    #[test]
     fn insert_peek() {
         let num_iter = if cfg!(miri) { 2 } else { 1024 };
         let tree1: TreeIndex<String, u32> = TreeIndex::default();

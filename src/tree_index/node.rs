@@ -64,7 +64,7 @@ impl<K, V> Node<K, V> {
         }
     }
 
-    /// Returns `true` if a clean is needed.
+    /// Returns `true` if it is an internal node without any child nodes.
     #[inline]
     pub(super) fn cleanup_needed(&self) -> bool {
         if let Self::Internal(internal_node) = &self {
