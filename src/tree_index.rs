@@ -72,9 +72,6 @@ pub struct TreeIndex<K, V> {
 }
 
 /// An iterator over the entries of a [`TreeIndex`].
-///
-/// An [`Iter`] iterates over all the entries that exist during the lifetime of the [`Iter`] in
-/// monotonically increasing order.
 pub struct Iter<'t, K, V> {
     root: &'t AtomicRaw<Node<K, V>>,
     forward: Option<LeafIter<'t, K, V>>,
@@ -219,8 +216,8 @@ where
                     match root.insert::<_, false>(
                         key,
                         val,
-                        &mut pinned_pager,
                         &self.private_collector,
+                        &mut pinned_pager,
                         &guard,
                     ) {
                         Ok(r) => match r {
@@ -233,8 +230,8 @@ where
                                 Node::split_root(
                                     root_ptr,
                                     &self.root,
-                                    &mut pinned_pager,
                                     &self.private_collector,
+                                    &mut pinned_pager,
                                     &guard,
                                 );
                             }
@@ -280,7 +277,7 @@ where
         loop {
             let root_ptr = self.root.load(Acquire, &guard);
             if let Some(root) = deref_unchecked(root_ptr) {
-                match root.insert::<(), false>(key, val, &mut (), &self.private_collector, &guard) {
+                match root.insert::<(), false>(key, val, &self.private_collector, &mut (), &guard) {
                     Ok(r) => match r {
                         InsertResult::Success => return Ok(()),
                         InsertResult::Duplicate(k, v) => {
@@ -291,8 +288,8 @@ where
                             Node::split_root(
                                 root_ptr,
                                 &self.root,
-                                &mut (),
                                 &self.private_collector,
+                                &mut (),
                                 &guard,
                             );
                         }
@@ -336,8 +333,8 @@ where
                     match root.insert::<_, true>(
                         key,
                         val,
-                        &mut pinned_pager,
                         &self.private_collector,
+                        &mut pinned_pager,
                         &guard,
                     ) {
                         Ok(r) => match r {
@@ -347,8 +344,8 @@ where
                                 Node::split_root(
                                     root_ptr,
                                     &self.root,
-                                    &mut pinned_pager,
                                     &self.private_collector,
+                                    &mut pinned_pager,
                                     &guard,
                                 );
                             }
@@ -397,7 +394,7 @@ where
         loop {
             let root_ptr = self.root.load(Acquire, &guard);
             if let Some(root) = deref_unchecked(root_ptr) {
-                match root.insert::<(), true>(key, val, &mut (), &self.private_collector, &guard) {
+                match root.insert::<(), true>(key, val, &self.private_collector, &mut (), &guard) {
                     Ok(r) => match r {
                         InsertResult::Success => return,
                         InsertResult::Full(k, v) => {
@@ -405,8 +402,8 @@ where
                             Node::split_root(
                                 root_ptr,
                                 &self.root,
-                                &mut (),
                                 &self.private_collector,
+                                &mut (),
                                 &guard,
                             );
                         }
@@ -502,8 +499,8 @@ where
                     if let Ok(result) = root.remove_if(
                         key,
                         &mut condition,
-                        &mut pinned_pager,
                         &self.private_collector,
+                        &mut pinned_pager,
                         &guard,
                     ) {
                         removed |=
@@ -511,8 +508,8 @@ where
                         if !root.cleanup_needed()
                             || Node::cleanup_root(
                                 &self.root,
-                                &mut pinned_pager,
                                 &self.private_collector,
+                                &mut pinned_pager,
                                 &guard,
                             )
                         {
@@ -556,13 +553,13 @@ where
             if let Ok(result) = root.remove_if(
                 key,
                 &mut condition,
-                &mut (),
                 &self.private_collector,
+                &mut (),
                 &guard,
             ) {
                 removed |= result == RemoveResult::Success || result == RemoveResult::Retired;
                 if !root.cleanup_needed()
-                    || Node::cleanup_root(&self.root, &mut (), &self.private_collector, &guard)
+                    || Node::cleanup_root(&self.root, &self.private_collector, &mut (), &guard)
                 {
                     return removed;
                 }
@@ -615,15 +612,15 @@ where
                         start_unbounded,
                         None,
                         None,
-                        &mut pinned_pager,
                         &self.private_collector,
+                        &mut pinned_pager,
                         &guard,
                     ) {
                         if num_children >= 2
                             || Node::cleanup_root(
                                 &self.root,
-                                &mut pinned_pager,
                                 &self.private_collector,
+                                &mut pinned_pager,
                                 &guard,
                             )
                         {
@@ -632,7 +629,7 @@ where
                         }
                     } else {
                         // The entire root node may have been retired.
-                        Node::cleanup_root(&self.root, &mut (), &self.private_collector, &guard);
+                        Node::cleanup_root(&self.root, &self.private_collector, &mut (), &guard);
                     }
                 } else {
                     // Nothing to remove.
@@ -686,19 +683,19 @@ where
                 start_unbounded,
                 None,
                 None,
-                &mut (),
                 &self.private_collector,
+                &mut (),
                 &guard,
             ) {
                 if num_children < 2
-                    && !Node::cleanup_root(&self.root, &mut (), &self.private_collector, &guard)
+                    && !Node::cleanup_root(&self.root, &self.private_collector, &mut (), &guard)
                 {
                     continue;
                 }
                 break;
             }
             // The entire root node may have been retired.
-            Node::cleanup_root(&self.root, &mut (), &self.private_collector, &guard);
+            Node::cleanup_root(&self.root, &self.private_collector, &mut (), &guard);
         }
     }
 
@@ -729,9 +726,8 @@ where
     /// treeindex.insert_sync("foo".into(), 1).expect("insert in empty TreeIndex");
     /// ```
     #[inline]
-    pub fn peek<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<&'g V>
+    pub fn peek<'t, Q>(&'t self, key: &Q, guard: &'t Guard) -> Option<&'t V>
     where
-        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         if let Some(root) = deref_unchecked(self.root.load(Acquire, guard)) {
@@ -810,7 +806,7 @@ where
     ///     .expect("peek_entry by borrowed key");
     /// ```
     #[inline]
-    pub fn peek_entry<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>
+    pub fn peek_entry<'t, Q>(&'t self, key: &Q, guard: &'t Guard) -> Option<(&'t K, &'t V)>
     where
         Q: Comparable<K> + ?Sized,
     {
@@ -1324,6 +1320,7 @@ impl<'t, K, V> Iter<'t, K, V> {
         self.forward.is_none() && self.backward.is_none()
     }
 
+    /// Creates a new [`Iter`].
     #[inline]
     const fn new(root: &'t AtomicRaw<Node<K, V>>, guard: &'t Guard) -> Iter<'t, K, V> {
         Iter::<'t, K, V> {

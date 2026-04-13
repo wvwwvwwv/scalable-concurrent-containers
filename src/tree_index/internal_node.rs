@@ -81,9 +81,8 @@ where
 {
     /// Searches for an entry containing the specified key.
     #[inline]
-    pub(super) fn search_entry<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>
+    pub(super) fn search_entry<'g, Q>(&'g self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>
     where
-        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         loop {
@@ -108,9 +107,8 @@ where
 
     /// Searches for the value associated with the specified key.
     #[inline]
-    pub(super) fn search_value<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<&'g V>
+    pub(super) fn search_value<'g, Q>(&'g self, key: &Q, guard: &'g Guard) -> Option<&'g V>
     where
-        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         loop {
@@ -231,7 +229,6 @@ where
         guard: &'g Guard,
     ) -> Option<Iter<'g, K, V>>
     where
-        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         loop {
@@ -293,8 +290,8 @@ where
         &self,
         mut key: K,
         mut val: V,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &Guard,
     ) -> Result<InsertResult<K, V>, (K, V)> {
         loop {
@@ -306,8 +303,8 @@ where
                         let insert_result = child_ref.insert::<P, UPSERT>(
                             key,
                             val,
-                            pager,
                             private_collector,
+                            pager,
                             guard,
                         )?;
                         match insert_result {
@@ -337,7 +334,7 @@ where
             if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                 if self.children.validate(metadata) {
                     let insert_result =
-                        unbounded.insert::<P, UPSERT>(key, val, pager, private_collector, guard)?;
+                        unbounded.insert::<P, UPSERT>(key, val, private_collector, pager, guard)?;
                     match insert_result {
                         InsertResult::Success | InsertResult::Duplicate(..) => {
                             return Ok(insert_result);
@@ -373,8 +370,8 @@ where
         &self,
         key: &Q,
         condition: &mut F,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &Guard,
     ) -> Result<RemoveResult, ()>
     where
@@ -387,7 +384,7 @@ where
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
                         let result =
-                            child.remove_if(key, condition, pager, private_collector, guard)?;
+                            child.remove_if(key, condition, private_collector, pager, guard)?;
                         if result == RemoveResult::Retired {
                             return Ok(self.post_remove(None, private_collector, guard).1);
                         }
@@ -400,7 +397,7 @@ where
             if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
                 if self.children.validate(metadata) {
                     let result =
-                        unbounded.remove_if(key, condition, pager, private_collector, guard)?;
+                        unbounded.remove_if(key, condition, private_collector, pager, guard)?;
                     if result == RemoveResult::Retired {
                         return Ok(self.post_remove(None, private_collector, guard).1);
                     }
@@ -423,8 +420,8 @@ where
         start_unbounded: bool,
         valid_lower_max_leaf: Option<&'g Leaf<K, V>>,
         valid_upper_min_node: Option<&'g Node<K, V>>,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &'g Guard,
     ) -> Result<usize, ()>
     where
@@ -525,8 +522,8 @@ where
                     true,
                     Some(lower_leaf),
                     None,
-                    pager,
                     private_collector,
+                    pager,
                     guard,
                 )?;
             }
@@ -549,8 +546,8 @@ where
                     start_unbounded,
                     None,
                     Some(upper_node),
-                    pager,
                     private_collector,
+                    pager,
                     guard,
                 )?;
             }
@@ -565,8 +562,8 @@ where
                         start_unbounded,
                         None,
                         None,
-                        pager,
                         private_collector,
+                        pager,
                         guard,
                     )?;
                 }
@@ -577,8 +574,8 @@ where
                         start_unbounded,
                         None,
                         Some(upper_node),
-                        pager,
                         private_collector,
+                        pager,
                         guard,
                     )?;
                 }
@@ -1046,7 +1043,7 @@ mod test {
 
         let data_size = if cfg!(miri) { 256 } else { 8192 };
         for k in 0..data_size {
-            match internal_node.insert::<(), false>(k, k, &mut (), &private_collector, &guard) {
+            match internal_node.insert::<(), false>(k, k, &private_collector, &mut (), &guard) {
                 Ok(result) => match result {
                     InsertResult::Success => {
                         assert_eq!(internal_node.search_entry(&k, &guard), Some((&k, &k)));
@@ -1059,8 +1056,8 @@ mod test {
                                     internal_node.remove_if(
                                         &j,
                                         &mut |_| true,
-                                        &mut (),
                                         &private_collector,
+                                        &mut (),
                                         &guard
                                     ),
                                     Ok(RemoveResult::Retired)
@@ -1071,8 +1068,8 @@ mod test {
                                         .remove_if(
                                             &j,
                                             &mut |_| true,
-                                            &mut (),
                                             &private_collector,
+                                            &mut (),
                                             &guard
                                         )
                                         .is_ok(),
@@ -1088,8 +1085,8 @@ mod test {
                     let result = internal_node.insert::<(), false>(
                         k,
                         v,
-                        &mut (),
                         &private_collector,
+                        &mut (),
                         &guard,
                     );
                     assert!(result.is_ok());
@@ -1114,8 +1111,8 @@ mod test {
                     .insert::<(), false>(
                         usize::MAX,
                         usize::MAX,
-                        &mut (),
                         &private_collector,
+                        &mut (),
                         &Guard::new()
                     )
                     .is_ok()
@@ -1135,8 +1132,8 @@ mod test {
                             if let Ok(r) = internal_node_clone.insert::<(), false>(
                                 id,
                                 id,
-                                &mut (),
                                 &private_collector_clone,
+                                &mut (),
                                 &guard,
                             ) {
                                 match r {
@@ -1144,8 +1141,8 @@ mod test {
                                         match internal_node_clone.insert::<(), false>(
                                             id,
                                             id,
-                                            &mut (),
                                             &private_collector_clone,
+                                            &mut (),
                                             &guard,
                                         ) {
                                             Ok(InsertResult::Duplicate(..)) | Err(_) => (),
@@ -1182,8 +1179,8 @@ mod test {
                             if let Ok(r) = internal_node_clone.remove_if(
                                 &id,
                                 &mut |_| true,
-                                &mut (),
                                 &private_collector_clone,
+                                &mut (),
                                 &guard,
                             ) {
                                 match r {
@@ -1196,8 +1193,8 @@ mod test {
                         if let Ok(RemoveResult::Success) = internal_node_clone.remove_if(
                             &id,
                             &mut |_| true,
-                            &mut (),
                             &private_collector_clone,
+                            &mut (),
                             &guard,
                         ) {
                             unreachable!()
@@ -1214,8 +1211,8 @@ mod test {
                     .remove_if(
                         &usize::MAX,
                         &mut |_| true,
-                        &mut (),
                         &private_collector,
+                        &mut (),
                         &Guard::new()
                     )
                     .is_ok()
@@ -1250,8 +1247,8 @@ mod test {
                                 .insert::<(), false>(
                                     fixed_point,
                                     fixed_point,
-                                    &mut (),
                                     &private_collector_clone,
+                                    &mut (),
                                     &guard,
                                 )
                             {
@@ -1272,8 +1269,8 @@ mod test {
                                     let result = internal_node_clone.insert::<(), false>(
                                         i,
                                         i,
-                                        &mut (),
                                         &private_collector_clone,
+                                        &mut (),
                                         &guard,
                                     );
                                     drop(result);
@@ -1302,8 +1299,8 @@ mod test {
                                 let _result = internal_node_clone.remove_if(
                                     &i,
                                     &mut |v| *v != fixed_point,
-                                    &mut (),
                                     &private_collector_clone,
+                                    &mut (),
                                     &guard,
                                 );
                                 assert_eq!(

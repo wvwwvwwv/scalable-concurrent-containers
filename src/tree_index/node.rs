@@ -81,9 +81,8 @@ where
 {
     /// Searches for an entry containing the specified key.
     #[inline]
-    pub(super) fn search_entry<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>
+    pub(super) fn search_entry<'g, Q>(&'g self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>
     where
-        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         match &self {
@@ -94,9 +93,8 @@ where
 
     /// Searches for the value associated with the specified key.
     #[inline]
-    pub(super) fn search_value<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<&'g V>
+    pub(super) fn search_value<'g, Q>(&'g self, key: &Q, guard: &'g Guard) -> Option<&'g V>
     where
-        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         match &self {
@@ -152,7 +150,6 @@ where
         guard: &'g Guard,
     ) -> Option<Iter<'g, K, V>>
     where
-        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         match &self {
@@ -167,16 +164,16 @@ where
         &self,
         key: K,
         val: V,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &Guard,
     ) -> Result<InsertResult<K, V>, (K, V)> {
         match &self {
             Self::Internal(internal_node) => {
-                internal_node.insert::<P, UPSERT>(key, val, pager, private_collector, guard)
+                internal_node.insert::<P, UPSERT>(key, val, private_collector, pager, guard)
             }
             Self::Leaf(leaf_node) => {
-                leaf_node.insert::<P, UPSERT>(key, val, pager, private_collector, guard)
+                leaf_node.insert::<P, UPSERT>(key, val, private_collector, pager, guard)
             }
         }
     }
@@ -187,8 +184,8 @@ where
         &self,
         key: &Q,
         condition: &mut F,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &Guard,
     ) -> Result<RemoveResult, ()>
     where
@@ -197,10 +194,10 @@ where
     {
         match &self {
             Self::Internal(internal_node) => {
-                internal_node.remove_if(key, condition, pager, private_collector, guard)
+                internal_node.remove_if(key, condition, private_collector, pager, guard)
             }
             Self::Leaf(leaf_node) => {
-                leaf_node.remove_if(key, condition, pager, private_collector, guard)
+                leaf_node.remove_if(key, condition, private_collector, pager, guard)
             }
         }
     }
@@ -216,8 +213,8 @@ where
         start_unbounded: bool,
         valid_lower_max_leaf: Option<&'g Leaf<K, V>>,
         valid_upper_min_node: Option<&'g Node<K, V>>,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &'g Guard,
     ) -> Result<usize, ()>
     where
@@ -229,8 +226,8 @@ where
                 start_unbounded,
                 valid_lower_max_leaf,
                 valid_upper_min_node,
-                pager,
                 private_collector,
+                pager,
                 guard,
             ),
             Self::Leaf(leaf_node) => leaf_node.remove_range(
@@ -238,8 +235,8 @@ where
                 start_unbounded,
                 valid_lower_max_leaf,
                 valid_upper_min_node,
-                pager,
                 private_collector,
+                pager,
                 guard,
             ),
         }
@@ -249,8 +246,8 @@ where
     pub(super) fn split_root<P: LockPager>(
         root_ptr: RawPtr<Node<K, V>>,
         root: &AtomicRaw<Node<K, V>>,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &Guard,
     ) {
         if let Some(old_root) = deref_unchecked(root_ptr) {
@@ -300,8 +297,8 @@ where
     /// Returns `false` if a conflict is detected.
     pub(super) fn cleanup_root<P: LockPager>(
         root: &AtomicRaw<Node<K, V>>,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &Guard,
     ) -> bool {
         let mut root_ptr = root.load(Acquire, guard);

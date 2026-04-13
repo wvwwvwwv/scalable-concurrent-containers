@@ -90,9 +90,8 @@ where
 {
     /// Searches for an entry containing the specified key.
     #[inline]
-    pub(super) fn search_entry<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>
+    pub(super) fn search_entry<'g, Q>(&'g self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>
     where
-        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         loop {
@@ -122,9 +121,8 @@ where
 
     /// Searches for the value associated with the specified key.
     #[inline]
-    pub(super) fn search_value<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<&'g V>
+    pub(super) fn search_value<'g, Q>(&'g self, key: &Q, guard: &'g Guard) -> Option<&'g V>
     where
-        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         loop {
@@ -235,7 +233,6 @@ where
         guard: &'g Guard,
     ) -> Option<Iter<'g, K, V>>
     where
-        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         let leaf = loop {
@@ -313,8 +310,8 @@ where
         &self,
         mut key: K,
         mut val: V,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &Guard,
     ) -> Result<InsertResult<K, V>, (K, V)> {
         loop {
@@ -392,8 +389,8 @@ where
         &self,
         key: &Q,
         condition: &mut F,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &Guard,
     ) -> Result<RemoveResult, ()>
     where
@@ -453,8 +450,8 @@ where
         start_unbounded: bool,
         valid_lower_max_leaf: Option<&'g Leaf<K, V>>,
         valid_upper_min_node: Option<&'g Node<K, V>>,
-        pager: &mut P,
         private_collector: &PrivateCollector,
+        pager: &mut P,
         guard: &'g Guard,
     ) -> Result<usize, ()>
     where
@@ -531,8 +528,8 @@ where
                 true,
                 deref_unchecked(self.unbounded_child.load(Acquire, guard)),
                 None,
-                pager,
                 private_collector,
+                pager,
                 guard,
             )?;
         } else if start_unbounded {
@@ -952,8 +949,8 @@ mod test {
             leaf_node.insert::<(), false>(
                 "MY GOODNESS!".to_owned(),
                 "OH MY GOD!!".to_owned(),
-                &mut (),
                 &private_collector,
+                &mut (),
                 &guard
             ),
             Ok(InsertResult::Success)
@@ -962,8 +959,8 @@ mod test {
             leaf_node.insert::<(), false>(
                 "GOOD DAY".to_owned(),
                 "OH MY GOD!!".to_owned(),
-                &mut (),
                 &private_collector,
+                &mut (),
                 &guard
             ),
             Ok(InsertResult::Success)
@@ -980,8 +977,8 @@ mod test {
             leaf_node.remove_if(
                 "GOOD DAY",
                 &mut |v| v == "OH MY",
-                &mut (),
                 &private_collector,
+                &mut (),
                 &guard
             ),
             Ok(RemoveResult::Fail)
@@ -990,8 +987,8 @@ mod test {
             leaf_node.remove_if(
                 "GOOD DAY",
                 &mut |v| v == "OH MY GOD!!",
-                &mut (),
                 &private_collector,
+                &mut (),
                 &guard
             ),
             Ok(RemoveResult::Success)
@@ -1000,8 +997,8 @@ mod test {
             leaf_node.remove_if(
                 "GOOD",
                 &mut |v| v == "OH MY",
-                &mut (),
                 &private_collector,
+                &mut (),
                 &guard
             ),
             Ok(RemoveResult::Fail)
@@ -1010,8 +1007,8 @@ mod test {
             leaf_node.remove_if(
                 "MY GOODNESS!",
                 &mut |_| true,
-                &mut (),
                 &private_collector,
+                &mut (),
                 &guard
             ),
             Ok(RemoveResult::Retired)
@@ -1020,8 +1017,8 @@ mod test {
             leaf_node.insert::<(), false>(
                 "HI".to_owned(),
                 "HO".to_owned(),
-                &mut (),
                 &private_collector,
+                &mut (),
                 &guard
             ),
             Ok(InsertResult::Full(..))
@@ -1035,9 +1032,9 @@ mod test {
         let leaf_node: LeafNode<usize, usize> = LeafNode::new();
         for k in 0..1024 {
             let mut result =
-                leaf_node.insert::<(), false>(k, k, &mut (), &private_collector, &guard);
+                leaf_node.insert::<(), false>(k, k, &private_collector, &mut (), &guard);
             if result.is_err() {
-                result = leaf_node.insert::<(), false>(k, k, &mut (), &private_collector, &guard);
+                result = leaf_node.insert::<(), false>(k, k, &private_collector, &mut (), &guard);
             }
             match result.unwrap() {
                 InsertResult::Success => {
@@ -1052,7 +1049,7 @@ mod test {
                         assert_eq!(leaf_node.search_entry(&r, &guard), Some((&r, &r)));
                         assert!(
                             leaf_node
-                                .remove_if(&r, &mut |_| true, &mut (), &private_collector, &guard)
+                                .remove_if(&r, &mut |_| true, &private_collector, &mut (), &guard)
                                 .is_ok()
                         );
                         assert_eq!(leaf_node.search_entry(&r, &guard), None);
@@ -1065,8 +1062,8 @@ mod test {
                         leaf_node.remove_if(
                             &(k - 1),
                             &mut |_| true,
-                            &mut (),
                             &private_collector,
+                            &mut (),
                             &guard
                         ),
                         Ok(RemoveResult::Retired)
@@ -1094,8 +1091,8 @@ mod test {
                     .insert::<(), false>(
                         usize::MAX,
                         usize::MAX,
-                        &mut (),
                         &private_collector,
+                        &mut (),
                         &Guard::new()
                     )
                     .is_ok()
@@ -1115,8 +1112,8 @@ mod test {
                             if let Ok(r) = leaf_node_clone.insert::<(), false>(
                                 id,
                                 id,
-                                &mut (),
                                 &private_collector_clone,
+                                &mut (),
                                 &guard,
                             ) {
                                 match r {
@@ -1125,8 +1122,8 @@ mod test {
                                             .insert::<(), false>(
                                                 id,
                                                 id,
-                                                &mut (),
                                                 &private_collector_clone,
+                                                &mut (),
                                                 &guard,
                                             )
                                         {
@@ -1160,8 +1157,8 @@ mod test {
                             if let Ok(r) = leaf_node_clone.remove_if(
                                 &id,
                                 &mut |_| true,
-                                &mut (),
                                 &private_collector_clone,
+                                &mut (),
                                 &guard,
                             ) {
                                 match r {
@@ -1178,8 +1175,8 @@ mod test {
                         if let Ok(RemoveResult::Success) = leaf_node_clone.remove_if(
                             &id,
                             &mut |_| true,
-                            &mut (),
                             &private_collector_clone,
+                            &mut (),
                             &guard,
                         ) {
                             unreachable!()
@@ -1196,8 +1193,8 @@ mod test {
                     .remove_if(
                         &usize::MAX,
                         &mut |_| true,
-                        &mut (),
                         &private_collector,
+                        &mut (),
                         &Guard::new()
                     )
                     .is_ok()
@@ -1229,8 +1226,8 @@ mod test {
                             if let Ok(InsertResult::Success) = leaf_node_clone.insert::<(), false>(
                                 k,
                                 k,
-                                &mut (),
                                 &private_collector_clone,
+                                &mut (),
                                 &guard,
                             ) {
                                 assert!(!inserted_clone.swap(true, Relaxed));
@@ -1244,8 +1241,8 @@ mod test {
                                     let result = leaf_node_clone.insert::<(), false>(
                                         i,
                                         i,
-                                        &mut (),
                                         &private_collector_clone,
+                                        &mut (),
                                         &guard,
                                     );
                                     drop(result);
@@ -1271,8 +1268,8 @@ mod test {
                                 let _result = leaf_node_clone.remove_if(
                                     &i,
                                     &mut |v| *v != k,
-                                    &mut (),
                                     &private_collector_clone,
+                                    &mut (),
                                     &guard,
                                 );
                                 assert_eq!(
