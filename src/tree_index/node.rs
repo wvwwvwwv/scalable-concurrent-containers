@@ -9,7 +9,7 @@ use super::internal_node::InternalNode;
 use super::internal_node::Locker as InternalNodeLocker;
 use super::leaf::{InsertResult, Iter, Leaf, RemoveResult, RevIter};
 use super::leaf_node::LeafNode;
-use crate::utils::{LockPager, deref_unchecked, get_owned, undefined};
+use crate::utils::{LockPager, deref_unchecked, get_owned, retire, undefined};
 use crate::{Comparable, Guard};
 
 /// [`Node`] is either [`Self::Internal`] or [`Self::Leaf`].
@@ -189,6 +189,7 @@ where
         key: &Q,
         condition: &mut F,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) -> Result<RemoveResult, ()>
     where
@@ -196,8 +197,12 @@ where
         P: LockPager,
     {
         match &self {
-            Self::Internal(internal_node) => internal_node.remove_if(key, condition, pager, guard),
-            Self::Leaf(leaf_node) => leaf_node.remove_if(key, condition, pager, guard),
+            Self::Internal(internal_node) => {
+                internal_node.remove_if(key, condition, pager, private_collector, guard)
+            }
+            Self::Leaf(leaf_node) => {
+                leaf_node.remove_if(key, condition, pager, private_collector, guard)
+            }
         }
     }
 
@@ -283,7 +288,7 @@ where
                     guard,
                 );
             } else {
-                drop(get_owned(root_ptr));
+                retire::<K, _>(root_ptr, private_collector, guard);
             }
         }
     }
@@ -297,6 +302,7 @@ where
     pub(super) fn cleanup_root<P: LockPager>(
         root: &AtomicRaw<Node<K, V>>,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) -> bool {
         let mut root_ptr = root.load(Acquire, guard);
@@ -309,7 +315,7 @@ where
                     continue;
                 }
                 // The entire tree was truncated.
-                drop(get_owned(root_ptr));
+                retire::<K, _>(root_ptr, private_collector, guard);
                 break;
             }
 
@@ -345,7 +351,7 @@ where
                 Ok(_) => {
                     internal_node.children.freeze::<true>();
                     locker.unlock_retire();
-                    drop(get_owned(root_ptr));
+                    retire::<K, _>(root_ptr, private_collector, guard);
                     root_ptr = new_root_ptr;
                     guard.accelerate();
                 }

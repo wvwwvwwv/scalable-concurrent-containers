@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire};
 use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
 
 use crate::utils::{
-    AsyncPager, deref_unchecked, drop_in_place, fake_ref, get_owned, likely, undefined,
+    AsyncPager, deref_unchecked, drop_in_place, fake_ref, get_owned, likely, retire, undefined,
 };
 use crate::{Comparable, Guard};
 use leaf::Iter as LeafIter;
@@ -164,11 +164,12 @@ impl<K, V> TreeIndex<K, V> {
     /// ```
     #[inline]
     pub fn clear(&self) {
-        drop(get_owned(self.root.swap(
-            RawPtr::null(),
-            Acquire,
-            &Guard::new(),
-        )));
+        let guard = Guard::new();
+        retire::<(K, V), _>(
+            self.root.swap(RawPtr::null(), Acquire, &guard),
+            &self.private_collector,
+            &guard,
+        );
     }
 
     /// Returns the depth of the [`TreeIndex`].
@@ -499,13 +500,22 @@ where
             {
                 let guard = Guard::new();
                 if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
-                    if let Ok(result) =
-                        root.remove_if(key, &mut condition, &mut pinned_pager, &guard)
-                    {
+                    if let Ok(result) = root.remove_if(
+                        key,
+                        &mut condition,
+                        &mut pinned_pager,
+                        &self.private_collector,
+                        &guard,
+                    ) {
                         removed |=
                             result == RemoveResult::Success || result == RemoveResult::Retired;
                         if !root.cleanup_needed()
-                            || Node::cleanup_root(&self.root, &mut pinned_pager, &guard)
+                            || Node::cleanup_root(
+                                &self.root,
+                                &mut pinned_pager,
+                                &self.private_collector,
+                                &guard,
+                            )
                         {
                             return removed;
                         }
@@ -544,9 +554,17 @@ where
         let guard = Guard::new();
         let mut removed = false;
         while let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
-            if let Ok(result) = root.remove_if(key, &mut condition, &mut (), &guard) {
+            if let Ok(result) = root.remove_if(
+                key,
+                &mut condition,
+                &mut (),
+                &self.private_collector,
+                &guard,
+            ) {
                 removed |= result == RemoveResult::Success || result == RemoveResult::Retired;
-                if !root.cleanup_needed() || Node::cleanup_root(&self.root, &mut (), &guard) {
+                if !root.cleanup_needed()
+                    || Node::cleanup_root(&self.root, &mut (), &self.private_collector, &guard)
+                {
                     return removed;
                 }
             }
@@ -603,14 +621,19 @@ where
                         &guard,
                     ) {
                         if num_children >= 2
-                            || Node::cleanup_root(&self.root, &mut pinned_pager, &guard)
+                            || Node::cleanup_root(
+                                &self.root,
+                                &mut pinned_pager,
+                                &self.private_collector,
+                                &guard,
+                            )
                         {
                             // Completed removal and cleaning up the root.
                             return;
                         }
                     } else {
                         // The entire root node may have been retired.
-                        Node::cleanup_root(&self.root, &mut (), &guard);
+                        Node::cleanup_root(&self.root, &mut (), &self.private_collector, &guard);
                     }
                 } else {
                     // Nothing to remove.
@@ -668,13 +691,15 @@ where
                 &self.private_collector,
                 &guard,
             ) {
-                if num_children < 2 && !Node::cleanup_root(&self.root, &mut (), &guard) {
+                if num_children < 2
+                    && !Node::cleanup_root(&self.root, &mut (), &self.private_collector, &guard)
+                {
                     continue;
                 }
                 break;
             }
             // The entire root node may have been retired.
-            Node::cleanup_root(&self.root, &mut (), &guard);
+            Node::cleanup_root(&self.root, &mut (), &self.private_collector, &guard);
         }
     }
 

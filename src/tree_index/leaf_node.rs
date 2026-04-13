@@ -392,6 +392,7 @@ where
         key: &Q,
         condition: &mut F,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) -> Result<RemoveResult, ()>
     where
@@ -412,7 +413,7 @@ where
                             }
                             return Err(());
                         } else if result == RemoveResult::Retired {
-                            return Ok(self.post_remove(guard));
+                            return Ok(self.post_remove(private_collector, guard));
                         }
                         return Ok(result);
                     }
@@ -430,7 +431,7 @@ where
                         }
                         return Err(());
                     } else if result == RemoveResult::Retired {
-                        return Ok(self.post_remove(guard));
+                        return Ok(self.post_remove(private_collector, guard));
                     }
                     return Ok(result);
                 }
@@ -744,7 +745,7 @@ where
     }
 
     /// Tries to delete retired leaves after a successful removal of an entry.
-    fn post_remove(&self, guard: &Guard) -> RemoveResult {
+    fn post_remove(&self, private_collector: &PrivateCollector, guard: &Guard) -> RemoveResult {
         let Some(lock) = Locker::try_lock(self) else {
             if self.is_retired() {
                 return RemoveResult::Retired;
@@ -768,7 +769,7 @@ where
                 let result = self.children.remove_unchecked(self.children.metadata(), i);
                 debug_assert_ne!(result, RemoveResult::Fail);
                 leaf.store(RawPtr::null(), Release);
-                drop(get_owned(leaf_ptr));
+                retire::<(K, V), _>(leaf_ptr, private_collector, guard);
             } else {
                 fully_empty = false;
             }
@@ -781,7 +782,7 @@ where
                 if unbounded.is_retired() {
                     unbounded.unlink();
                     self.unbounded_child.store(RawPtr::null(), Release);
-                    drop(get_owned(unbounded_ptr));
+                    retire::<(K, V), _>(unbounded_ptr, private_collector, guard);
                 } else {
                     fully_empty = false;
                 }
@@ -971,19 +972,43 @@ mod test {
             "OH MY GOD!!"
         );
         assert!(matches!(
-            leaf_node.remove_if("GOOD DAY", &mut |v| v == "OH MY", &mut (), &guard),
+            leaf_node.remove_if(
+                "GOOD DAY",
+                &mut |v| v == "OH MY",
+                &mut (),
+                &private_collector,
+                &guard
+            ),
             Ok(RemoveResult::Fail)
         ));
         assert!(matches!(
-            leaf_node.remove_if("GOOD DAY", &mut |v| v == "OH MY GOD!!", &mut (), &guard),
+            leaf_node.remove_if(
+                "GOOD DAY",
+                &mut |v| v == "OH MY GOD!!",
+                &mut (),
+                &private_collector,
+                &guard
+            ),
             Ok(RemoveResult::Success)
         ));
         assert!(matches!(
-            leaf_node.remove_if("GOOD", &mut |v| v == "OH MY", &mut (), &guard),
+            leaf_node.remove_if(
+                "GOOD",
+                &mut |v| v == "OH MY",
+                &mut (),
+                &private_collector,
+                &guard
+            ),
             Ok(RemoveResult::Fail)
         ));
         assert!(matches!(
-            leaf_node.remove_if("MY GOODNESS!", &mut |_| true, &mut (), &guard),
+            leaf_node.remove_if(
+                "MY GOODNESS!",
+                &mut |_| true,
+                &mut (),
+                &private_collector,
+                &guard
+            ),
             Ok(RemoveResult::Retired)
         ));
         assert!(matches!(
@@ -1022,7 +1047,7 @@ mod test {
                         assert_eq!(leaf_node.search_entry(&r, &guard), Some((&r, &r)));
                         assert!(
                             leaf_node
-                                .remove_if(&r, &mut |_| true, &mut (), &guard)
+                                .remove_if(&r, &mut |_| true, &mut (), &private_collector, &guard)
                                 .is_ok()
                         );
                         assert_eq!(leaf_node.search_entry(&r, &guard), None);
@@ -1032,7 +1057,13 @@ mod test {
                         Some((&(k - 1), &(k - 1)))
                     );
                     assert_eq!(
-                        leaf_node.remove_if(&(k - 1), &mut |_| true, &mut (), &guard),
+                        leaf_node.remove_if(
+                            &(k - 1),
+                            &mut |_| true,
+                            &mut (),
+                            &private_collector,
+                            &guard
+                        ),
                         Ok(RemoveResult::Retired)
                     );
                     assert_eq!(leaf_node.search_entry(&(k - 1), &guard), None);
@@ -1121,9 +1152,13 @@ mod test {
                             break;
                         }
                         loop {
-                            if let Ok(r) =
-                                leaf_node_clone.remove_if(&id, &mut |_| true, &mut (), &guard)
-                            {
+                            if let Ok(r) = leaf_node_clone.remove_if(
+                                &id,
+                                &mut |_| true,
+                                &mut (),
+                                &private_collector_clone,
+                                &guard,
+                            ) {
                                 match r {
                                     RemoveResult::Success | RemoveResult::Fail => break,
                                     RemoveResult::Frozen | RemoveResult::Retired => unreachable!(),
@@ -1135,9 +1170,13 @@ mod test {
                             "{}",
                             id
                         );
-                        if let Ok(RemoveResult::Success) =
-                            leaf_node_clone.remove_if(&id, &mut |_| true, &mut (), &guard)
-                        {
+                        if let Ok(RemoveResult::Success) = leaf_node_clone.remove_if(
+                            &id,
+                            &mut |_| true,
+                            &mut (),
+                            &private_collector_clone,
+                            &guard,
+                        ) {
                             unreachable!()
                         }
                     }
@@ -1149,7 +1188,13 @@ mod test {
             }
             assert!(
                 leaf_node
-                    .remove_if(&usize::MAX, &mut |_| true, &mut (), &Guard::new())
+                    .remove_if(
+                        &usize::MAX,
+                        &mut |_| true,
+                        &mut (),
+                        &private_collector,
+                        &Guard::new()
+                    )
                     .is_ok()
             );
         }
@@ -1222,6 +1267,7 @@ mod test {
                                     &i,
                                     &mut |v| *v != k,
                                     &mut (),
+                                    &private_collector_clone,
                                     &guard,
                                 );
                                 assert_eq!(

@@ -15,7 +15,7 @@ use super::leaf_node::RemoveRangeState;
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
 use crate::utils::{
-    LockPager, deref_unchecked, drop_in_place, fake_ref, get_owned, retire, snapshot, undefined,
+    LockPager, deref_unchecked, drop_in_place, fake_ref, retire, snapshot, undefined,
     unwrap_unchecked,
 };
 use crate::{Comparable, Guard};
@@ -375,6 +375,7 @@ where
         key: &Q,
         condition: &mut F,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) -> Result<RemoveResult, ()>
     where
@@ -386,9 +387,10 @@ where
             if let Some(child) = child {
                 if let Some(child) = deref_unchecked(child.load(Acquire, guard)) {
                     if self.children.validate(metadata) {
-                        let result = child.remove_if(key, condition, pager, guard)?;
+                        let result =
+                            child.remove_if(key, condition, pager, private_collector, guard)?;
                         if result == RemoveResult::Retired {
-                            return Ok(self.post_remove(None, guard).1);
+                            return Ok(self.post_remove(None, private_collector, guard).1);
                         }
                         return Ok(result);
                     }
@@ -398,9 +400,10 @@ where
             }
             if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
                 if self.children.validate(metadata) {
-                    let result = unbounded.remove_if(key, condition, pager, guard)?;
+                    let result =
+                        unbounded.remove_if(key, condition, pager, private_collector, guard)?;
                     if result == RemoveResult::Retired {
-                        return Ok(self.post_remove(None, guard).1);
+                        return Ok(self.post_remove(None, private_collector, guard).1);
                     }
                     return Ok(result);
                 }
@@ -438,7 +441,7 @@ where
             return Err(());
         };
 
-        let (Some(_locker), _) = self.post_remove(Some(locker), guard) else {
+        let (Some(_locker), _) = self.post_remove(Some(locker), private_collector, guard) else {
             // The locker was consumed, meaning that the node was just retired.
             return Err(());
         };
@@ -599,7 +602,7 @@ where
         target_ptr: RawPtr<Node<K, V>>,
         target_ref: &AtomicRaw<Node<K, V>>,
         pager: &mut P,
-        private_collection: &PrivateCollector,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) -> Result<bool, ()> {
         let Some(locker) = Locker::try_lock(self) else {
@@ -624,7 +627,9 @@ where
                     Locker { node: target }
                 } else {
                     // The target node was retired.
-                    if self.post_remove(Some(locker), guard).1 == RemoveResult::Success {
+                    if self.post_remove(Some(locker), private_collector, guard).1
+                        == RemoveResult::Success
+                    {
                         return Ok(true);
                     }
                     return Err(());
@@ -742,7 +747,9 @@ where
                     LeafNodeLocker { node: target }
                 } else {
                     // The target node was retired.
-                    if self.post_remove(Some(locker), guard).1 == RemoveResult::Success {
+                    if self.post_remove(Some(locker), private_collector, guard).1
+                        == RemoveResult::Success
+                    {
                         return Ok(true);
                     }
                     return Err(());
@@ -854,7 +861,7 @@ where
         }
 
         // `drop` never calls `V::drop`, therefore checking `K` only is sufficient.
-        retire::<K, _>(target_ptr, private_collection, guard);
+        retire::<K, _>(target_ptr, private_collector, guard);
 
         Ok(true)
     }
@@ -863,6 +870,7 @@ where
     fn post_remove<'n>(
         &'n self,
         locker: Option<Locker<'n, K, V>>,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) -> (Option<Locker<'n, K, V>>, RemoveResult) {
         let Some(lock) = locker.or_else(|| Locker::try_lock(self)) else {
@@ -885,7 +893,7 @@ where
 
                 // Once the key is removed, it is safe to deallocate the node as the validation
                 // loop ensures the absence of readers.
-                drop(get_owned(node_ptr));
+                retire::<K, _>(node_ptr, private_collector, guard);
             } else {
                 max_key_entry.replace((node, pos));
             }
@@ -898,14 +906,14 @@ where
                 if let Some((max_key_child, pos)) = max_key_entry {
                     self.unbounded_child
                         .store(max_key_child.load(Acquire, guard), Release);
-                    drop(get_owned(unbounded_ptr));
+                    retire::<K, _>(unbounded_ptr, private_collector, guard);
                     self.children
                         .remove_unchecked(self.children.metadata(), pos);
                     max_key_child.store(RawPtr::null(), Release);
                     false
                 } else {
                     self.unbounded_child.store(RawPtr::null(), Release);
-                    drop(get_owned(unbounded_ptr));
+                    retire::<K, _>(unbounded_ptr, private_collector, guard);
                     true
                 }
             } else {
@@ -1052,13 +1060,25 @@ mod test {
                             assert_eq!(internal_node.search_entry(&j, &guard), Some((&j, &j)));
                             if j == k - 1 {
                                 assert!(matches!(
-                                    internal_node.remove_if(&j, &mut |_| true, &mut (), &guard),
+                                    internal_node.remove_if(
+                                        &j,
+                                        &mut |_| true,
+                                        &mut (),
+                                        &private_collector,
+                                        &guard
+                                    ),
                                     Ok(RemoveResult::Retired)
                                 ));
                             } else {
                                 assert!(
                                     internal_node
-                                        .remove_if(&j, &mut |_| true, &mut (), &guard)
+                                        .remove_if(
+                                            &j,
+                                            &mut |_| true,
+                                            &mut (),
+                                            &private_collector,
+                                            &guard
+                                        )
                                         .is_ok(),
                                 );
                             }
@@ -1163,9 +1183,13 @@ mod test {
                             break;
                         }
                         loop {
-                            if let Ok(r) =
-                                internal_node_clone.remove_if(&id, &mut |_| true, &mut (), &guard)
-                            {
+                            if let Ok(r) = internal_node_clone.remove_if(
+                                &id,
+                                &mut |_| true,
+                                &mut (),
+                                &private_collector_clone,
+                                &guard,
+                            ) {
                                 match r {
                                     RemoveResult::Success | RemoveResult::Fail => break,
                                     RemoveResult::Frozen | RemoveResult::Retired => unreachable!(),
@@ -1173,9 +1197,13 @@ mod test {
                             }
                         }
                         assert!(internal_node_clone.search_entry(&id, &guard).is_none());
-                        if let Ok(RemoveResult::Success) =
-                            internal_node_clone.remove_if(&id, &mut |_| true, &mut (), &guard)
-                        {
+                        if let Ok(RemoveResult::Success) = internal_node_clone.remove_if(
+                            &id,
+                            &mut |_| true,
+                            &mut (),
+                            &private_collector_clone,
+                            &guard,
+                        ) {
                             unreachable!()
                         }
                     }
@@ -1187,7 +1215,13 @@ mod test {
             }
             assert!(
                 internal_node
-                    .remove_if(&usize::MAX, &mut |_| true, &mut (), &Guard::new())
+                    .remove_if(
+                        &usize::MAX,
+                        &mut |_| true,
+                        &mut (),
+                        &private_collector,
+                        &Guard::new()
+                    )
                     .is_ok()
             );
         }
@@ -1273,6 +1307,7 @@ mod test {
                                     &i,
                                     &mut |v| *v != fixed_point,
                                     &mut (),
+                                    &private_collector_clone,
                                     &guard,
                                 );
                                 assert_eq!(
