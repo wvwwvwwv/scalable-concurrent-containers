@@ -1,5 +1,6 @@
 use std::cell::UnsafeCell;
 use std::hint::unreachable_unchecked;
+use std::mem::needs_drop;
 use std::pin::{Pin, pin};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering;
@@ -7,7 +8,7 @@ use std::sync::atomic::Ordering::Acquire;
 
 use saa::lock::Mode;
 use saa::{Lock, Pager};
-use sdd::{AtomicRaw, Owned, RawPtr};
+use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
 
 use crate::Guard;
 
@@ -60,16 +61,33 @@ pub(crate) const fn snapshot<T>(v: &T) -> T {
 
 /// Gets an [`Owned`] from an [`RawPtr`].
 #[inline]
-pub(crate) fn get_owned<T>(a: RawPtr<'_, T>) -> Option<Owned<T>> {
-    unsafe { Owned::from_raw(a) }
+pub(crate) fn get_owned<T>(ptr: RawPtr<'_, T>) -> Option<Owned<T>> {
+    unsafe { Owned::from_raw(ptr) }
 }
 
 /// Drops the pointed-to instance of the supplied [`RawPtr`].
 #[inline]
-pub(crate) fn drop_in_place<T>(a: RawPtr<'_, T>) {
+pub(crate) fn drop_in_place<T>(ptr: RawPtr<'_, T>) {
     unsafe {
-        if let Some(owned) = Owned::from_raw(a) {
+        if let Some(owned) = Owned::from_raw(ptr) {
             owned.drop_in_place();
+        }
+    }
+}
+
+/// Passes the pointed-to instance of the supplied [`RawPtr`] to a [`PrivateCollector`] if `D` needs
+/// `drop`.
+#[inline]
+pub(crate) fn retire<D, T>(
+    ptr: RawPtr<'_, T>,
+    private_collector: &PrivateCollector,
+    guard: &Guard,
+) {
+    if let Some(owned) = get_owned(ptr) {
+        if needs_drop::<D>() {
+            unsafe {
+                private_collector.collect_owned(owned, guard);
+            }
         }
     }
 }

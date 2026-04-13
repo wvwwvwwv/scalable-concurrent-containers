@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::{fmt, ptr};
 
 use saa::Lock;
-use sdd::{AtomicRaw, Owned, RawPtr};
+use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
 
 use super::leaf::{
     Array, ArrayIter, ArrayRevIter, InsertResult, Iter, Leaf, RemoveResult, RevIter,
@@ -15,7 +15,7 @@ use super::leaf_node::RemoveRangeState;
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
 use crate::utils::{
-    LockPager, deref_unchecked, drop_in_place, fake_ref, get_owned, snapshot, undefined,
+    LockPager, deref_unchecked, drop_in_place, fake_ref, get_owned, retire, snapshot, undefined,
     unwrap_unchecked,
 };
 use crate::{Comparable, Guard};
@@ -295,6 +295,7 @@ where
         mut key: K,
         mut val: V,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) -> Result<InsertResult<K, V>, (K, V)> {
         loop {
@@ -303,14 +304,25 @@ where
                 let child_ptr = child.load(Acquire, guard);
                 if let Some(child_ref) = deref_unchecked(child_ptr) {
                     if self.children.validate(metadata) {
-                        let insert_result =
-                            child_ref.insert::<P, UPSERT>(key, val, pager, guard)?;
+                        let insert_result = child_ref.insert::<P, UPSERT>(
+                            key,
+                            val,
+                            pager,
+                            private_collector,
+                            guard,
+                        )?;
                         match insert_result {
                             InsertResult::Success | InsertResult::Duplicate(..) => {
                                 return Ok(insert_result);
                             }
                             InsertResult::Full(k, v) => {
-                                match self.split_node(child_ptr, child, pager, guard) {
+                                match self.split_node(
+                                    child_ptr,
+                                    child,
+                                    pager,
+                                    private_collector,
+                                    guard,
+                                ) {
                                     Ok(true) => (key, val) = (k, v),
                                     Ok(false) => return Ok(InsertResult::Full(k, v)),
                                     Err(()) => return Err((k, v)),
@@ -325,7 +337,8 @@ where
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
             if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
                 if self.children.validate(metadata) {
-                    let insert_result = unbounded.insert::<P, UPSERT>(key, val, pager, guard)?;
+                    let insert_result =
+                        unbounded.insert::<P, UPSERT>(key, val, pager, private_collector, guard)?;
                     match insert_result {
                         InsertResult::Success | InsertResult::Duplicate(..) => {
                             return Ok(insert_result);
@@ -335,6 +348,7 @@ where
                                 unbounded_ptr,
                                 &self.unbounded_child,
                                 pager,
+                                private_collector,
                                 guard,
                             ) {
                                 Ok(true) => (key, val) = (k, v),
@@ -566,6 +580,7 @@ where
         target_ptr: RawPtr<Node<K, V>>,
         target_ref: &AtomicRaw<Node<K, V>>,
         pager: &mut P,
+        private_collection: &PrivateCollector,
         guard: &Guard,
     ) -> Result<bool, ()> {
         let Some(locker) = Locker::try_lock(self) else {
@@ -818,7 +833,7 @@ where
                 target_locker.unlock_retire();
             }
         }
-        drop(get_owned(target_ptr));
+        retire::<K, _>(target_ptr, private_collection, guard);
 
         Ok(true)
     }
@@ -934,13 +949,13 @@ impl<K, V> Drop for InternalNode<K, V> {
             |frozen| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
-                    return None;
+                    return false;
                 }
                 drop_in_place(self.unbounded_child.load(Acquire, fake_ref(self)));
-                Some(())
+                true
             },
             #[inline]
-            |pos, ()| {
+            |pos| {
                 drop_in_place(self.children.val(pos).load(Acquire, fake_ref(self)));
             },
         );
@@ -999,13 +1014,14 @@ mod test {
 
     #[test]
     fn bulk() {
+        let private_collector = PrivateCollector::new();
         let internal_node = new_level_3_node();
         let guard = Guard::new();
         assert_eq!(internal_node.depth(1, &guard), 3);
 
         let data_size = if cfg!(miri) { 256 } else { 8192 };
         for k in 0..data_size {
-            match internal_node.insert::<(), false>(k, k, &mut (), &guard) {
+            match internal_node.insert::<(), false>(k, k, &mut (), &private_collector, &guard) {
                 Ok(result) => match result {
                     InsertResult::Success => {
                         assert_eq!(internal_node.search_entry(&k, &guard), Some((&k, &k)));
@@ -1032,7 +1048,13 @@ mod test {
                     InsertResult::Duplicate(..) => unreachable!(),
                 },
                 Err((k, v)) => {
-                    let result = internal_node.insert::<(), false>(k, v, &mut (), &guard);
+                    let result = internal_node.insert::<(), false>(
+                        k,
+                        v,
+                        &mut (),
+                        &private_collector,
+                        &guard,
+                    );
                     assert!(result.is_ok());
                     assert_eq!(internal_node.search_entry(&k, &guard), Some((&k, &k)));
                 }
@@ -1040,21 +1062,30 @@ mod test {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     #[cfg_attr(miri, ignore)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
     async fn parallel() {
         let num_tasks = 8;
         let workload_size = 64;
+        let private_collector = Arc::new(PrivateCollector::new());
         let barrier = Arc::new(Barrier::new(num_tasks));
         for _ in 0..64 {
             let internal_node = Arc::new(new_level_3_node());
             assert!(
                 internal_node
-                    .insert::<(), false>(usize::MAX, usize::MAX, &mut (), &Guard::new())
+                    .insert::<(), false>(
+                        usize::MAX,
+                        usize::MAX,
+                        &mut (),
+                        &private_collector,
+                        &Guard::new()
+                    )
                     .is_ok()
             );
             let mut task_handles = Vec::with_capacity(num_tasks);
             for task_id in 0..num_tasks {
+                let private_collector_clone = private_collector.clone();
                 let barrier_clone = barrier.clone();
                 let internal_node_clone = internal_node.clone();
                 task_handles.push(tokio::task::spawn(async move {
@@ -1064,15 +1095,20 @@ mod test {
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
                         loop {
-                            if let Ok(r) =
-                                internal_node_clone.insert::<(), false>(id, id, &mut (), &guard)
-                            {
+                            if let Ok(r) = internal_node_clone.insert::<(), false>(
+                                id,
+                                id,
+                                &mut (),
+                                &private_collector_clone,
+                                &guard,
+                            ) {
                                 match r {
                                     InsertResult::Success => {
                                         match internal_node_clone.insert::<(), false>(
                                             id,
                                             id,
                                             &mut (),
+                                            &private_collector_clone,
                                             &guard,
                                         ) {
                                             Ok(InsertResult::Duplicate(..)) | Err(_) => (),
@@ -1142,6 +1178,7 @@ mod test {
         let num_tasks = 8_usize;
         let num_iterations = 64;
         let workload_size = 64_usize;
+        let private_collector = Arc::new(PrivateCollector::new());
         for k in 0..64 {
             let fixed_point = k * 16;
             for _ in 0..=num_iterations {
@@ -1150,6 +1187,7 @@ mod test {
                 let inserted: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
                 let mut task_handles = Vec::with_capacity(num_tasks);
                 for _ in 0..num_tasks {
+                    let private_collector_clone = private_collector.clone();
                     let barrier_clone = barrier.clone();
                     let internal_node_clone = internal_node.clone();
                     let inserted_clone = inserted.clone();
@@ -1158,7 +1196,13 @@ mod test {
                             barrier_clone.wait().await;
                             let guard = Guard::new();
                             if let Ok(InsertResult::Success) = internal_node_clone
-                                .insert::<(), false>(fixed_point, fixed_point, &mut (), &guard)
+                                .insert::<(), false>(
+                                    fixed_point,
+                                    fixed_point,
+                                    &mut (),
+                                    &private_collector_clone,
+                                    &guard,
+                                )
                             {
                                 assert!(!inserted_clone.swap(true, Relaxed));
                             }
@@ -1178,6 +1222,7 @@ mod test {
                                         i,
                                         i,
                                         &mut (),
+                                        &private_collector_clone,
                                         &guard,
                                     );
                                     drop(result);

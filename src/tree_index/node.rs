@@ -3,7 +3,7 @@ use std::fmt;
 use std::ops::RangeBounds;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
-use sdd::{AtomicRaw, Owned, RawPtr};
+use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
 
 use super::internal_node::InternalNode;
 use super::internal_node::Locker as InternalNodeLocker;
@@ -169,13 +169,16 @@ where
         key: K,
         val: V,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) -> Result<InsertResult<K, V>, (K, V)> {
         match &self {
             Self::Internal(internal_node) => {
-                internal_node.insert::<P, UPSERT>(key, val, pager, guard)
+                internal_node.insert::<P, UPSERT>(key, val, pager, private_collector, guard)
             }
-            Self::Leaf(leaf_node) => leaf_node.insert::<P, UPSERT>(key, val, pager, guard),
+            Self::Leaf(leaf_node) => {
+                leaf_node.insert::<P, UPSERT>(key, val, pager, private_collector, guard)
+            }
         }
     }
 
@@ -239,6 +242,7 @@ where
         root_ptr: RawPtr<Node<K, V>>,
         root: &AtomicRaw<Node<K, V>>,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) {
         if let Some(old_root) = deref_unchecked(root_ptr) {
@@ -271,6 +275,7 @@ where
                     root_ptr,
                     &new_internal_node.unbounded_child,
                     pager,
+                    private_collector,
                     guard,
                 );
             } else {

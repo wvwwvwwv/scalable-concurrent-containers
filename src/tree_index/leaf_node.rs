@@ -6,7 +6,7 @@ use std::ptr::from_ref;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
 use saa::Lock;
-use sdd::{AtomicRaw, Owned, RawPtr};
+use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
 
 use super::Leaf;
 use super::leaf::{
@@ -15,7 +15,7 @@ use super::leaf::{
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
 use crate::utils::{
-    LockPager, deref_unchecked, drop_in_place, fake_ref, get_owned, snapshot, undefined,
+    LockPager, deref_unchecked, drop_in_place, fake_ref, get_owned, retire, snapshot, undefined,
     unwrap_unchecked,
 };
 use crate::{Comparable, Guard};
@@ -313,6 +313,7 @@ where
         mut key: K,
         mut val: V,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) -> Result<InsertResult<K, V>, (K, V)> {
         loop {
@@ -328,9 +329,15 @@ where
                                 return Ok(result);
                             }
                             InsertResult::Full(k, v) => {
-                                match self
-                                    .split_insert::<P, UPSERT>(child_ptr, child, k, v, pager, guard)
-                                {
+                                match self.split_insert::<P, UPSERT>(
+                                    child_ptr,
+                                    child,
+                                    k,
+                                    v,
+                                    pager,
+                                    private_collector,
+                                    guard,
+                                ) {
                                     Ok(result) => return Ok(result),
                                     Err((k, v, false)) => return Err((k, v)),
                                     Err((k, v, true)) => (key, val) = (k, v),
@@ -357,6 +364,7 @@ where
                                 k,
                                 v,
                                 pager,
+                                private_collector,
                                 guard,
                             ) {
                                 Ok(result) => return Ok(result),
@@ -529,7 +537,7 @@ where
     }
 
     /// Splits a full leaf and inserts the new key-value pair into a new leaf.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn split_insert<P: LockPager, const UPSERT: bool>(
         &self,
         target_ptr: RawPtr<Leaf<K, V>>,
@@ -537,6 +545,7 @@ where
         key: K,
         val: V,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &Guard,
     ) -> Result<InsertResult<K, V>, (K, V, bool)> {
         let Some(_locker) = Locker::try_lock(self) else {
@@ -721,7 +730,7 @@ where
 
         // The removed leaf stays frozen: ownership of the copied values is transferred.
         exit_guard.forget();
-        drop(get_owned(target_ptr));
+        retire::<(K, V), _>(target_ptr, private_collector, guard);
 
         Ok(result)
     }
@@ -826,13 +835,13 @@ impl<K, V> Drop for LeafNode<K, V> {
             |frozen| {
                 if frozen {
                     // This internal node has no ownership of any nodes.
-                    return None;
+                    return false;
                 }
                 drop_in_place(self.unbounded_child.load(Acquire, fake_ref(self)));
-                Some(())
+                true
             },
             #[inline]
-            |pos, ()| {
+            |pos| {
                 drop_in_place(self.children.val(pos).load(Acquire, fake_ref(self)));
             },
         );
@@ -922,6 +931,7 @@ mod test {
 
     #[test]
     fn basic() {
+        let private_collector = PrivateCollector::new();
         let guard = Guard::new();
         let leaf_node: LeafNode<String, String> = LeafNode::new();
         assert!(matches!(
@@ -929,6 +939,7 @@ mod test {
                 "MY GOODNESS!".to_owned(),
                 "OH MY GOD!!".to_owned(),
                 &mut (),
+                &private_collector,
                 &guard
             ),
             Ok(InsertResult::Success)
@@ -938,6 +949,7 @@ mod test {
                 "GOOD DAY".to_owned(),
                 "OH MY GOD!!".to_owned(),
                 &mut (),
+                &private_collector,
                 &guard
             ),
             Ok(InsertResult::Success)
@@ -967,19 +979,27 @@ mod test {
             Ok(RemoveResult::Retired)
         ));
         assert!(matches!(
-            leaf_node.insert::<(), false>("HI".to_owned(), "HO".to_owned(), &mut (), &guard),
+            leaf_node.insert::<(), false>(
+                "HI".to_owned(),
+                "HO".to_owned(),
+                &mut (),
+                &private_collector,
+                &guard
+            ),
             Ok(InsertResult::Full(..))
         ));
     }
 
     #[test]
     fn bulk() {
+        let private_collector = PrivateCollector::new();
         let guard = Guard::new();
         let leaf_node: LeafNode<usize, usize> = LeafNode::new();
         for k in 0..1024 {
-            let mut result = leaf_node.insert::<(), false>(k, k, &mut (), &guard);
+            let mut result =
+                leaf_node.insert::<(), false>(k, k, &mut (), &private_collector, &guard);
             if result.is_err() {
-                result = leaf_node.insert::<(), false>(k, k, &mut (), &guard);
+                result = leaf_node.insert::<(), false>(k, k, &mut (), &private_collector, &guard);
             }
             match result.unwrap() {
                 InsertResult::Success => {
@@ -1015,21 +1035,30 @@ mod test {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     #[cfg_attr(miri, ignore)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
     async fn parallel() {
         let num_tasks = 8;
         let workload_size = 64;
+        let private_collector = Arc::new(PrivateCollector::new());
         let barrier = Arc::new(Barrier::new(num_tasks));
         for _ in 0..16 {
             let leaf_node = Arc::new(LeafNode::new());
             assert!(
                 leaf_node
-                    .insert::<(), false>(usize::MAX, usize::MAX, &mut (), &Guard::new())
+                    .insert::<(), false>(
+                        usize::MAX,
+                        usize::MAX,
+                        &mut (),
+                        &private_collector,
+                        &Guard::new()
+                    )
                     .is_ok()
             );
             let mut task_handles = Vec::with_capacity(num_tasks);
             for task_id in 0..num_tasks {
+                let private_collector_clone = private_collector.clone();
                 let barrier_clone = barrier.clone();
                 let leaf_node_clone = leaf_node.clone();
                 task_handles.push(tokio::task::spawn(async move {
@@ -1039,13 +1068,23 @@ mod test {
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
                         loop {
-                            if let Ok(r) =
-                                leaf_node_clone.insert::<(), false>(id, id, &mut (), &guard)
-                            {
+                            if let Ok(r) = leaf_node_clone.insert::<(), false>(
+                                id,
+                                id,
+                                &mut (),
+                                &private_collector_clone,
+                                &guard,
+                            ) {
                                 match r {
                                     InsertResult::Success => {
                                         if let Ok(InsertResult::Success) = leaf_node_clone
-                                            .insert::<(), false>(id, id, &mut (), &guard)
+                                            .insert::<(), false>(
+                                                id,
+                                                id,
+                                                &mut (),
+                                                &private_collector_clone,
+                                                &guard,
+                                            )
                                         {
                                             unreachable!()
                                         }
@@ -1113,6 +1152,7 @@ mod test {
     async fn durability() {
         let num_tasks = 8_usize;
         let workload_size = 64_usize;
+        let private_collector = Arc::new(PrivateCollector::new());
         for _ in 0..16 {
             for k in 0..=workload_size {
                 let barrier = Arc::new(Barrier::new(num_tasks));
@@ -1120,6 +1160,7 @@ mod test {
                 let inserted: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
                 let mut task_handles = Vec::with_capacity(num_tasks);
                 for _ in 0..num_tasks {
+                    let private_collector_clone = private_collector.clone();
                     let barrier_clone = barrier.clone();
                     let leaf_node_clone = leaf_node.clone();
                     let inserted_clone = inserted.clone();
@@ -1127,9 +1168,13 @@ mod test {
                         {
                             barrier_clone.wait().await;
                             let guard = Guard::new();
-                            if let Ok(InsertResult::Success) =
-                                leaf_node_clone.insert::<(), false>(k, k, &mut (), &guard)
-                            {
+                            if let Ok(InsertResult::Success) = leaf_node_clone.insert::<(), false>(
+                                k,
+                                k,
+                                &mut (),
+                                &private_collector_clone,
+                                &guard,
+                            ) {
                                 assert!(!inserted_clone.swap(true, Relaxed));
                             }
                         }
@@ -1138,8 +1183,13 @@ mod test {
                             let guard = Guard::new();
                             for i in 0..workload_size {
                                 if i != k {
-                                    let result =
-                                        leaf_node_clone.insert::<(), false>(i, i, &mut (), &guard);
+                                    let result = leaf_node_clone.insert::<(), false>(
+                                        i,
+                                        i,
+                                        &mut (),
+                                        &private_collector_clone,
+                                        &guard,
+                                    );
                                     drop(result);
                                 }
                                 assert_eq!(

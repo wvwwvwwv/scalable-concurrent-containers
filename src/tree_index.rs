@@ -14,7 +14,7 @@ use std::panic::UnwindSafe;
 use std::pin::pin;
 use std::sync::atomic::Ordering::{AcqRel, Acquire};
 
-use sdd::{AtomicRaw, Owned, RawPtr};
+use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
 
 use crate::utils::{
     AsyncPager, deref_unchecked, drop_in_place, fake_ref, get_owned, likely, undefined,
@@ -68,6 +68,7 @@ use node::Node;
 /// condition; `K::drop` and `V::drop` must not panic.
 pub struct TreeIndex<K, V> {
     root: AtomicRaw<Node<K, V>>,
+    private_collector: PrivateCollector,
 }
 
 /// An iterator over the entries of a [`TreeIndex`].
@@ -134,6 +135,7 @@ impl<K, V> TreeIndex<K, V> {
     pub const fn new() -> Self {
         Self {
             root: AtomicRaw::null(),
+            private_collector: PrivateCollector::new(),
         }
     }
 
@@ -144,6 +146,7 @@ impl<K, V> TreeIndex<K, V> {
     pub fn new() -> Self {
         Self {
             root: AtomicRaw::null(),
+            private_collector: PrivateCollector::new(),
         }
     }
 
@@ -213,7 +216,13 @@ where
                 let guard = Guard::new();
                 let root_ptr = self.root.load(Acquire, &guard);
                 if let Some(root) = deref_unchecked(root_ptr) {
-                    match root.insert::<_, false>(key, val, &mut pinned_pager, &guard) {
+                    match root.insert::<_, false>(
+                        key,
+                        val,
+                        &mut pinned_pager,
+                        &self.private_collector,
+                        &guard,
+                    ) {
                         Ok(r) => match r {
                             InsertResult::Success => return Ok(()),
                             InsertResult::Duplicate(k, v) => {
@@ -221,7 +230,13 @@ where
                             }
                             InsertResult::Full(k, v) => {
                                 (key, val) = (k, v);
-                                Node::split_root(root_ptr, &self.root, &mut pinned_pager, &guard);
+                                Node::split_root(
+                                    root_ptr,
+                                    &self.root,
+                                    &mut pinned_pager,
+                                    &self.private_collector,
+                                    &guard,
+                                );
                             }
                         },
                         Err((k, v)) => (key, val) = (k, v),
@@ -265,7 +280,7 @@ where
         loop {
             let root_ptr = self.root.load(Acquire, &guard);
             if let Some(root) = deref_unchecked(root_ptr) {
-                match root.insert::<(), false>(key, val, &mut (), &guard) {
+                match root.insert::<(), false>(key, val, &mut (), &self.private_collector, &guard) {
                     Ok(r) => match r {
                         InsertResult::Success => return Ok(()),
                         InsertResult::Duplicate(k, v) => {
@@ -273,7 +288,13 @@ where
                         }
                         InsertResult::Full(k, v) => {
                             (key, val) = (k, v);
-                            Node::split_root(root_ptr, &self.root, &mut (), &guard);
+                            Node::split_root(
+                                root_ptr,
+                                &self.root,
+                                &mut (),
+                                &self.private_collector,
+                                &guard,
+                            );
                         }
                     },
                     Err((k, v)) => (key, val) = (k, v),
@@ -312,12 +333,24 @@ where
                 let guard = Guard::new();
                 let root_ptr = self.root.load(Acquire, &guard);
                 if let Some(root) = deref_unchecked(root_ptr) {
-                    match root.insert::<_, true>(key, val, &mut pinned_pager, &guard) {
+                    match root.insert::<_, true>(
+                        key,
+                        val,
+                        &mut pinned_pager,
+                        &self.private_collector,
+                        &guard,
+                    ) {
                         Ok(r) => match r {
                             InsertResult::Success => return,
                             InsertResult::Full(k, v) => {
                                 (key, val) = (k, v);
-                                Node::split_root(root_ptr, &self.root, &mut pinned_pager, &guard);
+                                Node::split_root(
+                                    root_ptr,
+                                    &self.root,
+                                    &mut pinned_pager,
+                                    &self.private_collector,
+                                    &guard,
+                                );
                             }
                             InsertResult::Duplicate(..) => undefined(),
                         },
@@ -364,12 +397,18 @@ where
         loop {
             let root_ptr = self.root.load(Acquire, &guard);
             if let Some(root) = deref_unchecked(root_ptr) {
-                match root.insert::<(), true>(key, val, &mut (), &guard) {
+                match root.insert::<(), true>(key, val, &mut (), &self.private_collector, &guard) {
                     Ok(r) => match r {
                         InsertResult::Success => return,
                         InsertResult::Full(k, v) => {
                             (key, val) = (k, v);
-                            Node::split_root(root_ptr, &self.root, &mut (), &guard);
+                            Node::split_root(
+                                root_ptr,
+                                &self.root,
+                                &mut (),
+                                &self.private_collector,
+                                &guard,
+                            );
                         }
                         InsertResult::Duplicate(..) => undefined(),
                     },

@@ -527,13 +527,9 @@ impl<K, V> Array<K, V> {
 
     /// Iterates over reachable positions.
     #[inline]
-    pub(crate) fn for_each_pos<C, P: FnOnce(bool) -> Option<C>, F: FnMut(u8, &mut C)>(
-        &self,
-        p: P,
-        mut f: F,
-    ) {
+    pub(crate) fn for_each_pos<P: FnOnce(bool) -> bool, F: FnMut(u8)>(&self, p: P, mut f: F) {
         let metadata = self.metadata.load(Acquire);
-        if let Some(mut context) = p(Dimension::is_frozen(metadata)) {
+        if p(Dimension::is_frozen(metadata)) {
             let mut mutable_metadata = metadata & !Dimension::state_mask();
             for pos in 0..DIMENSION.len {
                 if mutable_metadata == 0 {
@@ -541,7 +537,7 @@ impl<K, V> Array<K, V> {
                 }
                 let rank = DIMENSION.rank_first(mutable_metadata);
                 if rank != 0 {
-                    f(pos, &mut context);
+                    f(pos);
                 }
                 mutable_metadata >>= DIMENSION.bits;
             }
