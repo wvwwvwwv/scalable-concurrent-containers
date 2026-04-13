@@ -1209,7 +1209,7 @@ where
 {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        // The key order is preserved, therefore comparing iterators suffices.
+        // The key order is preserved; therefore, comparing iterators suffices.
         let guard = Guard::new();
         Iterator::eq(self.iter(&guard), other.iter(&guard))
     }
@@ -1336,7 +1336,7 @@ impl<'t, K, V> Iter<'t, K, V>
 where
     K: Ord,
 {
-    /// Checks if the both ends of the iterators collide.
+    /// Checks if both ends of the iterators collide.
     fn check_collision<const FORWARD: bool>(
         &self,
         entry: (&'t K, &'t V),
@@ -1395,7 +1395,7 @@ where
             }
         }
 
-        // Go to the prev entry.
+        // Go to the previous entry.
         if let Some(rev_iter) = self.backward.as_mut() {
             if let Some(entry) = rev_iter.next() {
                 if likely(self.forward.is_none()) {
@@ -1771,7 +1771,7 @@ where
         };
     }
 
-    /// Checks if the both ends of the iterators collide.
+    /// Checks if both ends of the iterators collide.
     fn check_collision<const FORWARD: bool>(
         &self,
         entry: (&'t K, &'t V),

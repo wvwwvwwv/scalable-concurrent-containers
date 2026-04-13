@@ -59,7 +59,7 @@ pub struct EntryPtr<K, V, const TYPE: char> {
 }
 
 /// Doubly-linked list interfaces to efficiently manage least-recently-used entries.
-pub trait LruList: 'static + Default {
+pub trait LruList: Default {
     /// Evicts an entry.
     #[inline]
     fn evict(&self, _tail: u32) -> Option<(u8, u32)> {

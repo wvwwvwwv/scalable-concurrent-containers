@@ -230,7 +230,7 @@ assert_eq!(iter.next(), None);
 
 ### Examples
 
-The LRU entry in a bucket is evicted when a new entry is inserted, and the bucket is full.
+The LRU entry in a bucket is evicted when a new entry is inserted and the bucket is full.
 
 ```rust
 use scc::HashCache;
@@ -265,7 +265,7 @@ Read access is lock-free and non-blocking with an exception; unlike `peek` and `
 
 ### Examples
 
-Locks are acquired or awaited when internal nodes are split or truncated, however blocking operations do not affect lock-free read operations.
+Locks are acquired or awaited when internal nodes are split or truncated; however, blocking operations do not affect lock-free read operations.
 
 ```rust
 use std::sync::atomic::AtomicUsize;
@@ -334,7 +334,7 @@ assert_eq!(treeindex.range(4..=8, &guard).count(), 5);
 
 ### [`HashMap`](#hashmap) Tail Latency
 
-The expected tail latency of a distribution of latencies of 1048576 insertion operations (`K = u64, V = u64`) is less than 50 microseconds on Apple M4 Pro.
+The expected tail latency for 1,048,576 insertion operations (`K = u64, V = u64`) is less than 50 microseconds on Apple M4 Pro.
 
 ### [`HashMap`](#hashmap), [`HashIndex`](#hashindex), and [`TreeIndex`](#treeindex) Multi-threaded Throughput
 
