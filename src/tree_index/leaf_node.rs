@@ -1,6 +1,6 @@
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::fmt;
-use std::mem::forget;
+use std::mem::{forget, needs_drop};
 use std::ops::{Bound, RangeBounds};
 use std::ptr::from_ref;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -443,6 +443,7 @@ where
     /// Removes a range of entries.
     ///
     /// Returns the number of remaining children.
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     pub(super) fn remove_range<'g, Q, R: RangeBounds<Q>, P: LockPager>(
         &self,
@@ -451,6 +452,7 @@ where
         valid_lower_max_leaf: Option<&'g Leaf<K, V>>,
         valid_upper_min_node: Option<&'g Node<K, V>>,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &'g Guard,
     ) -> Result<usize, ()>
     where
@@ -490,6 +492,11 @@ where
                     if let Some(leaf) = get_owned(child.load(Acquire, guard)) {
                         child.store(RawPtr::null(), Release);
                         leaf.unlink();
+                        if needs_drop::<(K, V)>() {
+                            unsafe {
+                                private_collector.collect_owned(leaf, guard);
+                            }
+                        }
                     }
                 }
                 RemoveRangeState::MaybeAbove => {
@@ -523,6 +530,7 @@ where
                 deref_unchecked(self.unbounded_child.load(Acquire, guard)),
                 None,
                 pager,
+                private_collector,
                 guard,
             )?;
         } else if start_unbounded {

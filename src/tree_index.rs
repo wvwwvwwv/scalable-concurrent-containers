@@ -599,6 +599,7 @@ where
                         None,
                         None,
                         &mut pinned_pager,
+                        &self.private_collector,
                         &guard,
                     ) {
                         if num_children >= 2
@@ -658,9 +659,15 @@ where
         //
         // It takes O(N) to traverse sub-trees on the range border.
         while let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
-            if let Ok(num_children) =
-                root.remove_range(&range, start_unbounded, None, None, &mut (), &guard)
-            {
+            if let Ok(num_children) = root.remove_range(
+                &range,
+                start_unbounded,
+                None,
+                None,
+                &mut (),
+                &self.private_collector,
+                &guard,
+            ) {
                 if num_children < 2 && !Node::cleanup_root(&self.root, &mut (), &guard) {
                     continue;
                 }

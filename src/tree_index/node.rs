@@ -204,6 +204,7 @@ where
     /// Removes a range of entries.
     ///
     /// Returns the number of remaining children.
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     pub(super) fn remove_range<'g, Q, R: RangeBounds<Q>, P: LockPager>(
         &self,
@@ -212,6 +213,7 @@ where
         valid_lower_max_leaf: Option<&'g Leaf<K, V>>,
         valid_upper_min_node: Option<&'g Node<K, V>>,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &'g Guard,
     ) -> Result<usize, ()>
     where
@@ -224,6 +226,7 @@ where
                 valid_lower_max_leaf,
                 valid_upper_min_node,
                 pager,
+                private_collector,
                 guard,
             ),
             Self::Leaf(leaf_node) => leaf_node.remove_range(
@@ -232,6 +235,7 @@ where
                 valid_lower_max_leaf,
                 valid_upper_min_node,
                 pager,
+                private_collector,
                 guard,
             ),
         }

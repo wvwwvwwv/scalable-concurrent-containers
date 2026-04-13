@@ -413,7 +413,7 @@ where
     /// Removes a range of entries.
     ///
     /// Returns the number of remaining children.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     #[inline]
     pub(super) fn remove_range<'g, Q, R: RangeBounds<Q>, P: LockPager>(
         &self,
@@ -422,6 +422,7 @@ where
         valid_lower_max_leaf: Option<&'g Leaf<K, V>>,
         valid_upper_min_node: Option<&'g Node<K, V>>,
         pager: &mut P,
+        private_collector: &PrivateCollector,
         guard: &'g Guard,
     ) -> Result<usize, ()>
     where
@@ -467,7 +468,7 @@ where
                         .remove_unchecked(self.children.metadata(), pos);
                     let node_ptr = node.load(Acquire, guard);
                     node.store(RawPtr::null(), Release);
-                    drop(get_owned(node_ptr));
+                    retire::<(K, V), _>(node_ptr, private_collector, guard);
                 }
                 RemoveRangeState::MaybeAbove => {
                     if valid_upper_min_node.is_some() {
@@ -476,7 +477,7 @@ where
                             .remove_unchecked(self.children.metadata(), pos);
                         let node_ptr = node.load(Acquire, guard);
                         node.store(RawPtr::null(), Release);
-                        drop(get_owned(node_ptr));
+                        retire::<(K, V), _>(node_ptr, private_collector, guard);
                     } else {
                         num_children += 1;
                         upper_border.replace(node);
@@ -517,7 +518,15 @@ where
             if let Some(upper_node) =
                 upper_border.and_then(|n| deref_unchecked(n.load(Acquire, guard)))
             {
-                upper_node.remove_range(range, true, Some(lower_leaf), None, pager, guard)?;
+                upper_node.remove_range(
+                    range,
+                    true,
+                    Some(lower_leaf),
+                    None,
+                    pager,
+                    private_collector,
+                    guard,
+                )?;
             }
         } else if let Some(upper_node) = valid_upper_min_node {
             // Pass `upper_node` to the lower leaf to connect leaves, so that this method can be
@@ -530,7 +539,7 @@ where
                 self.unbounded_child
                     .store(lower_node.load(Acquire, guard), Release);
                 lower_node.store(RawPtr::null(), Release);
-                drop(get_owned(retired));
+                retire::<(K, V), _>(retired, private_collector, guard);
             }
             if let Some(lower_node) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
                 lower_node.remove_range(
@@ -539,6 +548,7 @@ where
                     None,
                     Some(upper_node),
                     pager,
+                    private_collector,
                     guard,
                 )?;
             }
@@ -548,7 +558,15 @@ where
             match (lower_node, upper_node) {
                 (_, None) => (),
                 (None, Some(upper_node)) => {
-                    upper_node.remove_range(range, start_unbounded, None, None, pager, guard)?;
+                    upper_node.remove_range(
+                        range,
+                        start_unbounded,
+                        None,
+                        None,
+                        pager,
+                        private_collector,
+                        guard,
+                    )?;
                 }
                 (Some(lower_node), Some(upper_node)) => {
                     debug_assert!(!ptr::eq(lower_node, upper_node));
@@ -558,6 +576,7 @@ where
                         None,
                         Some(upper_node),
                         pager,
+                        private_collector,
                         guard,
                     )?;
                 }
@@ -833,6 +852,8 @@ where
                 target_locker.unlock_retire();
             }
         }
+
+        // `drop` never calls `V::drop`, therefore checking `K` only is sufficient.
         retire::<K, _>(target_ptr, private_collection, guard);
 
         Ok(true)
