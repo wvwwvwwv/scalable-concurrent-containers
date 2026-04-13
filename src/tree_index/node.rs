@@ -71,8 +71,7 @@ impl<K, V> Node<K, V> {
 
 impl<K, V> Node<K, V>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
 {
     /// Creates a new [`LeafNode`].
     #[inline]
@@ -256,9 +255,9 @@ where
     ) {
         if let Some(old_root) = deref_unchecked(root_ptr) {
             let new_root = if old_root.is_retired() {
-                Owned::new_with(Node::new_leaf_node)
+                unsafe { Owned::new_with_unchecked(Node::new_leaf_node) }
             } else {
-                let internal_node = Owned::new_with(Node::new_internal_node);
+                let internal_node = unsafe { Owned::new_with_unchecked(Node::new_internal_node) };
                 let Node::Internal(node) = internal_node.as_ref() else {
                     undefined();
                 };

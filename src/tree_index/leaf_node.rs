@@ -74,14 +74,15 @@ impl<K, V> LeafNode<K, V> {
 
 impl<K, V> LeafNode<K, V>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
 {
     /// Creates a new empty [`LeafNode`].
     #[inline]
     pub(super) fn new() -> LeafNode<K, V> {
         LeafNode {
-            unbounded_child: AtomicRaw::new(Owned::new_with(Leaf::new).into_raw()),
+            unbounded_child: AtomicRaw::new(unsafe {
+                Owned::new_with_unchecked(Leaf::new).into_raw()
+            }),
             children: Array::new(),
             lock: Lock::default(),
         }
@@ -601,12 +602,14 @@ where
             |k, v, boundary, i| {
                 // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
                 if i < boundary {
-                    let low_key_leaf =
-                        low_key_leaf.get_or_insert_with(|| Owned::new_with(Leaf::new_frozen));
+                    let low_key_leaf = low_key_leaf.get_or_insert_with(|| unsafe {
+                        Owned::new_with_unchecked(Leaf::new_frozen)
+                    });
                     boundary_pos = low_key_leaf.insert_unchecked(snapshot(k), snapshot(v), i);
                 } else {
-                    let high_key_leaf =
-                        high_key_leaf.get_or_insert_with(|| Owned::new_with(Leaf::new_frozen));
+                    let high_key_leaf = high_key_leaf.get_or_insert_with(|| unsafe {
+                        Owned::new_with_unchecked(Leaf::new_frozen)
+                    });
                     high_key_leaf.insert_unchecked(snapshot(k), snapshot(v), i - boundary);
                 }
             },
@@ -616,7 +619,8 @@ where
                 // input is larger than the maximum key of the full leaf and entries in the full
                 // leaf are perfectly ordered.
                 let max_key = target.key(DIMENSION.ideal_max_key_pos()).clone();
-                let new_leaf_ptr = Owned::new_with(Leaf::new_frozen).into_raw();
+                let new_leaf_ptr =
+                    unsafe { Owned::new_with_unchecked(Leaf::new_frozen).into_raw() };
                 let new_leaf = unwrap_unchecked(deref_unchecked(new_leaf_ptr));
                 new_leaf.insert_unchecked(key, val, 0);
                 new_leaf.unfreeze();
@@ -655,7 +659,8 @@ where
         // - T1 iterates over entries from L1 and L2, and cannot see entries in L2_1.
         //
         // The locking prevents T1 from splitting L2 until L1_2 becomes reachable via tree.
-        let low_key_leaf = low_key_leaf.unwrap_or_else(|| Owned::new_with(Leaf::new_frozen));
+        let low_key_leaf =
+            low_key_leaf.unwrap_or_else(|| unsafe { Owned::new_with_unchecked(Leaf::new_frozen) });
         low_key_leaf.lock.lock_sync();
         let low_key_leaf_lock = &low_key_leaf.get_guarded_ref(guard).lock;
 

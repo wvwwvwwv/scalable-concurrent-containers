@@ -355,7 +355,7 @@ where
 }
 
 /// Helper type to allow `serde` to access [`TreeIndex`] entries.
-pub struct TreeIndexVisitor<K: 'static + Clone + Ord, V: 'static> {
+pub struct TreeIndexVisitor<K: Clone + Ord, V> {
     #[allow(clippy::type_complexity)]
     marker: PhantomData<fn() -> TreeIndex<K, V>>,
 }
@@ -373,8 +373,8 @@ where
 
 impl<'d, K, V> Visitor<'d> for TreeIndexVisitor<K, V>
 where
-    K: 'static + Clone + Deserialize<'d> + Ord,
-    V: 'static + Deserialize<'d>,
+    K: Clone + Deserialize<'d> + Ord,
+    V: Deserialize<'d>,
 {
     type Value = TreeIndex<K, V>;
 
@@ -396,8 +396,8 @@ where
 
 impl<'d, K, V> Deserialize<'d> for TreeIndex<K, V>
 where
-    K: 'static + Clone + Deserialize<'d> + Ord,
-    V: 'static + Deserialize<'d>,
+    K: Clone + Deserialize<'d> + Ord,
+    V: Deserialize<'d>,
 {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -409,8 +409,8 @@ where
 
 impl<K, V> Serialize for TreeIndex<K, V>
 where
-    K: 'static + Clone + Ord + Serialize,
-    V: 'static + Serialize,
+    K: Clone + Ord + Serialize,
+    V: Serialize,
 {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where

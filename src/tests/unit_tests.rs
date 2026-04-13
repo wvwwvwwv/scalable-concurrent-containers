@@ -2483,11 +2483,7 @@ mod treeindex {
         assert!(INST_CNT.load(Relaxed) >= workload_size);
         assert_eq!(tree.len(), workload_size);
         drop(tree);
-
-        while INST_CNT.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-            thread::yield_now();
-        }
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[cfg_attr(miri, ignore)]
@@ -2503,11 +2499,7 @@ mod treeindex {
         assert!(INST_CNT.load(Relaxed) >= workload_size);
         assert_eq!(tree.len(), workload_size);
         drop(tree);
-
-        while INST_CNT.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-            tokio::task::yield_now().await;
-        }
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]
@@ -2525,10 +2517,8 @@ mod treeindex {
             assert!(tree.remove_sync(&k));
         }
         assert_eq!(tree.len(), 0);
-
-        while INST_CNT.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-        }
+        drop(tree);
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]
@@ -2579,11 +2569,7 @@ mod treeindex {
         }
 
         drop(tree);
-
-        while INST_CNT.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-            thread::yield_now();
-        }
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]
@@ -2598,11 +2584,8 @@ mod treeindex {
         assert!(INST_CNT.load(Relaxed) >= workload_size);
         assert_eq!(tree.len(), workload_size);
         tree.clear();
-
-        while INST_CNT.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-            thread::yield_now();
-        }
+        drop(tree);
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]
@@ -2618,10 +2601,8 @@ mod treeindex {
             assert!(tree.remove_sync(&format!("{k}")));
         }
         assert_eq!(tree.len(), 0);
-
-        while INST_CNT.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-        }
+        drop(tree);
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]
@@ -2663,10 +2644,8 @@ mod treeindex {
             assert!(tree.insert_sync(k, R::new()).is_ok());
         }
         tree.clear();
-
-        while INST_CNT.load(Relaxed) > 0 {
-            Guard::new().accelerate();
-        }
+        drop(tree);
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]
@@ -2684,11 +2663,9 @@ mod treeindex {
             assert!(tree_clone.peek_with(&k, |_, _| ()).is_some());
         }
         tree_clone.clear();
-
-        while INST_CNT.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-            thread::yield_now();
-        }
+        drop(tree);
+        drop(tree_clone);
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]

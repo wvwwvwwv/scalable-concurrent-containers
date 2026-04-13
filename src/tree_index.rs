@@ -192,8 +192,7 @@ impl<K, V> TreeIndex<K, V> {
 
 impl<K, V> TreeIndex<K, V>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
 {
     /// Inserts a key-value pair.
     ///
@@ -243,7 +242,8 @@ where
                         Err((k, v)) => (key, val) = (k, v),
                     }
                 } else {
-                    let new_root_ptr = Owned::new_with(Node::new_leaf_node).into_raw();
+                    let new_root_ptr =
+                        unsafe { Owned::new_with_unchecked(Node::new_leaf_node).into_raw() };
                     if self
                         .root
                         .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
@@ -301,7 +301,8 @@ where
                     Err((k, v)) => (key, val) = (k, v),
                 }
             } else {
-                let new_root_ptr = Owned::new_with(Node::new_leaf_node).into_raw();
+                let new_root_ptr =
+                    unsafe { Owned::new_with_unchecked(Node::new_leaf_node).into_raw() };
                 if self
                     .root
                     .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
@@ -358,7 +359,8 @@ where
                         Err((k, v)) => (key, val) = (k, v),
                     }
                 } else {
-                    let new_root_ptr = Owned::new_with(Node::new_leaf_node).into_raw();
+                    let new_root_ptr =
+                        unsafe { Owned::new_with_unchecked(Node::new_leaf_node).into_raw() };
                     if self
                         .root
                         .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
@@ -416,7 +418,8 @@ where
                     Err((k, v)) => (key, val) = (k, v),
                 }
             } else {
-                let new_root_ptr = Owned::new_with(Node::new_leaf_node).into_raw();
+                let new_root_ptr =
+                    unsafe { Owned::new_with_unchecked(Node::new_leaf_node).into_raw() };
                 if self
                     .root
                     .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
@@ -732,6 +735,7 @@ where
     #[inline]
     pub fn peek<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<&'g V>
     where
+        K: 'g,
         Q: Comparable<K> + ?Sized,
     {
         if let Some(root) = deref_unchecked(self.root.load(Acquire, guard)) {
@@ -1151,8 +1155,8 @@ where
 
 impl<K, V> Clone for TreeIndex<K, V>
 where
-    K: 'static + Clone + Ord,
-    V: 'static + Clone,
+    K: Clone + Ord,
+    V: Clone,
 {
     #[inline]
     fn clone(&self) -> Self {
@@ -1208,8 +1212,8 @@ impl<K, V> Drop for TreeIndex<K, V> {
 
 impl<K, V> PartialEq for TreeIndex<K, V>
 where
-    K: 'static + Clone + Ord,
-    V: 'static + PartialEq,
+    K: Clone + Ord,
+    V: PartialEq,
 {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
@@ -1386,8 +1390,7 @@ impl<K, V> fmt::Debug for Iter<'_, K, V> {
 
 impl<K, V> DoubleEndedIterator for Iter<'_, K, V>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
 {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
@@ -1425,8 +1428,7 @@ where
 
 impl<'t, K, V> Iterator for Iter<'t, K, V>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
 {
     type Item = (&'t K, &'t V);
 
@@ -1480,12 +1482,7 @@ where
     }
 }
 
-impl<K, V> FusedIterator for Iter<'_, K, V>
-where
-    K: 'static + Clone + Ord,
-    V: 'static,
-{
-}
+impl<K, V> FusedIterator for Iter<'_, K, V> where K: Clone + Ord {}
 
 impl<K, V> UnwindSafe for Iter<'_, K, V> {}
 
@@ -1511,8 +1508,7 @@ impl<'t, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, K, V, Q, R> {
 
 impl<'t, K, V, Q, R> Range<'t, K, V, Q, R>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
@@ -1855,8 +1851,7 @@ impl<K, V, Q: ?Sized, R: RangeBounds<Q>> fmt::Debug for Range<'_, K, V, Q, R> {
 
 impl<K, V, Q, R> DoubleEndedIterator for Range<'_, K, V, Q, R>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
@@ -1876,8 +1871,7 @@ where
 }
 impl<'t, K, V, Q, R> Iterator for Range<'t, K, V, Q, R>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
@@ -1900,8 +1894,7 @@ where
 
 impl<K, V, Q, R> FusedIterator for Range<'_, K, V, Q, R>
 where
-    K: 'static + Clone + Ord,
-    V: 'static,
+    K: Clone + Ord,
     Q: Comparable<K> + ?Sized,
     R: RangeBounds<Q>,
 {
