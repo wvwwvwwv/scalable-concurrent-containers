@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::{fmt, ptr};
 
 use saa::Lock;
-use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
+use sdd::{AtomicRaw, PrivateCollector, RawPtr};
 
 use super::leaf::{
     Array, ArrayIter, ArrayRevIter, InsertResult, Iter, Leaf, RemoveResult, RevIter,
@@ -651,9 +651,7 @@ where
                     |k, v, boundary, i| match i.cmp(&boundary) {
                         Ordering::Less => {
                             let low_key_internal_node =
-                                low_key_node.get_or_insert_with(|| unsafe {
-                                    Owned::new_with_unchecked(Node::new_internal_node_frozen)
-                                });
+                                low_key_node.get_or_insert_with(Node::new_internal_node_frozen);
                             let Node::Internal(low_key_internal_node) =
                                 low_key_internal_node.as_ref()
                             else {
@@ -672,9 +670,8 @@ where
                         }
                         Ordering::Greater => {
                             debug_assert!(!is_full);
-                            let high_key_node = high_key_node.get_or_insert_with(|| unsafe {
-                                Owned::new_with_unchecked(Node::new_internal_node_frozen)
-                            });
+                            let high_key_node =
+                                high_key_node.get_or_insert_with(Node::new_internal_node_frozen);
                             let Node::Internal(high_key_internal_node) = high_key_node.as_ref()
                             else {
                                 undefined();
@@ -690,9 +687,7 @@ where
                     return Ok(false);
                 }
 
-                let low_key_node = low_key_node.unwrap_or_else(|| unsafe {
-                    Owned::new_with_unchecked(Node::new_internal_node_frozen)
-                });
+                let low_key_node = low_key_node.unwrap_or_else(Node::new_internal_node_frozen);
                 let Node::Internal(low_key_internal_node) = low_key_node.as_ref() else {
                     undefined();
                 };
@@ -700,9 +695,8 @@ where
                 if let Some((boundary_key, boundary_node_ptr)) = boundary_node {
                     debug_assert!(!boundary_node_ptr.is_null());
 
-                    let high_key_node = high_key_node.unwrap_or_else(|| unsafe {
-                        Owned::new_with_unchecked(Node::new_internal_node_frozen)
-                    });
+                    let high_key_node =
+                        high_key_node.unwrap_or_else(Node::new_internal_node_frozen);
                     let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
                         undefined();
                     };
@@ -773,9 +767,8 @@ where
                     },
                     |k, v, boundary, i| match i.cmp(&boundary) {
                         Ordering::Less => {
-                            let low_key_node = low_key_node.get_or_insert_with(|| unsafe {
-                                Owned::new_with_unchecked(Node::new_leaf_node_frozen)
-                            });
+                            let low_key_node =
+                                low_key_node.get_or_insert_with(Node::new_leaf_node_frozen);
                             let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
                                 undefined();
                             };
@@ -792,9 +785,8 @@ where
                         }
                         Ordering::Greater => {
                             debug_assert!(!is_full);
-                            let high_key_node = high_key_node.get_or_insert_with(|| unsafe {
-                                Owned::new_with_unchecked(Node::new_leaf_node_frozen)
-                            });
+                            let high_key_node =
+                                high_key_node.get_or_insert_with(Node::new_leaf_node_frozen);
                             let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
                                 undefined();
                             };
@@ -809,9 +801,7 @@ where
                     return Ok(false);
                 }
 
-                let low_key_node = low_key_node.unwrap_or_else(|| unsafe {
-                    Owned::new_with_unchecked(Node::new_leaf_node_frozen)
-                });
+                let low_key_node = low_key_node.unwrap_or_else(Node::new_leaf_node_frozen);
                 let Node::Leaf(low_key_leaf_node) = low_key_node.as_ref() else {
                     undefined();
                 };
@@ -819,9 +809,7 @@ where
                 if let Some((boundary_key, boundary_leaf_node_ptr)) = boundary_node {
                     debug_assert!(!boundary_leaf_node_ptr.is_null());
 
-                    let high_key_node = high_key_node.unwrap_or_else(|| unsafe {
-                        Owned::new_with_unchecked(Node::new_leaf_node_frozen)
-                    });
+                    let high_key_node = high_key_node.unwrap_or_else(Node::new_leaf_node_frozen);
                     let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
                         undefined();
                     };
@@ -1029,6 +1017,8 @@ impl<K, V> Drop for Locker<'_, K, V> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use sdd::Owned;
     use std::sync::{Arc, atomic::AtomicBool};
     use tokio::sync::Barrier;
 
@@ -1036,7 +1026,7 @@ mod test {
         InternalNode {
             unbounded_child: AtomicRaw::new(
                 Owned::new(Node::Internal(InternalNode {
-                    unbounded_child: AtomicRaw::new(Owned::new(Node::new_leaf_node()).into_raw()),
+                    unbounded_child: AtomicRaw::new(Node::new_leaf_node().into_raw()),
                     children: Array::new(),
                     lock: Lock::default(),
                 }))

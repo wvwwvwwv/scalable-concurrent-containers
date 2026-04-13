@@ -22,22 +22,28 @@ pub enum Node<K, V> {
 }
 
 impl<K, V> Node<K, V> {
+    /// Creates a new [`LeafNode`].
+    #[inline]
+    pub(super) fn new_leaf_node() -> Owned<Self> {
+        unsafe { Owned::new_with_unchecked(|| Self::Leaf(LeafNode::new())) }
+    }
+
     /// Creates a new [`InternalNode`].
     #[inline]
-    pub(super) fn new_internal_node() -> Self {
-        Self::Internal(InternalNode::new())
+    pub(super) fn new_internal_node() -> Owned<Self> {
+        unsafe { Owned::new_with_unchecked(|| Self::Internal(InternalNode::new())) }
     }
 
     /// Creates a new [`InternalNode`] in a frozen state.
     #[inline]
-    pub(super) fn new_internal_node_frozen() -> Self {
-        Self::Internal(InternalNode::new_frozen())
+    pub(super) fn new_internal_node_frozen() -> Owned<Self> {
+        unsafe { Owned::new_with_unchecked(|| Self::Internal(InternalNode::new_frozen())) }
     }
 
     /// Creates a new [`LeafNode`] in a frozen state.
     #[inline]
-    pub(super) fn new_leaf_node_frozen() -> Self {
-        Self::Leaf(LeafNode::new_frozen())
+    pub(super) fn new_leaf_node_frozen() -> Owned<Self> {
+        unsafe { Owned::new_with_unchecked(|| Self::Leaf(LeafNode::new_frozen())) }
     }
 
     /// Returns the depth of the node.
@@ -73,12 +79,6 @@ impl<K, V> Node<K, V>
 where
     K: Clone + Ord,
 {
-    /// Creates a new [`LeafNode`].
-    #[inline]
-    pub(super) fn new_leaf_node() -> Self {
-        Self::Leaf(LeafNode::new())
-    }
-
     /// Searches for an entry containing the specified key.
     #[inline]
     pub(super) fn search_entry<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>
@@ -255,9 +255,9 @@ where
     ) {
         if let Some(old_root) = deref_unchecked(root_ptr) {
             let new_root = if old_root.is_retired() {
-                unsafe { Owned::new_with_unchecked(Node::new_leaf_node) }
+                Node::new_leaf_node()
             } else {
-                let internal_node = unsafe { Owned::new_with_unchecked(Node::new_internal_node) };
+                let internal_node = Node::new_internal_node();
                 let Node::Internal(node) = internal_node.as_ref() else {
                     undefined();
                 };

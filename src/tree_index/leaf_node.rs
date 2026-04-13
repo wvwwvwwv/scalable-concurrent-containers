@@ -55,6 +55,18 @@ pub(super) enum RemoveRangeState {
 }
 
 impl<K, V> LeafNode<K, V> {
+    /// Creates a new empty [`LeafNode`].
+    #[inline]
+    pub(super) fn new() -> LeafNode<K, V> {
+        LeafNode {
+            unbounded_child: AtomicRaw::new(unsafe {
+                Owned::new_with_unchecked(Leaf::new).into_raw()
+            }),
+            children: Array::new(),
+            lock: Lock::default(),
+        }
+    }
+
     /// Creates a new empty [`LeafNode`] in a frozen state.
     #[inline]
     pub(super) fn new_frozen() -> LeafNode<K, V> {
@@ -76,18 +88,6 @@ impl<K, V> LeafNode<K, V>
 where
     K: Clone + Ord,
 {
-    /// Creates a new empty [`LeafNode`].
-    #[inline]
-    pub(super) fn new() -> LeafNode<K, V> {
-        LeafNode {
-            unbounded_child: AtomicRaw::new(unsafe {
-                Owned::new_with_unchecked(Leaf::new).into_raw()
-            }),
-            children: Array::new(),
-            lock: Lock::default(),
-        }
-    }
-
     /// Searches for an entry containing the specified key.
     #[inline]
     pub(super) fn search_entry<'g, Q>(&self, key: &Q, guard: &'g Guard) -> Option<(&'g K, &'g V)>

@@ -14,7 +14,7 @@ use std::panic::UnwindSafe;
 use std::pin::pin;
 use std::sync::atomic::Ordering::{AcqRel, Acquire};
 
-use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
+use sdd::{AtomicRaw, PrivateCollector, RawPtr};
 
 use crate::utils::{
     AsyncPager, deref_unchecked, drop_in_place, fake_ref, get_owned, likely, retire, undefined,
@@ -242,8 +242,7 @@ where
                         Err((k, v)) => (key, val) = (k, v),
                     }
                 } else {
-                    let new_root_ptr =
-                        unsafe { Owned::new_with_unchecked(Node::new_leaf_node).into_raw() };
+                    let new_root_ptr = Node::new_leaf_node().into_raw();
                     if self
                         .root
                         .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
@@ -301,8 +300,7 @@ where
                     Err((k, v)) => (key, val) = (k, v),
                 }
             } else {
-                let new_root_ptr =
-                    unsafe { Owned::new_with_unchecked(Node::new_leaf_node).into_raw() };
+                let new_root_ptr = Node::new_leaf_node().into_raw();
                 if self
                     .root
                     .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
@@ -359,8 +357,7 @@ where
                         Err((k, v)) => (key, val) = (k, v),
                     }
                 } else {
-                    let new_root_ptr =
-                        unsafe { Owned::new_with_unchecked(Node::new_leaf_node).into_raw() };
+                    let new_root_ptr = Node::new_leaf_node().into_raw();
                     if self
                         .root
                         .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
@@ -418,8 +415,7 @@ where
                     Err((k, v)) => (key, val) = (k, v),
                 }
             } else {
-                let new_root_ptr =
-                    unsafe { Owned::new_with_unchecked(Node::new_leaf_node).into_raw() };
+                let new_root_ptr = Node::new_leaf_node().into_raw();
                 if self
                     .root
                     .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
