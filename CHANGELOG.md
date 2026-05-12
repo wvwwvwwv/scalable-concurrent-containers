@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.7.2
+
+* `Hash*` micro optimization.
+
 3.7.1
 
 * Update the `SAA` dependency.
