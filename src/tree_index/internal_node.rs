@@ -986,7 +986,7 @@ impl<'n, K, V> Locker<'n, K, V> {
     /// Acquires exclusive lock on the [`InternalNode`].
     #[inline]
     pub(super) fn try_lock(internal_node: &'n InternalNode<K, V>) -> Option<Locker<'n, K, V>> {
-        if internal_node.lock.try_lock() {
+        if internal_node.lock.try_lock().is_ok() {
             Some(Locker {
                 node: internal_node,
             })

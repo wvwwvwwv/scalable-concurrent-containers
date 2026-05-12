@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.7.1
+
+* Update the `SAA` dependency.
+
 3.7.0
 
 * API update: `TreeIndex::{Iter, Range}` no longer allow references to outlive the `TreeIndex`.

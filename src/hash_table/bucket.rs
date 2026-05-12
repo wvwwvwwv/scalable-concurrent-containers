@@ -5,7 +5,7 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize};
 
-use saa::Lock;
+use saa::{Lock, TryLockError};
 use sdd::{AtomicRaw, Epoch, Owned, RawPtr};
 
 use crate::data_block::DataBlock;
@@ -712,9 +712,10 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
     pub(crate) fn try_lock(
         bucket: &Bucket<K, V, L, TYPE>,
     ) -> Result<Option<Writer<K, V, L, TYPE>>, ()> {
-        if likely(bucket.rw_lock.try_lock()) {
+        let result = bucket.rw_lock.try_lock();
+        if likely(result.is_ok()) {
             Ok(Some(Self::from_bucket(bucket)))
-        } else if bucket.rw_lock.is_poisoned(Relaxed) {
+        } else if likely(result == Err(TryLockError::Poisoned)) {
             Ok(None)
         } else {
             Err(())

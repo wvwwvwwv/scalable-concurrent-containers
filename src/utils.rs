@@ -4,10 +4,9 @@ use std::mem::needs_drop;
 use std::pin::{Pin, pin};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering;
-use std::sync::atomic::Ordering::Acquire;
 
 use saa::lock::Mode;
-use saa::{Lock, Pager};
+use saa::{Lock, Pager, TryLockError};
 use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
 
 use crate::Guard;
@@ -214,9 +213,14 @@ impl LockPager for Pin<&mut AsyncPager> {
 
     #[inline]
     fn try_acquire<const READ: bool>(&mut self, lock: &Lock) -> Result<bool, ()> {
-        if (READ && lock.try_share()) || (!READ && lock.try_lock()) {
+        let result = if READ {
+            lock.try_share()
+        } else {
+            lock.try_lock()
+        };
+        if result.is_ok() {
             return Ok(true);
-        } else if lock.is_poisoned(Acquire) {
+        } else if result == Err(TryLockError::Poisoned) {
             return Ok(false);
         }
         let _: bool = self.try_wait::<READ>(lock);

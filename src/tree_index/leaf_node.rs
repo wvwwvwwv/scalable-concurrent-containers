@@ -863,7 +863,7 @@ impl<'n, K, V> Locker<'n, K, V> {
     /// Acquires exclusive lock on the [`LeafNode`].
     #[inline]
     pub(super) fn try_lock(leaf_node: &'n LeafNode<K, V>) -> Option<Locker<'n, K, V>> {
-        if leaf_node.lock.try_lock() {
+        if leaf_node.lock.try_lock().is_ok() {
             Some(Locker { node: leaf_node })
         } else {
             None
