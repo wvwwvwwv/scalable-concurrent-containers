@@ -688,10 +688,13 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
         bucket: &'g Bucket<K, V, L, TYPE>,
         async_guard: &'g AsyncGuard,
     ) -> Option<Writer<K, V, L, TYPE>> {
-        if let Ok(result) = Self::try_lock(bucket) {
-            return result;
+        if likely(bucket.rw_lock.lock_async_with(|| async_guard.reset()).await) {
+            // The `bucket` was not killed, and will not be killed until the `Writer` is dropped.
+            // This guarantees that the `BucketArray` will survive as long as the `Writer` is alive.
+            Some(Self::from_bucket(bucket))
+        } else {
+            None
         }
-        Self::lock_async_wait(bucket, async_guard).await
     }
 
     /// Locks the [`Bucket`] synchronously.
@@ -752,20 +755,7 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
         forget(self);
     }
 
-    #[cold]
-    async fn lock_async_wait<'g>(
-        bucket: &'g Bucket<K, V, L, TYPE>,
-        async_guard: &'g AsyncGuard,
-    ) -> Option<Writer<K, V, L, TYPE>> {
-        if likely(bucket.rw_lock.lock_async_with(|| async_guard.reset()).await) {
-            // The `bucket` was not killed, and will not be killed until the `Writer` is dropped.
-            // This guarantees that the `BucketArray` will survive as long as the `Writer` is alive.
-            Some(Self::from_bucket(bucket))
-        } else {
-            None
-        }
-    }
-
+    /// Locks the [`Bucket`] synchronously, possibly after blocking the thread.
     #[cold]
     fn lock_sync_wait(bucket: &Bucket<K, V, L, TYPE>) -> Option<Writer<K, V, L, TYPE>> {
         if likely(bucket.rw_lock.lock_sync()) {
