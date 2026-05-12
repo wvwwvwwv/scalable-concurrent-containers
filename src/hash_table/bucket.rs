@@ -715,7 +715,7 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
         let result = bucket.rw_lock.try_lock();
         if likely(result.is_ok()) {
             Ok(Some(Self::from_bucket(bucket)))
-        } else if likely(result == Err(TryLockError::Poisoned)) {
+        } else if result == Err(TryLockError::Poisoned) {
             Ok(None)
         } else {
             Err(())

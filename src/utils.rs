@@ -218,7 +218,7 @@ impl LockPager for Pin<&mut AsyncPager> {
         } else {
             lock.try_lock()
         };
-        if result.is_ok() {
+        if likely(result.is_ok()) {
             return Ok(true);
         } else if result == Err(TryLockError::Poisoned) {
             return Ok(false);
