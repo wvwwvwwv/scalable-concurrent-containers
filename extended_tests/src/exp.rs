@@ -67,7 +67,7 @@ fn overflow() {
 
     let build_hasher = RandomState::new();
     for b in [32, 128, 512, 2048, 8192, 32768, 131_072, 524_288, 2_097_152] {
-        let resize_when = 24;
+        let resize_when = 26;
         let mut buckets: Vec<usize> = vec![0; b];
         let n = (b / 32) * resize_when * BUCKET_LEN;
         for key in 0..n {
