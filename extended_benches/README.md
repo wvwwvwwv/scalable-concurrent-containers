@@ -5,7 +5,7 @@ The benchmark tests are based on [`conc-map-bench`](https://github.com/xacrimon/
 ## Intel
 
 ```
-Rust: 1.94 (RUSTFLAGS='-C target_feature=+avx2')
+Rust: 1.95 (RUSTFLAGS='-C target_feature=+avx2')
 OS: SLES 15 SP7
 CPU: Intel(R) Xeon(R) Gold 6448H (24 cores, 48 threads)
 ```
@@ -47,8 +47,8 @@ read  insert remove update
 ## Apple
 
 ```
-Rust: 1.94
-OS: macOS 26.3.1
+Rust: 1.95
+OS: macOS 26.5.0
 CPU: Apple M4 Pro
 ```
 
