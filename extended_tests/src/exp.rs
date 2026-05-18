@@ -96,7 +96,8 @@ fn overflow() {
             (to_f64(o) / to_f64(b)) * 100.0
         );
         for d in map.iter().enumerate() {
-            print!("{}:{} ", d.0, d.1);
+            let acc: usize = map.iter().skip(d.0).sum();
+            print!("{}:{} {acc} ", d.0, d.1);
         }
         println!();
     }

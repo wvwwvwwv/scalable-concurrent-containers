@@ -98,7 +98,7 @@ struct Metadata<K, V, const LEN: usize> {
 }
 
 /// The size of the linked data block.
-const LINKED_BUCKET_LEN: usize = 8;
+const LINKED_BUCKET_LEN: usize = 4;
 
 /// Represents an invalid state of [`EntryPtr`].
 const INVALID: u8 = 32;
