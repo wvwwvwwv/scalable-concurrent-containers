@@ -5,7 +5,7 @@
 
 3.7.2
 
-* `Hash*` micro optimization.
+* Reduce the lifetime of `sdd::Guard` in iterator methods of `Hash*` containers.
 
 3.7.1
 

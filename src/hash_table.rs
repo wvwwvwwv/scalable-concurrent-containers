@@ -573,13 +573,14 @@ where
     ///
     /// This method stops iterating when the closure returns `false`.
     #[inline]
-    fn for_each_reader_sync<F>(&self, guard: &Guard, mut f: F)
+    fn for_each_reader_sync<F>(&self, mut f: F)
     where
         F: FnMut(Reader<K, V, L, TYPE>, NonNull<DataBlock<K, V, BUCKET_LEN>>) -> bool,
     {
+        let guard = Guard::new();
         let mut start_index = 0;
         let mut prev_len = 0;
-        while let Some(current_array) = self.bucket_array(guard) {
+        while let Some(current_array) = self.bucket_array(&guard) {
             // In case the method is repeating the routine, iterate over entries from the middle of
             // the array.
             start_index = if prev_len == 0 || prev_len == current_array.len() {
@@ -591,8 +592,8 @@ where
 
             while start_index < current_array.len() {
                 let index = start_index;
-                if let Some(old_array) = current_array.linked_array(guard) {
-                    self.incremental_rehash_sync::<false>(current_array, guard);
+                if let Some(old_array) = current_array.linked_array(&guard) {
+                    self.incremental_rehash_sync::<false>(current_array, &guard);
                     self.dedup_bucket_sync::<false>(current_array, old_array, index);
                 }
 
@@ -625,7 +626,7 @@ where
         expected_array_len: usize,
         mut f: F,
     ) where
-        F: FnMut(LockedBucket<K, V, L, TYPE>, &mut bool) -> bool,
+        F: FnMut(LockedBucket<K, V, L, TYPE>, &mut bool, &Guard) -> bool,
     {
         let async_guard = AsyncGuard::default();
         let mut prev_len = expected_array_len;
@@ -669,7 +670,7 @@ where
                         bucket_index,
                         bucket_array: into_non_null(current_array),
                     };
-                    if !f(locked_bucket, &mut removed) {
+                    if !f(locked_bucket, &mut removed, async_guard.guard()) {
                         // Stop iterating over buckets.
                         start_index = current_array_len;
                         break;
@@ -700,18 +701,14 @@ where
     ///
     /// This methods stops iterating when the closure returns `false`.
     #[inline]
-    fn for_each_writer_sync<F>(
-        &self,
-        mut start_index: usize,
-        expected_array_len: usize,
-        guard: &Guard,
-        mut f: F,
-    ) where
-        F: FnMut(LockedBucket<K, V, L, TYPE>, &mut bool) -> bool,
+    fn for_each_writer_sync<F>(&self, mut start_index: usize, expected_array_len: usize, mut f: F)
+    where
+        F: FnMut(LockedBucket<K, V, L, TYPE>, &mut bool, &Guard) -> bool,
     {
+        let guard = Guard::new();
         let mut prev_len = expected_array_len;
         let mut removed = false;
-        while let Some(current_array) = self.bucket_array(guard) {
+        while let Some(current_array) = self.bucket_array(&guard) {
             // In case the method is repeating the routine, iterate over entries from the middle of
             // the array.
             let current_array_len = current_array.len();
@@ -724,8 +721,8 @@ where
 
             while start_index < current_array_len {
                 let bucket_index = start_index;
-                if let Some(old_array) = current_array.linked_array(guard) {
-                    self.incremental_rehash_sync::<false>(current_array, guard);
+                if let Some(old_array) = current_array.linked_array(&guard) {
+                    self.incremental_rehash_sync::<false>(current_array, &guard);
                     self.dedup_bucket_sync::<false>(current_array, old_array, bucket_index);
                 }
 
@@ -737,7 +734,7 @@ where
                         bucket_index,
                         bucket_array: into_non_null(current_array),
                     };
-                    if !f(locked_bucket, &mut removed) {
+                    if !f(locked_bucket, &mut removed, &guard) {
                         // Stop iterating over buckets.
                         start_index = current_array_len;
                         break;
@@ -758,8 +755,8 @@ where
             if TYPE == INDEX {
                 guard.accelerate();
             }
-            if let Some(current_array) = self.bucket_array(guard) {
-                self.try_shrink(current_array, 0, guard);
+            if let Some(current_array) = self.bucket_array(&guard) {
+                self.try_shrink(current_array, 0, &guard);
             }
         }
     }
@@ -1604,7 +1601,7 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
 
         let mut next_entry = None;
         hash_table
-            .for_each_writer_async(next_index, len, |locked_bucket, _| {
+            .for_each_writer_async(next_index, len, |locked_bucket, _, _| {
                 *entry_ptr = EntryPtr::null();
                 if entry_ptr.find_next(&locked_bucket.writer) {
                     next_entry = Some(locked_bucket);
@@ -1645,7 +1642,7 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
         }
 
         let mut next_entry = None;
-        hash_table.for_each_writer_sync(next_index, len, &Guard::new(), |locked_bucket, _| {
+        hash_table.for_each_writer_sync(next_index, len, |locked_bucket, _, _| {
             *entry_ptr = EntryPtr::null();
             if entry_ptr.find_next(&locked_bucket.writer) {
                 next_entry = Some(locked_bucket);
