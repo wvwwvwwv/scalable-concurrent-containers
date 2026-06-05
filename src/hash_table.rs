@@ -43,13 +43,13 @@ where
     fn hasher(&self) -> &H;
 
     /// Returns a reference to the [`BucketArray`] pointer.
-    fn bucket_array_var(&self) -> &AtomicRaw<BucketArray<K, V, L, TYPE>>;
+    fn array_var(&self) -> &AtomicRaw<BucketArray<K, V, L, TYPE>>;
 
     /// Returns a reference to the current [`BucketArray`].
     #[inline]
-    fn bucket_array<'g>(&self, guard: &'g Guard) -> Option<&'g BucketArray<K, V, L, TYPE>> {
+    fn array<'g>(&self, guard: &'g Guard) -> Option<&'g BucketArray<K, V, L, TYPE>> {
         unsafe {
-            self.bucket_array_var()
+            self.array_var()
                 .load(Acquire, guard)
                 .into_ptr()
                 .as_ref_unchecked()
@@ -58,15 +58,15 @@ where
 
     /// Passes the bucket array to the garbage collector associated with the hash table type.
     #[inline]
-    fn defer_reclaim(&self, bucket_array: Owned<BucketArray<K, V, L, TYPE>>, _guard: &Guard) {
-        drop(bucket_array);
+    fn defer_reclaim(&self, array: Owned<BucketArray<K, V, L, TYPE>>, _guard: &Guard) {
+        drop(array);
     }
 
     /// Calculates the bucket index from the supplied key.
     #[inline]
     fn calculate_bucket_index(&self, hash: u64) -> usize {
         unsafe {
-            self.bucket_array_var()
+            self.array_var()
                 .load(Acquire, &Guard::new())
                 .into_ptr()
                 .as_ref_unchecked()
@@ -111,7 +111,7 @@ where
             ) {
                 Ok(_) => {
                     let guard = Guard::new();
-                    if let Some(current_array) = self.bucket_array(&guard) {
+                    if let Some(current_array) = self.array(&guard) {
                         if !current_array.has_linked_array() {
                             self.try_resize(current_array, &guard);
                         }
@@ -127,34 +127,31 @@ where
     ///
     /// Allocates a new one if no bucket array has been allocated.
     #[inline]
-    fn get_or_create_bucket_array<'g>(&self, guard: &'g Guard) -> &'g BucketArray<K, V, L, TYPE> {
-        if let Some(current_array) = self.bucket_array(guard) {
+    fn get_or_create_array<'g>(&self, guard: &'g Guard) -> &'g BucketArray<K, V, L, TYPE> {
+        if let Some(current_array) = self.array(guard) {
             current_array
         } else {
             cold_path();
-            self.allocate_bucket_array(guard)
+            self.allocate_array(guard)
         }
     }
 
     /// Allocates a new bucket array.
-    fn allocate_bucket_array<'g>(&self, guard: &'g Guard) -> &'g BucketArray<K, V, L, TYPE> {
-        unsafe {
-            let capacity = self.minimum_capacity();
-            let new_bucket_array =
-                Owned::new_with_unchecked(|| BucketArray::new(capacity, AtomicRaw::null()));
-            let new_bucket_array_ptr = new_bucket_array.into_raw();
-            match self.bucket_array_var().compare_exchange(
-                RawPtr::null(),
-                new_bucket_array_ptr,
-                AcqRel,
-                Acquire,
-                guard,
-            ) {
-                Ok(_) => unwrap_unchecked(deref_unchecked(new_bucket_array_ptr)),
-                Err(ptr) => {
-                    drop(get_owned(new_bucket_array_ptr));
-                    unwrap_unchecked(deref_unchecked(ptr))
-                }
+    fn allocate_array<'g>(&self, guard: &'g Guard) -> &'g BucketArray<K, V, L, TYPE> {
+        let capacity = self.minimum_capacity();
+        let new_array = BucketArray::alloc(capacity, AtomicRaw::null());
+        let new_array_ptr = new_array.into_raw();
+        match self.array_var().compare_exchange(
+            RawPtr::null(),
+            new_array_ptr,
+            AcqRel,
+            Acquire,
+            guard,
+        ) {
+            Ok(_) => unwrap_unchecked(deref_unchecked(new_array_ptr)),
+            Err(ptr) => {
+                drop(get_owned(new_array_ptr));
+                unwrap_unchecked(deref_unchecked(ptr))
             }
         }
     }
@@ -162,7 +159,7 @@ where
     /// Returns the number of entry slots.
     #[inline]
     fn num_slots(&self, guard: &Guard) -> usize {
-        if let Some(current_array) = self.bucket_array(guard) {
+        if let Some(current_array) = self.array(guard) {
             current_array.num_slots()
         } else {
             0
@@ -174,7 +171,7 @@ where
     /// In case there are more than `usize::MAX` entries, it returns `usize::MAX`.
     fn num_entries(&self, guard: &Guard) -> usize {
         let mut num_entries: usize = 0;
-        if let Some(current_array) = self.bucket_array(guard) {
+        if let Some(current_array) = self.array(guard) {
             if let Some(old_array) = current_array.linked_array(guard) {
                 self.incremental_rehash_sync::<true>(current_array, guard);
                 for i in 0..old_array.len() {
@@ -193,7 +190,7 @@ where
 
     /// Returns `true` if a valid entry is found.
     fn has_entry(&self, guard: &Guard) -> bool {
-        if let Some(current_array) = self.bucket_array(guard) {
+        if let Some(current_array) = self.array(guard) {
             if let Some(old_array) = current_array.linked_array(guard) {
                 self.incremental_rehash_sync::<true>(current_array, guard);
                 for i in 0..old_array.len() {
@@ -237,7 +234,7 @@ where
         debug_assert_eq!(TYPE, INDEX);
 
         let hash = self.hash(key);
-        let mut current_array_ptr = self.bucket_array_var().load(Acquire, guard);
+        let mut current_array_ptr = self.array_var().load(Acquire, guard);
         while let Some(current_array) = deref_unchecked(current_array_ptr) {
             if let Some(old_array) = current_array.linked_array(guard) {
                 self.incremental_rehash_sync::<true>(current_array, guard);
@@ -260,7 +257,7 @@ where
                 return Some(entry);
             }
 
-            let new_current_array_ptr = self.bucket_array_var().load(Acquire, guard);
+            let new_current_array_ptr = self.array_var().load(Acquire, guard);
             if current_array_ptr == new_current_array_ptr {
                 break;
             }
@@ -278,8 +275,7 @@ where
     {
         let hash = self.hash(key);
         let async_guard = AsyncGuard::default();
-        while let Some(current_array) = async_guard.load_unchecked(self.bucket_array_var(), Acquire)
-        {
+        while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
             if current_array.has_linked_array() {
                 self.incremental_rehash_async(current_array, &async_guard)
                     .await;
@@ -318,7 +314,7 @@ where
     {
         let hash = self.hash(key);
         let guard = Guard::new();
-        while let Some(current_array) = self.bucket_array(&guard) {
+        while let Some(current_array) = self.array(&guard) {
             let index = current_array.bucket_index(hash);
             if let Some(old_array) = current_array.linked_array(&guard) {
                 self.incremental_rehash_sync::<false>(current_array, &guard);
@@ -347,7 +343,7 @@ where
             return locked_bucket;
         }
         loop {
-            let current_array = self.get_or_create_bucket_array(async_guard.guard());
+            let current_array = self.get_or_create_array(async_guard.guard());
             if current_array.has_linked_array() {
                 self.incremental_rehash_async(current_array, &async_guard)
                     .await;
@@ -376,7 +372,7 @@ where
                     writer,
                     data_block: current_array.data_block(bucket_index),
                     bucket_index,
-                    bucket_array: into_non_null(current_array),
+                    array: into_non_null(current_array),
                 };
             }
         }
@@ -389,7 +385,7 @@ where
     fn writer_sync(&self, hash: u64) -> LockedBucket<K, V, L, TYPE> {
         let guard = Guard::new();
         loop {
-            let current_array = self.get_or_create_bucket_array(&guard);
+            let current_array = self.get_or_create_array(&guard);
             let bucket_index = current_array.bucket_index(hash);
             if let Some(old_array) = current_array.linked_array(&guard) {
                 self.incremental_rehash_sync::<false>(current_array, &guard);
@@ -409,7 +405,7 @@ where
                     writer,
                     data_block: current_array.data_block(bucket_index),
                     bucket_index,
-                    bucket_array: into_non_null(current_array),
+                    array: into_non_null(current_array),
                 };
             }
         }
@@ -424,8 +420,7 @@ where
         if let Some(locked_bucket) = self.try_optional_writer::<false>(hash, async_guard.guard()) {
             return Some(locked_bucket);
         }
-        while let Some(current_array) = async_guard.load_unchecked(self.bucket_array_var(), Acquire)
-        {
+        while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
             if current_array.has_linked_array() {
                 self.incremental_rehash_async(current_array, &async_guard)
                     .await;
@@ -448,7 +443,7 @@ where
                     writer,
                     data_block: current_array.data_block(bucket_index),
                     bucket_index,
-                    bucket_array: into_non_null(current_array),
+                    array: into_non_null(current_array),
                 });
             }
         }
@@ -461,7 +456,7 @@ where
     #[inline]
     fn optional_writer_sync(&self, hash: u64) -> Option<LockedBucket<K, V, L, TYPE>> {
         let guard = Guard::new();
-        while let Some(current_array) = self.bucket_array(&guard) {
+        while let Some(current_array) = self.array(&guard) {
             let bucket_index = current_array.bucket_index(hash);
             if let Some(old_array) = current_array.linked_array(&guard) {
                 self.incremental_rehash_sync::<false>(current_array, &guard);
@@ -474,7 +469,7 @@ where
                     writer,
                     data_block: current_array.data_block(bucket_index),
                     bucket_index,
-                    bucket_array: into_non_null(current_array),
+                    array: into_non_null(current_array),
                 });
             }
         }
@@ -488,7 +483,7 @@ where
         hash: u64,
         guard: &Guard,
     ) -> Option<LockedBucket<K, V, L, TYPE>> {
-        if let Some(current_array) = self.bucket_array(guard) {
+        if let Some(current_array) = self.array(guard) {
             if current_array.has_linked_array() {
                 return None;
             }
@@ -502,7 +497,7 @@ where
                     writer,
                     data_block: current_array.data_block(bucket_index),
                     bucket_index,
-                    bucket_array: into_non_null(current_array),
+                    array: into_non_null(current_array),
                 });
             }
         }
@@ -520,8 +515,7 @@ where
         let async_guard = AsyncGuard::default();
         let mut start_index = 0;
         let mut prev_len = 0;
-        while let Some(current_array) = async_guard.load_unchecked(self.bucket_array_var(), Acquire)
-        {
+        while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
             // In case the method is repeating the routine, iterate over entries from the middle of
             // the array.
             start_index = if prev_len == 0 || prev_len == current_array.len() {
@@ -547,7 +541,7 @@ where
 
                 let bucket = current_array.bucket(start_index);
                 if let Some(reader) = Reader::lock_async(bucket, &async_guard).await {
-                    if !async_guard.check_ref(self.bucket_array_var(), current_array, Acquire) {
+                    if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
                         // `current_array` is no longer the current one.
                         break;
                     }
@@ -580,7 +574,7 @@ where
         let guard = Guard::new();
         let mut start_index = 0;
         let mut prev_len = 0;
-        while let Some(current_array) = self.bucket_array(&guard) {
+        while let Some(current_array) = self.array(&guard) {
             // In case the method is repeating the routine, iterate over entries from the middle of
             // the array.
             start_index = if prev_len == 0 || prev_len == current_array.len() {
@@ -631,8 +625,7 @@ where
         let async_guard = AsyncGuard::default();
         let mut prev_len = expected_array_len;
         let mut removed = false;
-        while let Some(current_array) = async_guard.load_unchecked(self.bucket_array_var(), Acquire)
-        {
+        while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
             // In case the method is repeating the routine, iterate over entries from the middle of
             // the array.
             let current_array_len = current_array.len();
@@ -660,7 +653,7 @@ where
 
                 let bucket = current_array.bucket(bucket_index);
                 if let Some(writer) = Writer::lock_async(bucket, &async_guard).await {
-                    if !async_guard.check_ref(self.bucket_array_var(), current_array, Acquire) {
+                    if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
                         // `current_array` is no longer the current one.
                         break;
                     }
@@ -668,7 +661,7 @@ where
                         writer,
                         data_block: current_array.data_block(bucket_index),
                         bucket_index,
-                        bucket_array: into_non_null(current_array),
+                        array: into_non_null(current_array),
                     };
                     if !f(locked_bucket, &mut removed, async_guard.guard()) {
                         // Stop iterating over buckets.
@@ -691,7 +684,7 @@ where
             if TYPE == INDEX {
                 async_guard.guard().accelerate();
             }
-            if let Some(current_array) = self.bucket_array(async_guard.guard()) {
+            if let Some(current_array) = self.array(async_guard.guard()) {
                 self.try_shrink(current_array, 0, async_guard.guard());
             }
         }
@@ -708,7 +701,7 @@ where
         let guard = Guard::new();
         let mut prev_len = expected_array_len;
         let mut removed = false;
-        while let Some(current_array) = self.bucket_array(&guard) {
+        while let Some(current_array) = self.array(&guard) {
             // In case the method is repeating the routine, iterate over entries from the middle of
             // the array.
             let current_array_len = current_array.len();
@@ -732,7 +725,7 @@ where
                         writer,
                         data_block: current_array.data_block(bucket_index),
                         bucket_index,
-                        bucket_array: into_non_null(current_array),
+                        array: into_non_null(current_array),
                     };
                     if !f(locked_bucket, &mut removed, &guard) {
                         // Stop iterating over buckets.
@@ -755,7 +748,7 @@ where
             if TYPE == INDEX {
                 guard.accelerate();
             }
-            if let Some(current_array) = self.bucket_array(&guard) {
+            if let Some(current_array) = self.array(&guard) {
                 self.try_shrink(current_array, 0, &guard);
             }
         }
@@ -765,7 +758,7 @@ where
     #[inline]
     fn try_reserve_bucket(&self, hash: u64, guard: &Guard) -> Option<LockedBucket<K, V, L, TYPE>> {
         loop {
-            let current_array = self.get_or_create_bucket_array(guard);
+            let current_array = self.get_or_create_array(guard);
             let bucket_index = current_array.bucket_index(hash);
             if let Some(old_array) = current_array.linked_array(guard) {
                 self.incremental_rehash_sync::<true>(current_array, guard);
@@ -791,7 +784,7 @@ where
                     writer,
                     data_block: current_array.data_block(bucket_index),
                     bucket_index,
-                    bucket_array: into_non_null(current_array),
+                    array: into_non_null(current_array),
                 });
             }
         }
@@ -814,7 +807,7 @@ where
         index: usize,
         async_guard: &'g AsyncGuard,
     ) -> bool {
-        if !async_guard.check_ref(self.bucket_array_var(), current_array, Acquire) {
+        if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
             // A new bucket array was created in the meantime.
             return false;
         }
@@ -1197,12 +1190,12 @@ where
                 }
 
                 if Self::end_incremental_rehash(rehashing_guard.0, rehashing_guard.1, true) {
-                    if let Some(bucket_array) = get_owned(current_array.linked_array_var().swap(
+                    if let Some(array) = get_owned(current_array.linked_array_var().swap(
                         RawPtr::null(),
                         Release,
                         async_guard.guard(),
                     )) {
-                        self.defer_reclaim(bucket_array, async_guard.guard());
+                        self.defer_reclaim(array, async_guard.guard());
                     }
                 }
                 rehashing_guard.forget();
@@ -1253,12 +1246,12 @@ where
                 }
 
                 if Self::end_incremental_rehash(rehashing_guard.0, rehashing_guard.1, true) {
-                    if let Some(bucket_array) = get_owned(current_array.linked_array_var().swap(
+                    if let Some(array) = get_owned(current_array.linked_array_var().swap(
                         RawPtr::null(),
                         Release,
                         guard,
                     )) {
-                        self.defer_reclaim(bucket_array, guard);
+                        self.defer_reclaim(array, guard);
                     }
                 }
                 rehashing_guard.forget();
@@ -1309,19 +1302,16 @@ where
     /// first half of this method, before acquiring the resize lock. The last sampling is done after
     /// acquiring the resize lock with a very large sample size.
     fn try_resize(&self, sampled_array: &BucketArray<K, V, L, TYPE>, guard: &Guard) {
-        let current_array_ptr = self.bucket_array_var().load(Acquire, guard);
+        let current_array_ptr = self.array_var().load(Acquire, guard);
         let Some(current_array) = deref_unchecked(current_array_ptr) else {
             // The hash table is empty.
             return;
         };
-        if !ptr::eq(current_array, sampled_array) {
-            // The preliminary sampling result cannot be trusted anymore.
-            return;
-        } else if current_array.has_linked_array() {
-            // Cannot resize with a bucket array linked to the current bucket array.
-            return;
-        } else if self.minimum_capacity_var().load(Relaxed) >= RESIZING {
-            // The table is being resized.
+        if !ptr::eq(current_array, sampled_array)
+            || current_array.has_linked_array()
+            || self.minimum_capacity_var().load(Relaxed) >= RESIZING
+        {
+            // The pointer changed, there is a a bucket array linked to it, or being resized.
             return;
         }
 
@@ -1356,50 +1346,45 @@ where
             self.minimum_capacity_var().fetch_sub(RESIZING, Release);
         });
 
-        if self.bucket_array_var().load(Acquire, guard) != current_array_ptr {
+        if self.array_var().load(Acquire, guard) != current_array_ptr {
             // Resized in the meantime.
             return;
         }
 
         if try_drop_table {
             // Try to drop the hash table with all the buckets locked.
-            let mut writer_guard = ExitGuard::new(
-                (0, false),
-                #[inline]
-                |(len, success): (usize, bool)| {
-                    for i in 0..len {
-                        let writer = Writer::from_bucket(current_array.bucket(i));
-                        if success {
-                            debug_assert_eq!(writer.len(), 0);
-                            writer.kill();
-                        }
+            let mut writer_guard = ExitGuard::new((0, false), |(len, success): (usize, bool)| {
+                for i in 0..len {
+                    let writer = Writer::from_bucket(current_array.bucket(i));
+                    if success {
+                        writer.kill();
                     }
-                },
-            );
+                }
+            });
 
-            if !(0..current_array.len()).any(|i| {
+            if (0..current_array.len()).all(|i| {
                 if let Ok(Some(writer)) = Writer::try_lock(current_array.bucket(i)) {
                     if writer.len() == 0 {
                         // The bucket will be unlocked later.
                         writer_guard.0 = i + 1;
                         forget(writer);
-                        return false;
+                        return true;
                     }
                 }
-                true
+                false
             }) {
                 // All the buckets are empty and locked.
                 writer_guard.1 = true;
-                if let Some(bucket_array) =
-                    get_owned(self.bucket_array_var().swap(RawPtr::null(), Release, guard))
+                if let Some(array) =
+                    get_owned(self.array_var().swap(RawPtr::null(), Release, guard))
                 {
-                    self.defer_reclaim(bucket_array, guard);
+                    self.defer_reclaim(array, guard);
                 }
             }
         } else if try_resize {
             // Recheck the sampling result before allocating a new bucket array.
             //
-            // By sampling buckets at both ends of the bucket array, the effect of mutable iterators
+            // By sampling buckets at the end of the bucket array, the effect of mutable iterators
             // on sampling is minimized.
             let sample_size = current_array.full_sample_size();
             let estimation = Self::sample(
@@ -1407,7 +1392,6 @@ where
                 current_array.len() - sample_size,
                 sample_size,
             );
-            let estimation = Self::sample(current_array, 0, sample_size).max(estimation);
             let new_capacity = BucketArray::<K, V, L, TYPE>::optimal_capacity(
                 capacity,
                 estimation,
@@ -1415,16 +1399,27 @@ where
                 maximum_capacity,
             );
             if new_capacity != capacity {
-                let new_bucket_array = unsafe {
-                    Owned::new_with_unchecked(|| {
-                        BucketArray::<K, V, L, TYPE>::new(
-                            new_capacity,
-                            AtomicRaw::new(current_array_ptr),
+                let array = BucketArray::<K, V, L, TYPE>::alloc(
+                    new_capacity,
+                    AtomicRaw::new(current_array_ptr),
+                );
+
+                // Recheck the optimal capacity if the hash table is shrunk.
+                if new_capacity < capacity
+                    && new_capacity
+                        < BucketArray::<K, V, L, TYPE>::optimal_capacity(
+                            capacity,
+                            Self::sample(current_array, 0, sample_size),
+                            minimum_capacity,
+                            maximum_capacity,
                         )
-                    })
-                };
-                self.bucket_array_var()
-                    .store(new_bucket_array.into_raw(), Release);
+                {
+                    array.linked_array_var().store(RawPtr::null(), Relaxed);
+                    array.rehashing_metadata().store(usize::MAX, Relaxed);
+                    return;
+                }
+
+                self.array_var().store(array.into_raw(), Release);
             }
         }
     }
@@ -1459,14 +1454,14 @@ pub(crate) struct LockedBucket<K, V, L: LruList, const TYPE: char> {
     /// Corresponding [`BucketArray`].
     ///
     /// The [`BucketArray`] is not dropped as long as it holds an exclusive lock on the [`Bucket`].
-    pub bucket_array: NonNull<BucketArray<K, V, L, TYPE>>,
+    pub array: NonNull<BucketArray<K, V, L, TYPE>>,
 }
 
 impl<K, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> {
     /// Returns a reference to the [`BucketArray`] that contains this [`LockedBucket`].
     #[inline]
-    pub(crate) const fn bucket_array(&self) -> &BucketArray<K, V, L, TYPE> {
-        unsafe { self.bucket_array.as_ref() }
+    pub(crate) const fn array(&self) -> &BucketArray<K, V, L, TYPE> {
+        unsafe { self.array.as_ref() }
     }
 
     /// Gets a mutable reference to the entry.
@@ -1550,7 +1545,7 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
     /// Sets that there can be a garbage entry in the bucket so the epoch should be advanced.
     #[inline]
     pub(crate) const fn set_has_garbage(&self, guard: &Guard) {
-        let sample_size = self.bucket_array().large_sample_size();
+        let sample_size = self.array().large_sample_size();
         if self.bucket_index % (sample_size * sample_size) == 0 {
             guard.set_has_garbage();
         }
@@ -1562,8 +1557,8 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
     where
         H: BuildHasher,
     {
-        if let Some(current_array) = hash_table.bucket_array(guard) {
-            if ptr::eq(current_array, self.bucket_array()) {
+        if let Some(current_array) = hash_table.array(guard) {
+            if ptr::eq(current_array, self.array()) {
                 let bucket_index = self.bucket_index;
                 drop(self);
 
@@ -1588,7 +1583,7 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
         }
 
         let next_index = self.bucket_index + 1;
-        let len = self.bucket_array().len();
+        let len = self.array().len();
 
         if self.writer.len() == 0 {
             self.try_shrink(hash_table, &Guard::new());
@@ -1630,7 +1625,7 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
         }
 
         let next_index = self.bucket_index + 1;
-        let len = self.bucket_array().len();
+        let len = self.array().len();
 
         if self.writer.len() == 0 {
             self.try_shrink(hash_table, &Guard::new());

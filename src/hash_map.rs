@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicUsize;
-use sdd::{AtomicRaw, Owned};
+use sdd::AtomicRaw;
 
 use super::hash_table::bucket::{EntryPtr, MAP};
 use super::hash_table::bucket_array::BucketArray;
@@ -77,7 +77,7 @@ pub struct HashMap<K, V, H = RandomState>
 where
     H: BuildHasher,
 {
-    bucket_array: AtomicRaw<BucketArray<K, V, (), MAP>>,
+    array: AtomicRaw<BucketArray<K, V, (), MAP>>,
     minimum_capacity: AtomicUsize,
     build_hasher: H,
 }
@@ -169,7 +169,7 @@ where
     #[inline]
     pub const fn with_hasher(build_hasher: H) -> Self {
         Self {
-            bucket_array: AtomicRaw::null(),
+            array: AtomicRaw::null(),
             minimum_capacity: AtomicUsize::new(0),
             build_hasher,
         }
@@ -208,19 +208,15 @@ where
         let (array, minimum_capacity) = if capacity == 0 {
             (AtomicRaw::null(), AtomicUsize::new(0))
         } else {
-            let bucket_array = unsafe {
-                Owned::new_with_unchecked(|| {
-                    BucketArray::<K, V, (), MAP>::new(capacity, AtomicRaw::null())
-                })
-            };
-            let minimum_capacity = bucket_array.num_slots();
+            let array = BucketArray::<K, V, (), MAP>::alloc(capacity, AtomicRaw::null());
+            let minimum_capacity = array.num_slots();
             (
-                AtomicRaw::new(bucket_array.into_raw()),
+                AtomicRaw::new(array.into_raw()),
                 AtomicUsize::new(minimum_capacity),
             )
         };
         Self {
-            bucket_array: array,
+            array,
             minimum_capacity,
             build_hasher,
         }
@@ -1585,7 +1581,7 @@ where
 {
     #[inline]
     fn drop(&mut self) {
-        drop_in_place(self.bucket_array.load(Acquire, fake_ref(self)));
+        drop_in_place(self.array.load(Acquire, fake_ref(self)));
         for _ in 0..4 {
             Guard::new().accelerate();
         }
@@ -1622,8 +1618,8 @@ where
     }
 
     #[inline]
-    fn bucket_array_var(&self) -> &AtomicRaw<BucketArray<K, V, (), MAP>> {
-        &self.bucket_array
+    fn array_var(&self) -> &AtomicRaw<BucketArray<K, V, (), MAP>> {
+        &self.array
     }
 
     #[inline]
@@ -2395,7 +2391,7 @@ where
         debug_assert!(result >= self.additional);
 
         let guard = Guard::new();
-        if let Some(current_array) = self.hashmap.bucket_array(&guard) {
+        if let Some(current_array) = self.hashmap.array(&guard) {
             self.try_shrink(current_array, 0, &guard);
         }
     }

@@ -5,7 +5,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
-use sdd::{AtomicRaw, RawPtr};
+use sdd::{AtomicRaw, Owned, RawPtr};
 
 use super::bucket::{BUCKET_LEN, Bucket, INDEX, LruList};
 use crate::Guard;
@@ -26,13 +26,13 @@ pub struct BucketArray<K, V, L: LruList, const TYPE: char> {
 }
 
 impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
-    /// Creates a new [`BucketArray`] of the given capacity.
+    /// Allocates a new [`BucketArray`] of the given capacity.
     ///
     /// `capacity` is the desired number of entries, not the length of the bucket array.
-    pub(crate) fn new(
+    pub(crate) fn alloc(
         capacity: usize,
         linked_array: AtomicRaw<BucketArray<K, V, L, TYPE>>,
-    ) -> Self {
+    ) -> Owned<Self> {
         let adjusted_capacity = capacity
             .min(1_usize << (usize::BITS - 2))
             .next_power_of_two()
@@ -80,7 +80,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 buckets.add(i).write(Bucket::new());
             }
 
-            Self {
+            Owned::new_with_unchecked(|| Self {
                 buckets,
                 data_blocks,
                 array_len,
@@ -89,7 +89,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 bucket_ptr_offset: bucket_array_ptr_offset,
                 linked_array,
                 num_cleared_buckets: AtomicUsize::new(0),
-            }
+            })
         }
     }
 

@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicUsize;
-use sdd::{AtomicRaw, Owned};
+use sdd::AtomicRaw;
 
 use super::hash_table::MAXIMUM_CAPACITY_LIMIT;
 use super::hash_table::bucket::{CACHE, DoublyLinkedList, EntryPtr};
@@ -42,7 +42,7 @@ pub struct HashCache<K, V, H = RandomState>
 where
     H: BuildHasher,
 {
-    bucket_array: AtomicRaw<BucketArray<K, V, DoublyLinkedList, CACHE>>,
+    array: AtomicRaw<BucketArray<K, V, DoublyLinkedList, CACHE>>,
     minimum_capacity: AtomicUsize,
     maximum_capacity: usize,
     build_hasher: H,
@@ -131,7 +131,7 @@ where
     #[inline]
     pub const fn with_hasher(build_hasher: H) -> Self {
         HashCache {
-            bucket_array: AtomicRaw::null(),
+            array: AtomicRaw::null(),
             minimum_capacity: AtomicUsize::new(0),
             maximum_capacity: DEFAULT_MAXIMUM_CAPACITY,
             build_hasher,
@@ -176,17 +176,13 @@ where
         let (array, minimum_capacity) = if minimum_capacity == 0 {
             (AtomicRaw::null(), AtomicUsize::new(0))
         } else {
-            let bucket_array = unsafe {
-                Owned::new_with_unchecked(|| {
-                    BucketArray::<K, V, DoublyLinkedList, CACHE>::new(
-                        minimum_capacity,
-                        AtomicRaw::null(),
-                    )
-                })
-            };
-            let minimum_capacity = bucket_array.num_slots();
+            let array = BucketArray::<K, V, DoublyLinkedList, CACHE>::alloc(
+                minimum_capacity,
+                AtomicRaw::null(),
+            );
+            let minimum_capacity = array.num_slots();
             (
-                AtomicRaw::new(bucket_array.into_raw()),
+                AtomicRaw::new(array.into_raw()),
                 AtomicUsize::new(minimum_capacity),
             )
         };
@@ -196,7 +192,7 @@ where
             .min(MAXIMUM_CAPACITY_LIMIT)
             .next_power_of_two();
         HashCache {
-            bucket_array: array,
+            array,
             minimum_capacity,
             maximum_capacity,
             build_hasher,
@@ -1254,7 +1250,7 @@ where
 {
     #[inline]
     fn drop(&mut self) {
-        drop_in_place(self.bucket_array.load(Acquire, fake_ref(self)));
+        drop_in_place(self.array.load(Acquire, fake_ref(self)));
         for _ in 0..4 {
             Guard::new().accelerate();
         }
@@ -1293,8 +1289,8 @@ where
     }
 
     #[inline]
-    fn bucket_array_var(&self) -> &AtomicRaw<BucketArray<K, V, DoublyLinkedList, CACHE>> {
-        &self.bucket_array
+    fn array_var(&self) -> &AtomicRaw<BucketArray<K, V, DoublyLinkedList, CACHE>> {
+        &self.array
     }
 
     #[inline]

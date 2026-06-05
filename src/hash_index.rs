@@ -50,7 +50,7 @@ pub struct HashIndex<K, V, H = RandomState>
 where
     H: BuildHasher,
 {
-    bucket_array: AtomicRaw<BucketArray<K, V, (), INDEX>>,
+    array: AtomicRaw<BucketArray<K, V, (), INDEX>>,
     build_hasher: H,
     minimum_capacity: AtomicUsize,
     private_collector: PrivateCollector,
@@ -134,7 +134,7 @@ where
     #[inline]
     pub const fn with_hasher(build_hasher: H) -> Self {
         Self {
-            bucket_array: AtomicRaw::null(),
+            array: AtomicRaw::null(),
             build_hasher,
             minimum_capacity: AtomicUsize::new(0),
             private_collector: PrivateCollector::new(),
@@ -175,19 +175,15 @@ where
         let (array, minimum_capacity) = if capacity == 0 {
             (AtomicRaw::null(), AtomicUsize::new(0))
         } else {
-            let bucket_array = unsafe {
-                Owned::new_with_unchecked(|| {
-                    BucketArray::<K, V, (), INDEX>::new(capacity, AtomicRaw::null())
-                })
-            };
-            let minimum_capacity = bucket_array.num_slots();
+            let array = BucketArray::<K, V, (), INDEX>::alloc(capacity, AtomicRaw::null());
+            let minimum_capacity = array.num_slots();
             (
-                AtomicRaw::new(bucket_array.into_raw()),
+                AtomicRaw::new(array.into_raw()),
                 AtomicUsize::new(minimum_capacity),
             )
         };
         Self {
-            bucket_array: array,
+            array,
             build_hasher,
             minimum_capacity,
             private_collector: PrivateCollector::new(),
@@ -1298,7 +1294,7 @@ where
 {
     #[inline]
     fn drop(&mut self) {
-        drop_in_place(self.bucket_array.load(Acquire, fake_ref(self)));
+        drop_in_place(self.array.load(Acquire, fake_ref(self)));
         for _ in 0..4 {
             Guard::new().accelerate();
         }
@@ -1344,8 +1340,8 @@ where
     }
 
     #[inline]
-    fn bucket_array_var(&self) -> &AtomicRaw<BucketArray<K, V, (), INDEX>> {
-        &self.bucket_array
+    fn array_var(&self) -> &AtomicRaw<BucketArray<K, V, (), INDEX>> {
+        &self.array
     }
 
     #[inline]
@@ -2022,7 +2018,7 @@ where
         debug_assert!(result >= self.additional);
 
         let guard = Guard::new();
-        if let Some(current_array) = self.hashindex.bucket_array(&guard) {
+        if let Some(current_array) = self.hashindex.array(&guard) {
             self.try_shrink(current_array, 0, &guard);
         }
     }
@@ -2054,7 +2050,7 @@ where
     /// Starts iteration.
     fn start(&mut self) -> Option<&'h BucketArray<K, V, (), INDEX>> {
         // Start scanning.
-        let current_array = self.hashindex.bucket_array(self.guard)?;
+        let current_array = self.hashindex.array(self.guard)?;
         let array = if let Some(old_array) = current_array.linked_array(self.guard) {
             old_array
         } else {
@@ -2110,7 +2106,7 @@ where
             if self.index + 1 == array.len() {
                 // Move to a newer bucket array.
                 self.index = 0;
-                let current_array = self.hashindex.bucket_array(self.guard)?;
+                let current_array = self.hashindex.array(self.guard)?;
                 if self.bucket_array.is_some_and(|a| ptr::eq(a, current_array)) {
                     // Finished scanning.
                     self.bucket.take();
