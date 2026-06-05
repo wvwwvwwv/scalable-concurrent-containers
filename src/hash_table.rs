@@ -1399,7 +1399,7 @@ where
         } else if try_resize {
             // Recheck the sampling result before allocating a new bucket array.
             //
-            // By sampling buckets at the end of the bucket array, the effect of mutable iterators
+            // By sampling buckets at both ends of the bucket array, the effect of mutable iterators
             // on sampling is minimized.
             let sample_size = current_array.full_sample_size();
             let estimation = Self::sample(
@@ -1407,6 +1407,7 @@ where
                 current_array.len() - sample_size,
                 sample_size,
             );
+            let estimation = Self::sample(current_array, 0, sample_size).max(estimation);
             let new_capacity = BucketArray::<K, V, L, TYPE>::optimal_capacity(
                 capacity,
                 estimation,
