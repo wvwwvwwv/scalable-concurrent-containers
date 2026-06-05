@@ -20,7 +20,7 @@ use super::data_block::DataBlock;
 use super::exit_guard::ExitGuard;
 use super::hash_table::bucket::Bucket;
 use super::utils::{
-    AsyncGuard, cold_path, deref_unchecked, get_owned, into_non_null, unwrap_unchecked,
+    AsyncGuard, cold_path, deref_unchecked, get_owned, into_non_null, snapshot, unwrap_unchecked,
 };
 use super::{Equivalent, Guard};
 
@@ -597,6 +597,11 @@ where
 
                 let bucket = current_array.bucket(index);
                 if let Some(reader) = Reader::lock_sync(bucket) {
+                    if start_index % BUCKET_LEN * 2 == BUCKET_LEN - 1 {
+                        // Reset the guard for the global epoch to advance.
+                        drop(snapshot(&guard));
+                        forget(Guard::new());
+                    }
                     let data_block = current_array.data_block(index);
                     if !f(reader, data_block) {
                         return;
@@ -729,6 +734,11 @@ where
 
                 let bucket = current_array.bucket(bucket_index);
                 if let Some(writer) = Writer::lock_sync(bucket) {
+                    if start_index % BUCKET_LEN * 2 == BUCKET_LEN - 1 {
+                        // Reset the guard for the global epoch to advance.
+                        drop(snapshot(&guard));
+                        forget(Guard::new());
+                    }
                     let locked_bucket = LockedBucket {
                         writer,
                         data_block: current_array.data_block(bucket_index),
@@ -1325,7 +1335,11 @@ where
 
         let minimum_capacity = self.minimum_capacity();
         let maximum_capacity = self.maximum_capacity();
-        let estimation = Self::sample(current_array, 0, current_array.large_sample_size());
+        let estimation = Self::sample(
+            current_array,
+            current_array.len() - current_array.large_sample_size(),
+            current_array.large_sample_size(),
+        );
         let capacity = current_array.num_slots();
 
         let try_resize = BucketArray::<K, V, L, TYPE>::need_enlarge(capacity, estimation)
@@ -1395,11 +1409,8 @@ where
             // By sampling buckets at the end of the bucket array, the effect of mutable iterators
             // on sampling is minimized.
             let sample_size = current_array.full_sample_size();
-            let estimation = Self::sample(
-                current_array,
-                current_array.len() - sample_size,
-                sample_size,
-            );
+            let start_index = (current_array.len() - sample_size) / 2;
+            let estimation = Self::sample(current_array, start_index, sample_size);
             let new_capacity = BucketArray::<K, V, L, TYPE>::optimal_capacity(
                 capacity,
                 estimation,
@@ -1417,7 +1428,7 @@ where
                     && new_capacity
                         < BucketArray::<K, V, L, TYPE>::optimal_capacity(
                             capacity,
-                            Self::sample(current_array, 0, sample_size),
+                            Self::sample(current_array, 0, current_array.large_sample_size()),
                             minimum_capacity,
                             maximum_capacity,
                         )
