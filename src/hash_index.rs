@@ -146,7 +146,7 @@ where
     #[inline]
     pub fn with_hasher(build_hasher: H) -> Self {
         Self {
-            bucket_array: AtomicRaw::null(),
+            array: AtomicRaw::null(),
             build_hasher,
             minimum_capacity: AtomicUsize::new(0),
             private_collector: PrivateCollector::new(),

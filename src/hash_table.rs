@@ -541,6 +541,10 @@ where
 
                 let bucket = current_array.bucket(start_index);
                 if let Some(reader) = Reader::lock_async(bucket, &async_guard).await {
+                    if start_index % BUCKET_LEN * 2 == BUCKET_LEN - 1 {
+                        // Reset the guard for the global epoch to advance.
+                        async_guard.reset();
+                    }
                     if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
                         // `current_array` is no longer the current one.
                         break;
@@ -653,6 +657,10 @@ where
 
                 let bucket = current_array.bucket(bucket_index);
                 if let Some(writer) = Writer::lock_async(bucket, &async_guard).await {
+                    if start_index % BUCKET_LEN * 2 == BUCKET_LEN - 1 {
+                        // Reset the guard for the global epoch to advance.
+                        async_guard.reset();
+                    }
                     if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
                         // `current_array` is no longer the current one.
                         break;
