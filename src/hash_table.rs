@@ -1207,6 +1207,9 @@ where
                     debug_assert!(current_array.has_linked_array());
                 }
 
+                // Instantiate a guard before marking the result.
+                async_guard.guard();
+
                 if Self::end_incremental_rehash(rehashing_guard.0, rehashing_guard.1, true) {
                     if let Some(array) = get_owned(current_array.linked_array_var().swap(
                         RawPtr::null(),
