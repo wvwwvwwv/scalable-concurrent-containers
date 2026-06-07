@@ -1207,7 +1207,7 @@ where
                     debug_assert!(current_array.has_linked_array());
                 }
 
-                // Instantiate a guard before marking the result.
+                // Instantiate a guard before marking this incremental rehash operation as completed.
                 async_guard.guard();
 
                 if Self::end_incremental_rehash(rehashing_guard.0, rehashing_guard.1, true) {

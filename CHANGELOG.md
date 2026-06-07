@@ -6,6 +6,7 @@
 3.7.2
 
 * Reduce the lifetime of `sdd::Guard` in iterator methods of `Hash*` containers.
+* Fix a potential use-after-free bug in `Hash*` containers when using asynchronous methods.
 
 3.7.1
 
