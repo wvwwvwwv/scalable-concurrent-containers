@@ -46,6 +46,8 @@ where
     minimum_capacity: AtomicUsize,
     maximum_capacity: usize,
     build_hasher: H,
+    #[cfg(feature = "loom")]
+    private_collector: sdd::PrivateCollector,
 }
 
 /// The default maximum capacity of a [`HashCache`] is `256`.
@@ -147,6 +149,7 @@ where
             minimum_capacity: AtomicUsize::new(0),
             maximum_capacity: DEFAULT_MAXIMUM_CAPACITY,
             build_hasher,
+            private_collector: sdd::PrivateCollector::new(),
         }
     }
 
@@ -196,6 +199,8 @@ where
             minimum_capacity,
             maximum_capacity,
             build_hasher,
+            #[cfg(feature = "loom")]
+            private_collector: sdd::PrivateCollector::new(),
         }
     }
 }
@@ -1286,6 +1291,11 @@ where
     #[inline]
     fn hasher(&self) -> &H {
         &self.build_hasher
+    }
+
+    #[cfg(feature = "loom")]
+    fn private_collector(&self) -> &sdd::PrivateCollector {
+        &self.private_collector
     }
 
     #[inline]

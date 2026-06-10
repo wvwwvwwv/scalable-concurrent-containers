@@ -83,7 +83,7 @@ pub(crate) fn retire<D, T>(
     guard: &Guard,
 ) {
     if let Some(owned) = get_owned(ptr) {
-        if needs_drop::<D>() {
+        if cfg!(feature = "loom") || needs_drop::<D>() {
             unsafe {
                 private_collector.collect_owned(owned, guard);
             }

@@ -1332,11 +1332,16 @@ where
 
     #[inline]
     fn defer_reclaim(&self, bucket_array: Owned<BucketArray<K, V, (), INDEX>>, guard: &Guard) {
-        if needs_drop::<(K, V)>() {
+        if cfg!(feature = "loom") || needs_drop::<(K, V)>() {
             unsafe {
                 self.private_collector.collect_owned(bucket_array, guard);
             }
         }
+    }
+
+    #[cfg(feature = "loom")]
+    fn private_collector(&self) -> &PrivateCollector {
+        &self.private_collector
     }
 
     #[inline]

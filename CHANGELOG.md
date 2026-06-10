@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.7.3
+
+* Implement special code to make memory reclamation transparent to `loom`.
+
 3.7.2
 
 * Reduce the lifetime of `sdd::Guard` in iterator methods of `Hash*` containers.

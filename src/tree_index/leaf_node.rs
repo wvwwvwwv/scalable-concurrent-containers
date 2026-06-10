@@ -491,7 +491,7 @@ where
                     if let Some(leaf) = get_owned(child.load(Acquire, guard)) {
                         child.store(RawPtr::null(), Release);
                         leaf.unlink();
-                        if needs_drop::<(K, V)>() {
+                        if cfg!(feature = "loom") || needs_drop::<(K, V)>() {
                             unsafe {
                                 private_collector.collect_owned(leaf, guard);
                             }

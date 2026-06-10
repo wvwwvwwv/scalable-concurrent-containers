@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use fnv::FnvBuildHasher;
 use loom::model::Builder;
-use loom::thread::{spawn, yield_now};
+use loom::thread::spawn;
 
-use crate::{Guard, HashIndex, HashMap, TreeIndex};
+use crate::{HashIndex, HashMap, TreeIndex};
 
 #[derive(Debug)]
 struct A(usize, Arc<AtomicUsize>);
@@ -31,6 +31,29 @@ impl Drop for A {
 
 static SERIALIZER: Mutex<()> = Mutex::new(());
 
+// Checks if the map is emptied correctly.
+#[test]
+fn hashmap_emptied() {
+    loom::model(|| {
+        let hashmap: Arc<HashMap<usize, usize, FnvBuildHasher>> =
+            Arc::new(HashMap::with_hasher(FnvBuildHasher::default()));
+        assert!(hashmap.insert_sync(0, 0).is_ok());
+        let hashmap_clone = hashmap.clone();
+        let getter = loom::thread::spawn(move || {
+            let entry = hashmap_clone.get_sync(&0)?;
+            let _ = entry;
+            Some(())
+        });
+        let remover = loom::thread::spawn(move || {
+            let entry = hashmap.get_sync(&0)?;
+            let _ = entry.remove();
+            Some(())
+        });
+        assert!(getter.join().is_ok());
+        assert!(remover.join().is_ok());
+    })
+}
+
 // Checks if the key is visible when another thread is inserting a key.
 #[test]
 fn hashmap_key_visibility() {
@@ -53,15 +76,6 @@ fn hashmap_key_visibility() {
                 assert!(hashmap_clone.insert_sync(usize::MAX, usize::MAX).is_ok());
                 assert!(hashmap_clone.read_sync(&0, |_, _| ()).is_some());
                 drop(hashmap_clone);
-
-                loop {
-                    let guard = Guard::new();
-                    if !guard.has_garbage() {
-                        break;
-                    }
-                    guard.accelerate();
-                    yield_now();
-                }
             });
             assert!(hashmap.read_sync(&0, |_, _| ()).is_some());
             assert!(thread_insert.join().is_ok());
@@ -73,14 +87,6 @@ fn hashmap_key_visibility() {
             assert_eq!(hashmap.len(), max_key + 1);
 
             drop(hashmap);
-            loop {
-                let guard = Guard::new();
-                if !guard.has_garbage() {
-                    break;
-                }
-                guard.accelerate();
-                yield_now();
-            }
         });
     }
 }
@@ -110,15 +116,6 @@ fn hashmap_key_uniqueness() {
                     check_clone.fetch_add(1, Relaxed);
                 }
                 drop(hashmap_clone);
-
-                loop {
-                    let guard = Guard::new();
-                    if !guard.has_garbage() {
-                        break;
-                    }
-                    guard.accelerate();
-                    yield_now();
-                }
             });
             if hashmap.insert_sync(usize::MAX, usize::MAX).is_ok() {
                 check.fetch_add(1, Relaxed);
@@ -133,14 +130,6 @@ fn hashmap_key_uniqueness() {
             assert_eq!(check.load(Relaxed), 1);
 
             drop(hashmap);
-            loop {
-                let guard = Guard::new();
-                if !guard.has_garbage() {
-                    break;
-                }
-                guard.accelerate();
-                yield_now();
-            }
         });
     }
 }
@@ -167,15 +156,6 @@ fn hashindex_key_visibility() {
                 assert!(hashindex_clone.insert_sync(usize::MAX, usize::MAX).is_ok());
                 assert!(hashindex_clone.peek_with(&0, |_, _| ()).is_some());
                 drop(hashindex_clone);
-
-                loop {
-                    let guard = Guard::new();
-                    if !guard.has_garbage() {
-                        break;
-                    }
-                    guard.accelerate();
-                    yield_now();
-                }
             });
             assert!(hashindex.peek_with(&0, |_, _| ()).is_some());
             assert!(thread_insert.join().is_ok());
@@ -187,14 +167,6 @@ fn hashindex_key_visibility() {
             assert_eq!(hashindex.len(), max_key + 1);
 
             drop(hashindex);
-            loop {
-                let guard = Guard::new();
-                if !guard.has_garbage() {
-                    break;
-                }
-                guard.accelerate();
-                yield_now();
-            }
         });
     }
 }
@@ -240,11 +212,7 @@ fn tree_index_split_leaf_node() {
         assert!(thread_insert.join().is_ok());
         assert!(thread_remove.join().is_ok());
         drop(tree_index);
-
-        while cnt.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-            yield_now();
-        }
+        assert_eq!(cnt.load(Relaxed), 0);
     });
 }
 
@@ -290,11 +258,7 @@ fn tree_index_split_internal_node() {
         assert!(thread_insert.join().is_ok());
         assert!(thread_remove.join().is_ok());
         drop(tree_index);
-
-        while cnt.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-            yield_now();
-        }
+        assert_eq!(cnt.load(Relaxed), 0);
     });
 }
 
@@ -339,11 +303,7 @@ fn tree_index_remove_leaf_node() {
         assert!(thread_remove.join().is_ok());
         assert!(thread_read.join().is_ok());
         drop(tree_index);
-
-        while cnt.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-            yield_now();
-        }
+        assert_eq!(cnt.load(Relaxed), 0);
     });
 }
 
@@ -386,10 +346,6 @@ fn tree_index_remove_internal_node() {
         assert!(thread_read.join().is_ok());
         assert!(thread_remove.join().is_ok());
         drop(tree_index);
-
-        while cnt.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-            yield_now();
-        }
+        assert_eq!(cnt.load(Relaxed), 0);
     });
 }

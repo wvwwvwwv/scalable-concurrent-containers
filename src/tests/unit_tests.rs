@@ -285,6 +285,26 @@ mod hashmap {
         assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
+    #[test]
+    fn insert_remove_single() {
+        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+
+        let hashmap: Arc<HashMap<usize, R>> = Arc::default();
+        assert!(hashmap.insert_sync(0, R::new(&INST_CNT)).is_ok());
+        let hashmap_clone = hashmap.clone();
+        let thread_1 = thread::spawn(move || {
+            let _entry = hashmap_clone.get_sync(&0);
+        });
+        let thread_2 = thread::spawn(move || {
+            if let Some(entry) = hashmap.get_sync(&0usize) {
+                let _v = entry.remove();
+            }
+        });
+        assert!(thread_1.join().is_ok());
+        assert!(thread_2.join().is_ok());
+        assert_eq!(INST_CNT.load(Relaxed), 0);
+    }
+
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn replace_async() {

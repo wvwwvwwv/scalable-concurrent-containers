@@ -59,8 +59,21 @@ where
     /// Passes the bucket array to the garbage collector associated with the hash table type.
     #[inline]
     fn defer_reclaim(&self, array: Owned<BucketArray<K, V, L, TYPE>>, _guard: &Guard) {
-        drop(array);
+        #[cfg(feature = "loom")]
+        {
+            unsafe {
+                self.private_collector().collect_owned(array, _guard);
+            }
+        }
+        #[cfg(not(feature = "loom"))]
+        {
+            drop(array);
+        }
     }
+
+    /// Returns its private collector.
+    #[cfg(feature = "loom")]
+    fn private_collector(&self) -> &sdd::PrivateCollector;
 
     /// Calculates the bucket index from the supplied key.
     #[inline]

@@ -80,6 +80,8 @@ where
     array: AtomicRaw<BucketArray<K, V, (), MAP>>,
     minimum_capacity: AtomicUsize,
     build_hasher: H,
+    #[cfg(feature = "loom")]
+    private_collector: sdd::PrivateCollector,
 }
 
 /// [`Entry`] represents a single entry in a [`HashMap`].
@@ -183,6 +185,7 @@ where
             array: AtomicRaw::null(),
             minimum_capacity: AtomicUsize::new(0),
             build_hasher,
+            private_collector: sdd::PrivateCollector::new(),
         }
     }
 
@@ -219,6 +222,8 @@ where
             array,
             minimum_capacity,
             build_hasher,
+            #[cfg(feature = "loom")]
+            private_collector: sdd::PrivateCollector::new(),
         }
     }
 }
@@ -1615,6 +1620,11 @@ where
     #[inline]
     fn hasher(&self) -> &H {
         &self.build_hasher
+    }
+
+    #[cfg(feature = "loom")]
+    fn private_collector(&self) -> &sdd::PrivateCollector {
+        &self.private_collector
     }
 
     #[inline]
