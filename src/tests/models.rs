@@ -1,10 +1,11 @@
 use std::borrow::Borrow;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex};
 
 use fnv::FnvBuildHasher;
 use loom::model::Builder;
+use loom::sync::Arc;
 use loom::thread::spawn;
 
 use crate::{HashIndex, HashMap, TreeIndex};

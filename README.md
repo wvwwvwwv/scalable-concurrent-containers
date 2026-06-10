@@ -9,8 +9,8 @@ A collection of high-performance asynchronous/concurrent containers with both as
 
 - Leverages the PAX storage format for optimized read/write performance.
 - Provides both asynchronous and synchronous interfaces.
-- SIMD lookup to scan multiple entries in parallel: requires `RUSTFLAGS='-C target_feature=+avx2'` on `x86_64`.
-- [`Equivalent`](https://github.com/indexmap-rs/equivalent), [`Loom`](https://github.com/tokio-rs/loom) and [`Serde`](https://github.com/serde-rs/serde) support: `features = ["equivalent", "loom", "serde"]`.
+- SIMD lookup to scan multiple entries in parallel. [^1]
+- [`Equivalent`](https://github.com/indexmap-rs/equivalent), [`Loom`](https://github.com/tokio-rs/loom) and [`Serde`](https://github.com/serde-rs/serde) support. [^2][^3]
 
 #### Concurrent Containers
 
@@ -341,3 +341,7 @@ The expected tail latency for 1,048,576 insertion operations (`K = u64, V = u64`
 Multi-threaded throughput test results are available [here](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/src/branch/main/extended_benches/README.md).
 
 ## [Changelog](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/src/branch/main/CHANGELOG.md)
+
+[^1]: Requires `RUSTFLAGS='-C target_feature=+avx2'` on `x86_64`.
+[^2]: `features = ["equivalent", "loom", "serde"]`.
+[^3]: [`Loom`](https://github.com/tokio-rs/loom) requires a deterministic hash function and is incompatible with [`RandomState`](https://doc.rust-lang.org/beta/std/hash/struct.RandomState.html).
