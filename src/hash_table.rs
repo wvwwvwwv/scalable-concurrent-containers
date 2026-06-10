@@ -72,6 +72,8 @@ where
     }
 
     /// Returns its private collector.
+    ///
+    /// The private collector ensures that memory is reclaimed before the container is dropped.
     #[cfg(feature = "loom")]
     fn private_collector(&self) -> &sdd::PrivateCollector;
 

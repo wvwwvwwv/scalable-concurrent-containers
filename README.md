@@ -10,7 +10,7 @@ A collection of high-performance asynchronous/concurrent containers with both as
 - Leverages the PAX storage format for optimized read/write performance.
 - Provides both asynchronous and synchronous interfaces.
 - SIMD lookup to scan multiple entries in parallel. [^1]
-- [`Equivalent`](https://github.com/indexmap-rs/equivalent), [`Loom`](https://github.com/tokio-rs/loom) and [`Serde`](https://github.com/serde-rs/serde) support. [^2][^3]
+- [`Equivalent`](https://github.com/indexmap-rs/equivalent), [`Loom`](https://github.com/tokio-rs/loom) [^2] and [`Serde`](https://github.com/serde-rs/serde) support. [^3]
 
 #### Concurrent Containers
 
@@ -343,5 +343,5 @@ Multi-threaded throughput test results are available [here](https://codeberg.org
 ## [Changelog](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/src/branch/main/CHANGELOG.md)
 
 [^1]: Requires `RUSTFLAGS='-C target_feature=+avx2'` on `x86_64`.
-[^2]: `features = ["equivalent", "loom", "serde"]`.
-[^3]: [`Loom`](https://github.com/tokio-rs/loom) requires a deterministic hash function and is incompatible with [`RandomState`](https://doc.rust-lang.org/beta/std/hash/struct.RandomState.html).
+[^2]: [`Loom`](https://github.com/tokio-rs/loom) requires a deterministic hash function and is incompatible with [`RandomState`](https://doc.rust-lang.org/beta/std/hash/struct.RandomState.html).
+[^3]: `features = ["equivalent", "loom", "serde"]`.
