@@ -22,6 +22,14 @@ where
     map: HashMap<K, (), H>,
 }
 
+/// [`OccupiedEntry`] is a view into an occupied entry in a [`HashSet`].
+pub struct OccupiedEntry<'h, K, H = RandomState>
+where
+    H: BuildHasher,
+{
+    occupied: hash_map::OccupiedEntry<'h, K, (), H>,
+}
+
 /// [`ConsumableEntry`] is a view into an occupied entry in a [`HashSet`] when iterating over
 /// entries in it.
 pub struct ConsumableEntry<'w, K> {
@@ -132,6 +140,93 @@ where
     #[inline]
     pub fn reserve(&self, capacity: usize) -> Option<Reserve<'_, K, H>> {
         self.map.reserve(capacity)
+    }
+
+    /// Begins iterating over entries by getting the first occupied entry.
+    ///
+    /// The returned [`OccupiedEntry`] in combination with [`OccupiedEntry::next_async`] can act as
+    /// a mutable iterator over entries.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashSet;
+    ///
+    /// let hashset: HashSet<u32> = HashSet::default();
+    ///
+    /// let future_entry = hashset.begin_async();
+    /// ```
+    #[inline]
+    pub async fn begin_async(&self) -> Option<OccupiedEntry<'_, K, H>> {
+        self.any_async(|_| true).await
+    }
+
+    /// Begins iterating over entries by getting the first occupied entry.
+    ///
+    /// The returned [`OccupiedEntry`] in combination with [`OccupiedEntry::next_sync`] can act as a
+    /// mutable iterator over entries.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashSet;
+    ///
+    /// let hashset: HashSet<u64> = HashSet::default();
+    ///
+    /// assert!(hashset.insert_sync(1).is_ok());
+    ///
+    /// let mut first_entry = hashset.begin_sync().unwrap();
+    /// assert_eq!(*first_entry.get(), 1);
+    ///
+    /// assert!(first_entry.next_sync().is_none());
+    /// assert!(hashset.read_sync(&1, |_| true).unwrap());
+    /// ```
+    #[inline]
+    pub fn begin_sync(&self) -> Option<OccupiedEntry<'_, K, H>> {
+        self.any_sync(|_| true)
+    }
+
+    /// Finds any entry satisfying the supplied predicate for in-place manipulation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashSet;
+    ///
+    /// let hashset: HashSet<u32> = HashSet::default();
+    ///
+    /// let future_entry = hashset.any_async(|k| *k == 2);
+    /// ```
+    #[inline]
+    pub async fn any_async<P: FnMut(&K) -> bool>(
+        &self,
+        mut pred: P,
+    ) -> Option<OccupiedEntry<'_, K, H>> {
+        self.map
+            .any_async(|k, _| pred(k)).await
+            .map(|occupied| OccupiedEntry { occupied })
+    }
+
+    /// Finds any entry satisfying the supplied predicate for in-place manipulation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashSet;
+    ///
+    /// let hashset: HashSet<u32> = HashSet::default();
+    ///
+    /// assert!(hashset.insert_sync(1).is_ok());
+    /// assert!(hashset.insert_sync(2).is_ok());
+    ///
+    /// let mut entry = hashset.any_sync(|k| *k == 2).unwrap();
+    /// assert_eq!(*entry.get(), 2);
+    /// ```
+    #[inline]
+    pub fn any_sync<P: FnMut(&K) -> bool>(&self, mut pred: P) -> Option<OccupiedEntry<'_, K, H>> {
+        self.map
+            .any_sync(|k, _| pred(k))
+            .map(|occupied| OccupiedEntry { occupied })
     }
 
     /// Inserts a key into the [`HashSet`].
@@ -902,6 +997,189 @@ where
             return other.iter_sync(|k| self.contains_sync(k));
         }
         false
+    }
+}
+
+impl<'h, K, H> OccupiedEntry<'h, K, H>
+where
+    K: Eq + Hash,
+    H: BuildHasher,
+{
+    /// Takes ownership of the value from the [`HashSet`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashSet;
+    ///
+    /// let hashset: HashSet<u32> = HashSet::default();
+    /// hashset.insert_sync(42);
+    ///
+    /// assert_eq!(hashset.begin_sync().unwrap().remove_entry(), 42);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn remove_entry(self) -> K {
+        let (k, _) = self.occupied.remove_entry();
+        k
+    }
+
+    /// Gets a reference to the value in the entry.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashSet;
+    ///
+    /// let mut hashset: HashSet<u32> = HashSet::default();
+    /// hashset.insert_sync(42);
+    ///
+    /// assert_eq!(hashset.begin_sync().unwrap().get(), &42);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn get(&self) -> &K {
+        self.occupied.key()
+    }
+
+    /// Removes the entry and gets the next closest occupied entry.
+    ///
+    /// [`HashSet::begin_async`] and this method together allow the [`OccupiedEntry`] to
+    /// effectively act as a mutable iterator over entries. This method never acquires more than one
+    /// lock, even when it searches other buckets for the next closest occupied entry.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashSet;
+    ///
+    /// let hashset: HashSet<u32> = HashSet::default();
+    ///
+    /// assert!(hashset.insert_sync(1).is_ok());
+    /// assert!(hashset.insert_sync(2).is_ok());
+    ///
+    /// let second_entry_future = hashset.begin_sync().unwrap().remove_and_async();
+    /// ```
+    #[inline]
+    pub async fn remove_and_async(self) -> (K, Option<OccupiedEntry<'h, K, H>>) {
+        let ((k, _), occupied) = self.occupied.remove_and_async().await;
+        (k, occupied.map(|occupied| Self { occupied }))
+    }
+
+    /// Removes the entry and gets the next closest occupied entry.
+    ///
+    /// [`HashSet::begin_sync`] and this method together allow the [`OccupiedEntry`] to effectively
+    /// act as a mutable iterator over entries. This method never acquires more than one lock, even
+    /// when it searches other buckets for the next closest occupied entry.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashSet;
+    ///
+    /// let hashset: HashSet<u32> = HashSet::default();
+    ///
+    /// assert!(hashset.insert_sync(1).is_ok());
+    /// assert!(hashset.insert_sync(2).is_ok());
+    ///
+    /// let first_entry = hashset.begin_sync().unwrap();
+    /// let first_value = *first_entry.get();
+    /// let (_, second_entry) = first_entry.remove_and_sync();
+    /// assert_eq!(hashset.len(), 1);
+    ///
+    /// let second_entry = second_entry.unwrap();
+    /// let second_value = *second_entry.get();
+    ///
+    /// assert!(second_entry.remove_and_sync().1.is_none());
+    /// assert_eq!(first_value + second_value, 3);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn remove_and_sync(self) -> (K, Option<Self>) {
+        let ((k, _), occupied) = self.occupied.remove_and_sync();
+        (k, occupied.map(|occupied| Self { occupied }))
+    }
+
+    /// Gets the next closest occupied entry.
+    ///
+    /// [`HashSet::begin_async`] and this method together allow the [`OccupiedEntry`] to
+    /// effectively act as a mutable iterator over entries. This method never acquires more than one
+    /// lock, even when it searches other buckets for the next closest occupied entry.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashSet;
+    ///
+    /// let hashset: HashSet<u32> = HashSet::default();
+    ///
+    /// assert!(hashset.insert_sync(1).is_ok());
+    /// assert!(hashset.insert_sync(2).is_ok());
+    ///
+    /// let second_entry_future = hashset.begin_sync().unwrap().next_async();
+    /// ```
+    #[inline]
+    pub async fn next_async(self) -> Option<OccupiedEntry<'h, K, H>> {
+        self.occupied
+            .next_async()
+            .await
+            .map(|occupied| Self { occupied })
+    }
+
+    /// Gets the next closest occupied entry.
+    ///
+    /// [`HashSet::begin_sync`] and this method together allow the [`OccupiedEntry`] to effectively
+    /// act as a mutable iterator over entries. This method never acquires more than one lock, even
+    /// when it searches other buckets for the next closest occupied entry.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashSet;
+    ///
+    /// let hashset: HashSet<u32> = HashSet::default();
+    ///
+    /// assert!(hashset.insert_sync(1).is_ok());
+    /// assert!(hashset.insert_sync(2).is_ok());
+    ///
+    /// let first_entry = hashset.begin_sync().unwrap();
+    /// let first_value = *first_entry.get();
+    /// let second_entry = first_entry.next_sync().unwrap();
+    /// let second_value = *second_entry.get();
+    ///
+    /// assert!(second_entry.next_sync().is_none());
+    /// assert_eq!(first_value + second_value, 3);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn next_sync(self) -> Option<Self> {
+        self.occupied.next_sync().map(|occupied| Self { occupied })
+    }
+}
+
+impl<K, H> Debug for OccupiedEntry<'_, K, H>
+where
+    K: Debug + Eq + Hash,
+    H: BuildHasher,
+{
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OccupiedEntry")
+            .field("data", self.get())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<K, H> Deref for OccupiedEntry<'_, K, H>
+where
+    K: Eq + Hash,
+    H: BuildHasher,
+{
+    type Target = K;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.get()
     }
 }
 
