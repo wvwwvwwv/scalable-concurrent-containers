@@ -203,7 +203,8 @@ where
         mut pred: P,
     ) -> Option<OccupiedEntry<'_, K, H>> {
         self.map
-            .any_async(|k, _| pred(k)).await
+            .any_async(|k, ()| pred(k))
+            .await
             .map(|occupied| OccupiedEntry { occupied })
     }
 
@@ -225,7 +226,7 @@ where
     #[inline]
     pub fn any_sync<P: FnMut(&K) -> bool>(&self, mut pred: P) -> Option<OccupiedEntry<'_, K, H>> {
         self.map
-            .any_sync(|k, _| pred(k))
+            .any_sync(|k, ()| pred(k))
             .map(|occupied| OccupiedEntry { occupied })
     }
 
@@ -1020,8 +1021,7 @@ where
     #[inline]
     #[must_use]
     pub fn remove_entry(self) -> K {
-        let (k, _) = self.occupied.remove_entry();
-        k
+        self.occupied.remove_entry().0
     }
 
     /// Gets a reference to the value in the entry.
@@ -1062,7 +1062,7 @@ where
     /// ```
     #[inline]
     pub async fn remove_and_async(self) -> (K, Option<OccupiedEntry<'h, K, H>>) {
-        let ((k, _), occupied) = self.occupied.remove_and_async().await;
+        let ((k, ()), occupied) = self.occupied.remove_and_async().await;
         (k, occupied.map(|occupied| Self { occupied }))
     }
 
@@ -1096,7 +1096,7 @@ where
     #[inline]
     #[must_use]
     pub fn remove_and_sync(self) -> (K, Option<Self>) {
-        let ((k, _), occupied) = self.occupied.remove_and_sync();
+        let ((k, ()), occupied) = self.occupied.remove_and_sync();
         (k, occupied.map(|occupied| Self { occupied }))
     }
 

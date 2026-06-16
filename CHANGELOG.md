@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.8.0
+
+* Add `hash_set::OccupiedEntry` and `HashSet::begin_*`: [`PR #231`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/pulls/231) by [`hackermondev`](https://codeberg.org/hackermondev).
+
 3.7.3
 
 * Implement special code to make memory reclamation transparent to `loom`.
