@@ -17,7 +17,9 @@ use sdd::AtomicRaw;
 use super::hash_table::MAXIMUM_CAPACITY_LIMIT;
 use super::hash_table::bucket::{CACHE, DoublyLinkedList, EntryPtr};
 use super::hash_table::bucket_array::BucketArray;
-use super::hash_table::{HashTable, LockedBucket, table_capacity_from_hint};
+use super::hash_table::{
+    HashTable, LockedBucket, num_entries_from_hint, table_capacity_from_num_entries,
+};
 use super::utils::{drop_in_place, fake_ref};
 use super::{Equivalent, Guard};
 
@@ -1273,7 +1275,7 @@ where
         let size_hint = into_iter.size_hint();
         let hashcache = Self::with_capacity_and_hasher(
             size_hint.0,
-            table_capacity_from_hint(size_hint),
+            table_capacity_from_num_entries(num_entries_from_hint(size_hint)),
             H::default(),
         );
         into_iter.for_each(|e| {

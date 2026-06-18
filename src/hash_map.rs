@@ -16,7 +16,7 @@ use sdd::AtomicRaw;
 use super::hash_table::bucket::{EntryPtr, MAP};
 use super::hash_table::bucket_array::BucketArray;
 use super::hash_table::{
-    HashTable, LockedBucket, table_capacity_from_hint, table_capacity_from_num_entries,
+    HashTable, LockedBucket, num_entries_from_hint, table_capacity_from_num_entries,
 };
 use super::utils::{drop_in_place, fake_ref};
 use super::{Equivalent, Guard};
@@ -1607,7 +1607,7 @@ where
     fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
         let into_iter = iter.into_iter();
         let hashmap = Self::with_capacity_and_hasher(
-            table_capacity_from_hint(into_iter.size_hint()),
+            num_entries_from_hint(into_iter.size_hint()),
             H::default(),
         );
         into_iter.for_each(|e| {

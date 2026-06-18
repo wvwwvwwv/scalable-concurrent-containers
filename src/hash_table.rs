@@ -1691,23 +1691,18 @@ unsafe impl<K: Send + Sync, V: Send + Sync, L: LruList, const TYPE: char> Sync
 {
 }
 
-/// Returns an estimated required size of the container based on the size hint.
+/// Returns the expected number of entries from the given hint.
 #[inline]
-pub(super) fn table_capacity_from_hint(size_hint: (usize, Option<usize>)) -> usize {
-    // A resize can be triggered when the load factor reaches ~80%.
-    (size_hint
-        .1
-        .unwrap_or(size_hint.0)
-        .min(1_usize << (usize::BITS - 2))
-        / 4)
-        * 5
+pub(super) fn num_entries_from_hint(size_hint: (usize, Option<usize>)) -> usize {
+    size_hint.1.unwrap_or(size_hint.0)
 }
 
 /// Calculates the hash table capacity to store the specified number of entries, taking the maximum
 /// load factor into account.
 #[inline]
 pub(super) fn table_capacity_from_num_entries(num_entries: usize) -> usize {
-    table_capacity_from_hint((num_entries, None))
+    // A resize can be triggered when the load factor reaches ~80%.
+    ((num_entries.min(1_usize << (usize::BITS - 2)) / 4) * 5)
         .next_power_of_two()
         .min(1_usize << (usize::BITS - 2))
 }

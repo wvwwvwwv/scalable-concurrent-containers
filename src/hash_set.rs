@@ -9,7 +9,7 @@ use std::mem::swap;
 use std::ops::{Deref, RangeInclusive};
 
 use super::hash_map;
-use super::hash_table::{HashTable, table_capacity_from_hint};
+use super::hash_table::{HashTable, num_entries_from_hint};
 use super::{Equivalent, HashMap};
 
 /// Scalable asynchronous/concurrent hash set.
@@ -971,7 +971,7 @@ where
     fn from_iter<T: IntoIterator<Item = K>>(iter: T) -> Self {
         let into_iter = iter.into_iter();
         let hashset = Self::with_capacity_and_hasher(
-            table_capacity_from_hint(into_iter.size_hint()),
+            num_entries_from_hint(into_iter.size_hint()),
             H::default(),
         );
         into_iter.for_each(|k| {
