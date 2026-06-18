@@ -1,7 +1,9 @@
+use std::hint::black_box;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use criterion::async_executor::FuturesExecutor;
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use scc::HashMap;
 
 fn insert_remove_single_async(c: &mut Criterion) {
@@ -136,6 +138,83 @@ fn insert_tail_latency(c: &mut Criterion) {
     });
 }
 
+fn throughput(c: &mut Criterion) {
+    let capacity: usize = 16384;
+    let num_ops: u64 = 65536;
+    let num_threads: usize = 4;
+
+    let hashmap = HashMap::with_capacity(capacity);
+    for key in 0..capacity as u64 {
+        assert!(hashmap.insert_sync(key, key).is_ok());
+    }
+
+    // 550us: target = 400us.
+    let mut read = c.benchmark_group("read_throughput");
+    read.throughput(Throughput::Elements(num_ops));
+    read.bench_function("HashMap: read, throughput", |b| {
+        b.iter(|| {
+            thread::scope(|scope| {
+                let mut threads = Vec::with_capacity(num_threads);
+                let hashmap = &hashmap;
+                for thread_id in 0..num_threads {
+                    threads.push(scope.spawn(move || {
+                        let mut sum: u64 = 0;
+                        for k in (0..num_ops / num_threads as u64)
+                            .map(|k| k * num_threads as u64 + thread_id as u64)
+                        {
+                            if let Some(v) = hashmap.read_sync(&k, |_, v| *v) {
+                                sum = sum.wrapping_add(v);
+                            }
+                        }
+                        black_box(sum);
+                    }));
+                }
+                for thread in threads {
+                    assert!(thread.join().is_ok());
+                }
+            })
+        });
+    });
+    read.finish();
+
+    // 750us: target = 400us.
+    let mut read_write = c.benchmark_group("read_write_throughput");
+    read_write.throughput(Throughput::Elements(num_ops));
+    read_write.bench_function("HashMap: read 0.9 write 0.1, throughput", |b| {
+        b.iter(|| {
+            let mut sum: u64 = 0;
+            for k in 0..num_ops {
+                if k % 10 == 0 {
+                    if let Some(v) = hashmap.update_sync(&k, |_, v| {
+                        *v = k.wrapping_add(k);
+                        *v
+                    }) {
+                        sum = sum.wrapping_add(v);
+                    }
+                } else if let Some(v) = hashmap.read_sync(&k, |_, v| *v) {
+                    sum = sum.wrapping_add(v);
+                }
+            }
+            black_box(sum)
+        });
+    });
+    read_write.finish();
+
+    // 350us: target = 200us.
+    let mut insert = c.benchmark_group("insert_throughput");
+    insert.throughput(Throughput::Elements(capacity as u64));
+    insert.bench_function("HashMap: insert, throughput", |b| {
+        b.iter(|| {
+            let hashmap = HashMap::with_capacity(capacity);
+            for k in 0..capacity as u64 {
+                assert!(hashmap.insert_sync(k, k).is_ok());
+            }
+            black_box(hashmap.len())
+        });
+    });
+    insert.finish();
+}
+
 criterion_group!(
     hash_map,
     insert_remove_single_async,
@@ -146,6 +225,7 @@ criterion_group!(
     insert_warmed_up_sync,
     insert_tail_latency,
     read_async,
-    read_sync
+    read_sync,
+    throughput
 );
 criterion_main!(hash_map);
