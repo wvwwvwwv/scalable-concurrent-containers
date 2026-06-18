@@ -700,10 +700,11 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
     /// Locks the [`Bucket`] synchronously.
     #[inline]
     pub(crate) fn lock_sync(bucket: &Bucket<K, V, L, TYPE>) -> Option<Writer<K, V, L, TYPE>> {
-        if let Ok(result) = Self::try_lock(bucket) {
-            return result;
+        if likely(bucket.rw_lock.lock_sync()) {
+            Some(Self::from_bucket(bucket))
+        } else {
+            None
         }
-        Self::lock_sync_wait(bucket)
     }
 
     /// Tries to lock the [`Bucket`].
@@ -753,16 +754,6 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
         }
 
         forget(self);
-    }
-
-    /// Locks the [`Bucket`] synchronously, possibly after blocking the thread.
-    #[cold]
-    fn lock_sync_wait(bucket: &Bucket<K, V, L, TYPE>) -> Option<Writer<K, V, L, TYPE>> {
-        if likely(bucket.rw_lock.lock_sync()) {
-            Some(Self::from_bucket(bucket))
-        } else {
-            None
-        }
     }
 }
 

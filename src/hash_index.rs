@@ -18,7 +18,9 @@ use sdd::{AtomicRaw, Owned, PrivateCollector};
 
 use super::hash_table::bucket::{Bucket, EntryPtr, INDEX};
 use super::hash_table::bucket_array::BucketArray;
-use super::hash_table::{HashTable, LockedBucket};
+use super::hash_table::{
+    HashTable, LockedBucket, table_capacity_from_hint, table_capacity_from_num_entries,
+};
 use super::utils::{drop_in_place, fake_ref};
 use super::{Equivalent, Guard};
 
@@ -165,7 +167,7 @@ where
     /// use std::collections::hash_map::RandomState;
     ///
     /// let hashindex: HashIndex<u64, u32, RandomState> =
-    ///     HashIndex::with_capacity_and_hasher(1000, RandomState::new());
+    ///     HashIndex::with_capacity_and_hasher(800, RandomState::new());
     ///
     /// let result = hashindex.capacity();
     /// assert_eq!(result, 1024);
@@ -175,7 +177,10 @@ where
         let (array, minimum_capacity) = if capacity == 0 {
             (AtomicRaw::null(), AtomicUsize::new(0))
         } else {
-            let array = BucketArray::<K, V, (), INDEX>::alloc(capacity, AtomicRaw::null());
+            let array = BucketArray::<K, V, (), INDEX>::alloc(
+                table_capacity_from_num_entries(capacity),
+                AtomicRaw::null(),
+            );
             let minimum_capacity = array.num_slots();
             (
                 AtomicRaw::new(array.into_raw()),
@@ -214,7 +219,7 @@ where
     /// ```
     /// use scc::HashIndex;
     ///
-    /// let hashindex: HashIndex<usize, usize> = HashIndex::with_capacity(1000);
+    /// let hashindex: HashIndex<usize, usize> = HashIndex::with_capacity(800);
     /// assert_eq!(hashindex.capacity(), 1024);
     ///
     /// let reserved = hashindex.reserve(10000);
@@ -1100,7 +1105,7 @@ where
     /// assert!(hashindex_default.insert_sync(1, 0).is_ok());
     /// assert_eq!(hashindex_default.capacity(), 64);
     ///
-    /// let hashindex: HashIndex<u64, u32> = HashIndex::with_capacity(1000);
+    /// let hashindex: HashIndex<u64, u32> = HashIndex::with_capacity(800);
     /// assert_eq!(hashindex.capacity(), 1024);
     /// ```
     #[inline]
@@ -1252,7 +1257,7 @@ where
     /// ```
     /// use scc::HashIndex;
     ///
-    /// let hashindex: HashIndex<u64, u32> = HashIndex::with_capacity(1000);
+    /// let hashindex: HashIndex<u64, u32> = HashIndex::with_capacity(800);
     ///
     /// let result = hashindex.capacity();
     /// assert_eq!(result, 1024);
@@ -1310,7 +1315,7 @@ where
     fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
         let into_iter = iter.into_iter();
         let hashindex = Self::with_capacity_and_hasher(
-            Self::capacity_from_size_hint(into_iter.size_hint()),
+            table_capacity_from_hint(into_iter.size_hint()),
             H::default(),
         );
         into_iter.for_each(|e| {

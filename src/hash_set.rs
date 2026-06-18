@@ -9,7 +9,7 @@ use std::mem::swap;
 use std::ops::{Deref, RangeInclusive};
 
 use super::hash_map;
-use super::hash_table::HashTable;
+use super::hash_table::{HashTable, table_capacity_from_hint};
 use super::{Equivalent, HashMap};
 
 /// Scalable asynchronous/concurrent hash set.
@@ -84,7 +84,7 @@ where
     /// use std::collections::hash_map::RandomState;
     ///
     /// let hashset: HashSet<u64, RandomState> =
-    ///     HashSet::with_capacity_and_hasher(1000, RandomState::new());
+    ///     HashSet::with_capacity_and_hasher(800, RandomState::new());
     ///
     /// let result = hashset.capacity();
     /// assert_eq!(result, 1024);
@@ -120,7 +120,7 @@ where
     /// ```
     /// use scc::HashSet;
     ///
-    /// let hashset: HashSet<usize> = HashSet::with_capacity(1000);
+    /// let hashset: HashSet<usize> = HashSet::with_capacity(800);
     /// assert_eq!(hashset.capacity(), 1024);
     ///
     /// let reserved = hashset.reserve(10000);
@@ -813,7 +813,7 @@ where
     /// assert!(hashset_default.insert_sync(1).is_ok());
     /// assert_eq!(hashset_default.capacity(), 64);
     ///
-    /// let hashset: HashSet<u64> = HashSet::with_capacity(1000);
+    /// let hashset: HashSet<u64> = HashSet::with_capacity(800);
     /// assert_eq!(hashset.capacity(), 1024);
     /// ```
     #[inline]
@@ -922,7 +922,7 @@ impl<K: Eq + Hash> HashSet<K, RandomState> {
     /// ```
     /// use scc::HashSet;
     ///
-    /// let hashset: HashSet<u64> = HashSet::with_capacity(1000);
+    /// let hashset: HashSet<u64> = HashSet::with_capacity(800);
     ///
     /// let result = hashset.capacity();
     /// assert_eq!(result, 1024);
@@ -971,7 +971,7 @@ where
     fn from_iter<T: IntoIterator<Item = K>>(iter: T) -> Self {
         let into_iter = iter.into_iter();
         let hashset = Self::with_capacity_and_hasher(
-            HashMap::<K, (), H>::capacity_from_size_hint(into_iter.size_hint()),
+            table_capacity_from_hint(into_iter.size_hint()),
             H::default(),
         );
         into_iter.for_each(|k| {

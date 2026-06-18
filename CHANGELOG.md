@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.8.1
+
+* Fix `Hash*::with_capacity*` to take the maximum load factor into account when calculating the hash table capacity.
+
 3.8.0
 
 * Add `hash_set::OccupiedEntry` and `hash_set::HashSet::begin_*`: [`PR #231`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/pulls/231) by [`hackermondev`](https://codeberg.org/hackermondev).

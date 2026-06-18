@@ -1460,18 +1460,6 @@ where
             }
         }
     }
-
-    /// Returns an estimated required size of the container based on the size hint.
-    #[inline]
-    fn capacity_from_size_hint(size_hint: (usize, Option<usize>)) -> usize {
-        // A resize can be triggered when the load factor reaches ~80%.
-        (size_hint
-            .1
-            .unwrap_or(size_hint.0)
-            .min(1_usize << (usize::BITS - 2))
-            / 4)
-            * 5
-    }
 }
 
 /// Hard limit of the maximum capacity of each container type.
@@ -1701,6 +1689,27 @@ unsafe impl<K: Send, V: Send, L: LruList, const TYPE: char> Send for LockedBucke
 unsafe impl<K: Send + Sync, V: Send + Sync, L: LruList, const TYPE: char> Sync
     for LockedBucket<K, V, L, TYPE>
 {
+}
+
+/// Returns an estimated required size of the container based on the size hint.
+#[inline]
+pub(super) fn table_capacity_from_hint(size_hint: (usize, Option<usize>)) -> usize {
+    // A resize can be triggered when the load factor reaches ~80%.
+    (size_hint
+        .1
+        .unwrap_or(size_hint.0)
+        .min(1_usize << (usize::BITS - 2))
+        / 4)
+        * 5
+}
+
+/// Calculates the hash table capacity to store the specified number of entries, taking the maximum
+/// load factor into account.
+#[inline]
+pub(super) fn table_capacity_from_num_entries(num_entries: usize) -> usize {
+    table_capacity_from_hint((num_entries, None))
+        .next_power_of_two()
+        .min(1_usize << (usize::BITS - 2))
 }
 
 /// For the given index in the current array, calculate the respective range in the old array.
