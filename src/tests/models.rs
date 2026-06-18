@@ -66,7 +66,7 @@ fn hashmap_key_visibility() {
         model_builder_key_visibility.max_branches = 1_048_576;
         model_builder_key_visibility.check(move || {
             let hashmap: Arc<HashMap<usize, usize, FnvBuildHasher>> = Arc::new(
-                HashMap::with_capacity_and_hasher(64, FnvBuildHasher::default()),
+                HashMap::with_capacity_and_hasher(48, FnvBuildHasher::default()),
             );
             assert_eq!(hashmap.capacity(), 64);
             for k in 0..max_key {
@@ -103,7 +103,7 @@ fn hashmap_key_uniqueness() {
         model_builder_key_uniqueness.max_branches = 1_048_576;
         model_builder_key_uniqueness.check(move || {
             let hashmap: Arc<HashMap<usize, usize, FnvBuildHasher>> = Arc::new(
-                HashMap::with_capacity_and_hasher(64, FnvBuildHasher::default()),
+                HashMap::with_capacity_and_hasher(48, FnvBuildHasher::default()),
             );
             let check = Arc::new(AtomicUsize::new(0));
             assert_eq!(hashmap.capacity(), 64);
@@ -146,7 +146,7 @@ fn hashindex_key_visibility() {
         model_builder_key_visibility.max_branches = 1_048_576;
         model_builder_key_visibility.check(move || {
             let hashindex: Arc<HashIndex<usize, usize, FnvBuildHasher>> = Arc::new(
-                HashIndex::with_capacity_and_hasher(64, FnvBuildHasher::default()),
+                HashIndex::with_capacity_and_hasher(48, FnvBuildHasher::default()),
             );
             assert_eq!(hashindex.capacity(), 64);
             for k in 0..max_key {
