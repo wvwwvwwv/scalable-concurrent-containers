@@ -818,6 +818,9 @@ where
 
     /// Reads a key-value pair.
     ///
+    /// Consider using [`TreeIndex::peek`] or [`TreeIndex::peek_with`] if the closure does not need
+    /// to read a locked snapshot of the value.
+    ///
     /// Returns `None` if the key does not exist.
     ///
     /// # Note
@@ -862,6 +865,9 @@ where
     }
 
     /// Reads a key-value pair.
+    ///
+    /// Consider using [`TreeIndex::peek`] or [`TreeIndex::peek_with`] if the closure does not need
+    /// to read a locked snapshot of the value.
     ///
     /// Returns `None` if the key does not exist.
     ///

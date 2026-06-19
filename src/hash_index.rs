@@ -799,6 +799,9 @@ where
 
     /// Reads a key-value pair.
     ///
+    /// Consider using [`HashIndex::peek`] or [`HashIndex::peek_with`] if the closure does not need
+    /// to read a locked snapshot of the value.
+    ///
     /// Returns `None` if the key does not exist.
     ///
     /// # Note
@@ -823,6 +826,9 @@ where
     }
 
     /// Reads a key-value pair.
+    ///
+    /// Consider using [`HashIndex::peek`] or [`HashIndex::peek_with`] if the closure does not need
+    /// to read a locked snapshot of the value.
     ///
     /// Returns `None` if the key does not exist.
     ///
@@ -1678,7 +1684,6 @@ where
         self.locked_bucket
             .writer
             .mark_removed(&mut entry_ptr, &guard);
-        self.locked_bucket.set_has_garbage(&guard);
         if let Some(locked_bucket) = self
             .locked_bucket
             .next_async(hashindex, &mut entry_ptr)
@@ -1730,7 +1735,6 @@ where
         self.locked_bucket
             .writer
             .mark_removed(&mut entry_ptr, &guard);
-        self.locked_bucket.set_has_garbage(&guard);
         if let Some(locked_bucket) = self.locked_bucket.next_sync(hashindex, &mut entry_ptr) {
             return Some(OccupiedEntry {
                 hashindex,
@@ -1854,7 +1858,6 @@ where
         self.locked_bucket
             .writer
             .mark_removed(&mut self.entry_ptr, &guard);
-        self.locked_bucket.set_has_garbage(&guard);
         self.entry_ptr = entry_ptr;
     }
 }

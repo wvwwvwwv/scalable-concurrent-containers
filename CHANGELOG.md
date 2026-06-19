@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.8.2
+
+* Improve `hash_index::OccupiedEntry::update` performance by more aggressively garbage collecting entries.
+
 3.8.1
 
 * Fix `Hash*::with_capacity*` to take the maximum load factor into account when calculating the hash table capacity.

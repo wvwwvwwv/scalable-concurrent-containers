@@ -200,7 +200,6 @@ fn throughput(c: &mut Criterion) {
     });
     read_write.finish();
 
-    // 350us: target = 200us.
     let mut insert = c.benchmark_group("insert_throughput");
     insert.throughput(Throughput::Elements(capacity as u64));
     insert.bench_function("HashMap: insert, throughput", |b| {

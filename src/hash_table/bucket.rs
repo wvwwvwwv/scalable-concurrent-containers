@@ -146,12 +146,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     ) -> EntryPtr<K, V, TYPE> {
         let partial_hash = partial_hash(hash);
         let occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
-        let occupied_bitmap = if TYPE == INDEX
-            && partial_hash % 8 == 0
-            && occupied_bitmap == u32::MAX
-            && (self.metadata.removed_bitmap.load(Relaxed) != 0
-                || !self.metadata.link.is_null(Relaxed))
-        {
+        let occupied_bitmap = if TYPE == INDEX && self.metadata.removed_bitmap.load(Relaxed) != 0 {
             self.clear_unreachable_entries(data_block_ref(data_block))
         } else {
             occupied_bitmap
