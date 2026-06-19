@@ -177,7 +177,6 @@ fn throughput(c: &mut Criterion) {
     });
     read.finish();
 
-    // 750us: target = 400us.
     let mut read_write = c.benchmark_group("read_write_throughput");
     read_write.throughput(Throughput::Elements(num_ops));
     read_write.bench_function("HashMap: read 0.9 write 0.1, throughput", |b| {

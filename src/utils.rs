@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use saa::lock::Mode;
 use saa::{Lock, Pager, TryLockError};
 use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
+use std::any::type_name;
 
 use crate::Guard;
 
@@ -56,6 +57,30 @@ pub(crate) const fn unwrap_unchecked<T>(v: Option<T>) -> T {
 #[inline]
 pub(crate) const fn snapshot<T>(v: &T) -> T {
     unsafe { ptr::from_ref(v).read() }
+}
+
+/// Returns `true` if the type is primitive.
+///
+/// It may return a false negative result.
+#[inline]
+pub(crate) fn is_primitive<T: ?Sized>() -> bool {
+    matches!(
+        type_name::<T>(),
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "f32"
+            | "f64"
+            | "char"
+            | "bool"
+            | "()"
+    )
 }
 
 /// Gets an [`Owned`] from an [`RawPtr`].
@@ -244,5 +269,30 @@ impl LockPager for () {
     #[inline]
     fn try_acquire<const READ: bool>(&mut self, lock: &Lock) -> Result<bool, ()> {
         Ok((READ && lock.share_sync()) || (!READ && lock.lock_sync()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_primitive;
+
+    #[test]
+    fn primitive_checker() {
+        assert!(is_primitive::<i8>());
+        assert!(is_primitive::<i16>());
+        assert!(is_primitive::<i32>());
+        assert!(is_primitive::<i64>());
+        assert!(is_primitive::<i128>());
+        assert!(is_primitive::<u8>());
+        assert!(is_primitive::<u16>());
+        assert!(is_primitive::<u32>());
+        assert!(is_primitive::<u64>());
+        assert!(is_primitive::<u128>());
+        assert!(is_primitive::<f32>());
+        assert!(is_primitive::<f64>());
+        assert!(is_primitive::<char>());
+        assert!(is_primitive::<bool>());
+        assert!(is_primitive::<()>());
+        assert!(!is_primitive::<((), ())>());
     }
 }

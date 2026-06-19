@@ -16,10 +16,11 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire};
 
 use sdd::{AtomicRaw, PrivateCollector, RawPtr};
 
-use crate::utils::{
-    AsyncPager, deref_unchecked, drop_in_place, fake_ref, get_owned, likely, retire, undefined,
+use super::utils::{
+    AsyncPager, deref_unchecked, drop_in_place, fake_ref, get_owned, is_primitive, likely, retire,
+    undefined,
 };
-use crate::{Comparable, Guard};
+use super::{Comparable, Guard};
 use leaf::Iter as LeafIter;
 use leaf::RevIter as LeafRevIter;
 use leaf::{InsertResult, Leaf, RemoveResult};
@@ -818,8 +819,8 @@ where
 
     /// Reads a key-value pair.
     ///
-    /// Consider using [`TreeIndex::peek`] or [`TreeIndex::peek_with`] if the closure does not need
-    /// to read a locked snapshot of the value.
+    /// Consider using [`TreeIndex::peek`] or [`TreeIndex::peek_with`] if the key and value are
+    /// immutable types.
     ///
     /// Returns `None` if the key does not exist.
     ///
@@ -847,6 +848,9 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
+        if is_primitive::<K>() && is_primitive::<V>() {
+            return self.peek_with(key, reader);
+        }
         let mut pinned_pager = pin!(AsyncPager::default());
         loop {
             {
@@ -866,8 +870,8 @@ where
 
     /// Reads a key-value pair.
     ///
-    /// Consider using [`TreeIndex::peek`] or [`TreeIndex::peek_with`] if the closure does not need
-    /// to read a locked snapshot of the value.
+    /// Consider using [`TreeIndex::peek`] or [`TreeIndex::peek_with`] if the key and value are
+    /// immutable types.
     ///
     /// Returns `None` if the key does not exist.
     ///
@@ -893,6 +897,9 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
+        if is_primitive::<K>() && is_primitive::<V>() {
+            return self.peek_with(key, reader);
+        }
         let guard = Guard::new();
         loop {
             if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {

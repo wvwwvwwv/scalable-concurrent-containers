@@ -16,6 +16,8 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use loom::sync::atomic::AtomicUsize;
 use sdd::{AtomicRaw, Owned, PrivateCollector};
 
+use crate::utils::is_primitive;
+
 use super::hash_table::bucket::{Bucket, EntryPtr, INDEX};
 use super::hash_table::bucket_array::BucketArray;
 use super::hash_table::{
@@ -799,8 +801,8 @@ where
 
     /// Reads a key-value pair.
     ///
-    /// Consider using [`HashIndex::peek`] or [`HashIndex::peek_with`] if the closure does not need
-    /// to read a locked snapshot of the value.
+    /// Consider using [`HashIndex::peek`] or [`HashIndex::peek_with`] if the key and value are
+    /// immutable types.
     ///
     /// Returns `None` if the key does not exist.
     ///
@@ -822,13 +824,16 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
+        if is_primitive::<K>() && is_primitive::<V>() {
+            return self.peek_with(key, reader);
+        }
         self.reader_async(key, reader).await
     }
 
     /// Reads a key-value pair.
     ///
-    /// Consider using [`HashIndex::peek`] or [`HashIndex::peek_with`] if the closure does not need
-    /// to read a locked snapshot of the value.
+    /// Consider using [`HashIndex::peek`] or [`HashIndex::peek_with`] if the key and value are
+    /// immutable types.
     ///
     /// Returns `None` if the key does not exist.
     ///
@@ -854,6 +859,9 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
+        if is_primitive::<K>() && is_primitive::<V>() {
+            return self.peek_with(key, reader);
+        }
         self.reader_sync(key, reader)
     }
 

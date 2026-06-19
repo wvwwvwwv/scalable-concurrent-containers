@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.8.3
+
+* Automatically route calls to `*Index::read*` to `*Index::peek_with` if both the key and value types are scalar types.
+
 3.8.2
 
 * Improve `hash_index::OccupiedEntry::update` performance by more aggressively garbage collecting entries.

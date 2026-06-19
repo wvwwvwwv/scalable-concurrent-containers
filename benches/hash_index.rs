@@ -78,7 +78,7 @@ fn throughput(c: &mut Criterion) {
                         for k in (0..num_ops / num_threads as u64)
                             .map(|k| k * num_threads as u64 + thread_id as u64)
                         {
-                            if let Some(v) = hashmap.peek_with(&k, |_, v| *v) {
+                            if let Some(v) = hashmap.read_sync(&k, |_, v| *v) {
                                 sum = sum.wrapping_add(v);
                             }
                         }
@@ -93,7 +93,6 @@ fn throughput(c: &mut Criterion) {
     });
     read.finish();
 
-    // 64ms: target = 1ms.
     let mut read_write = c.benchmark_group("read_write_throughput");
     read_write.throughput(Throughput::Elements(num_ops));
     read_write.bench_function("HashIndex: read 0.9 write 0.1, throughput", |b| {
@@ -105,7 +104,7 @@ fn throughput(c: &mut Criterion) {
                         v.update(k.wrapping_add(k));
                         sum = sum.wrapping_add(*v);
                     }
-                } else if let Some(v) = hashindex.peek_with(&k, |_, v| *v) {
+                } else if let Some(v) = hashindex.read_sync(&k, |_, v| *v) {
                     sum = sum.wrapping_add(v);
                 }
             }

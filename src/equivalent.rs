@@ -19,7 +19,8 @@ where
     Q: Eq,
     K: Borrow<Q>,
 {
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn equivalent(&self, key: &K) -> bool {
         PartialEq::eq(self, key.borrow())
     }
@@ -36,7 +37,8 @@ where
     Q: Ord,
     K: Borrow<Q>,
 {
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn compare(&self, key: &K) -> Ordering {
         Ord::cmp(self, key.borrow())
     }
