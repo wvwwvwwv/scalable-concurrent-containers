@@ -808,9 +808,13 @@ where
     ///
     /// # Note
     ///
-    /// This method guarantees that the closure reads the latest snapshot of the value by acquiring
-    /// a shared lock. If lock-free read-only access to entry is required, consider using
-    /// [`HashIndex::peek`] or [`HashIndex::peek_with`].
+    /// This method acquires a shared lock on the key if the key or value type is non-scalar or not
+    /// a primitive, ensuring to observe any side effects resulting from operations under interior
+    /// mutability. For scenarios where read-only access is sufficient and where reading a
+    /// potentially stale snapshot of the entry is acceptable, [`HashIndex::peek`] and
+    /// [`HashIndex::peek_with`] are recommended as an alternative.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use scc::HashIndex;
@@ -839,9 +843,11 @@ where
     ///
     /// # Note
     ///
-    /// This method guarantees that the closure reads the latest snapshot of the value by acquiring
-    /// a shared lock. If lock-free read-only access to entry is required, consider using
-    /// [`HashIndex::peek`] or [`HashIndex::peek_with`].
+    /// This method acquires a shared lock on the key if the key or value type is non-scalar or not
+    /// a primitive, ensuring to observe any side effects resulting from operations under interior
+    /// mutability. For scenarios where read-only access is sufficient and where reading a
+    /// potentially stale snapshot of the entry is acceptable, [`HashIndex::peek`] and
+    /// [`HashIndex::peek_with`] are recommended as an alternative.
     ///
     /// # Examples
     ///

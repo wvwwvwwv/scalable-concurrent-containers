@@ -826,9 +826,11 @@ where
     ///
     /// # Note
     ///
-    /// This method allows the closure to mutate the value through interior mutability by acquiring
-    /// a shared lock on the leaf node. If lock-free read-only access to entry is required, consider
-    /// using [`TreeIndex::peek`], [`TreeIndex::peek_with`], or [`TreeIndex::peek_entry`].
+    /// This method acquires a shared lock on the leaf node if the key or value type is non-scalar
+    /// or not a primitive, ensuring to observe any side effects resulting from operations under
+    /// interior mutability. For scenarios where read-only access is sufficient and where reading a
+    /// potentially stale snapshot of the entry is acceptable, [`TreeIndex::peek`] and
+    /// [`TreeIndex::peek_with`] are recommended as an alternative.
     ///
     /// # Examples
     ///
@@ -877,9 +879,11 @@ where
     ///
     /// # Note
     ///
-    /// This method allows the closure to mutate the value through interior mutability by acquiring
-    /// a shared lock on the leaf node. If lock-free read-only access to entry is required, consider
-    /// using [`TreeIndex::peek`], [`TreeIndex::peek_with`], or [`TreeIndex::peek_entry`].
+    /// This method acquires a shared lock on the leaf node if the key or value type is non-scalar
+    /// or not a primitive, ensuring to observe any side effects resulting from operations under
+    /// interior mutability. For scenarios where read-only access is sufficient and where reading a
+    /// potentially stale snapshot of the entry is acceptable, [`TreeIndex::peek`] and
+    /// [`TreeIndex::peek_with`] are recommended as an alternative.
     ///
     /// # Examples
     ///

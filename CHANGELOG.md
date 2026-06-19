@@ -5,7 +5,7 @@
 
 3.8.3
 
-* Automatically route calls to `*Index::read*` to `*Index::peek_with` if both the key and value types are scalar types.
+* Automatically route calls to `*Index::read*` to `*Index::peek_with` if both the key and value types are primitives and scalar types.
 
 3.8.2
 
