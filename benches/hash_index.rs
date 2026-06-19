@@ -105,7 +105,7 @@ fn throughput(c: &mut Criterion) {
                         v.update(k.wrapping_add(k));
                         sum = sum.wrapping_add(*v);
                     }
-                } else if let Some(v) = hashindex.read_sync(&k, |_, v| *v) {
+                } else if let Some(v) = hashindex.peek_with(&k, |_, v| *v) {
                     sum = sum.wrapping_add(v);
                 }
             }
