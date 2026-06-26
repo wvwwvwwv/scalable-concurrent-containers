@@ -50,7 +50,7 @@ steps:
       - rustup default $RUST
       - rustup component add rustfmt
       - rustup component add clippy
-      - cargo fmt -- --check
+      - cargo fmt --check
       - cargo fmt -p examples --check
       - cargo fmt -p extended_tests --check
       - cargo clippy --all
