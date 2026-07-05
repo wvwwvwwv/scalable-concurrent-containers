@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fmt;
-use std::mem::{forget, needs_drop};
+use std::mem::{ManuallyDrop, needs_drop};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::{Deref, RangeBounds};
 use std::ptr;
@@ -663,7 +663,13 @@ where
 {
     /// Inserts a key-value pair.
     #[inline]
+    #[allow(clippy::too_many_lines)]
     pub(super) fn insert<const UPSERT: bool>(&self, key: K, val: V) -> InsertResult<K, V> {
+        // The key-value pair will be moved to the array in this method.
+        // So we use `ManuallyDrop` to prevent double-freeing key and value.
+        // See https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/232
+        let key = ManuallyDrop::new(key);
+        let val = ManuallyDrop::new(val);
         let mut bitmap_pos = DIMENSION.len;
         if UPSERT {
             // `Acquire` is needed to synchronize with previous failed insertion attempts.
@@ -676,7 +682,10 @@ where
                 })
                 .is_err()
             {
-                return InsertResult::Full(key, val);
+                return InsertResult::Full(
+                    ManuallyDrop::into_inner(key),
+                    ManuallyDrop::into_inner(val),
+                );
             }
 
             // Write the key and value into the data block.
@@ -694,7 +703,10 @@ where
                 if bitmap_pos != DIMENSION.len {
                     self.bitmap.fetch_and(!(1 << bitmap_pos), Release);
                 }
-                return InsertResult::Full(key, val);
+                return InsertResult::Full(
+                    ManuallyDrop::into_inner(key),
+                    ManuallyDrop::into_inner(val),
+                );
             }
 
             let mut min_max_rank = u8::MAX;
@@ -707,7 +719,7 @@ where
                 }
                 let rank = DIMENSION.rank_first(mutable_metadata);
                 if rank < min_max_rank && rank > max_min_rank {
-                    match key.compare(self.key(pos)) {
+                    match (*key).compare(self.key(pos)) {
                         Ordering::Less => {
                             min_max_rank = min_max_rank.min(rank);
                             new_metadata += 1 << (pos * DIMENSION.bits);
@@ -721,7 +733,10 @@ where
                             if bitmap_pos != DIMENSION.len {
                                 self.bitmap.fetch_and(!(1 << bitmap_pos), Release);
                             }
-                            return InsertResult::Duplicate(key, val);
+                            return InsertResult::Duplicate(
+                                ManuallyDrop::into_inner(key),
+                                ManuallyDrop::into_inner(val),
+                            );
                         }
                         Ordering::Greater => max_min_rank = max_min_rank.max(rank),
                     }
@@ -742,7 +757,10 @@ where
                     })
                     .is_err()
                 {
-                    return InsertResult::Full(key, val);
+                    return InsertResult::Full(
+                        ManuallyDrop::into_inner(key),
+                        ManuallyDrop::into_inner(val),
+                    );
                 }
 
                 // Write the key and value into the data block.
@@ -763,8 +781,6 @@ where
                 continue;
             }
 
-            // The key-value pair was moved to the array.
-            forget((key, val));
             return InsertResult::Success;
         }
     }
