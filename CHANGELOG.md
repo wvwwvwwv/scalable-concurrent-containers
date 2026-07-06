@@ -5,7 +5,7 @@
 
 3.8.4
 
-* Fix `TreeIndex` panic handling: [`#232`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/232).
+* Fix `TreeIndex` panic handling: [`#232`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/232) by [`Evian-Zhang`](https://codeberg.org/Evian-Zhang).
 
 3.8.3
 

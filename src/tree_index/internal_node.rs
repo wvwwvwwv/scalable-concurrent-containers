@@ -39,7 +39,7 @@ pub(super) struct Locker<'n, K, V> {
 }
 
 impl<K, V> InternalNode<K, V> {
-    /// Creates a new empty internal node.
+    /// Creates an empty internal node.
     #[inline]
     pub(super) fn new() -> InternalNode<K, V> {
         InternalNode {
@@ -49,7 +49,7 @@ impl<K, V> InternalNode<K, V> {
         }
     }
 
-    /// Creates a new empty internal node in a frozen state.
+    /// Creates an empty internal node in a frozen state.
     #[inline]
     pub(super) fn new_frozen() -> InternalNode<K, V> {
         InternalNode {
@@ -186,7 +186,7 @@ where
         None
     }
 
-    /// Returns a [`RevIter`] pointing to the right-most leaf in the entire tree.
+    /// Returns a [`RevIter`] pointing to the rightmost leaf in the entire tree.
     #[inline]
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
         let mut unbounded_ptr = self.unbounded_child.load(Acquire, guard);
@@ -993,7 +993,7 @@ impl<'n, K, V> Locker<'n, K, V> {
         }
     }
 
-    /// Retires the leaf node by poisoning the lock.
+    /// Retires the internal node by poisoning the lock.
     #[inline]
     pub(super) fn unlock_retire(self) {
         self.node.lock.poison_lock();

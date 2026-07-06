@@ -20,7 +20,7 @@ use crate::utils::{
 };
 use crate::{Comparable, Guard};
 
-/// [`LeafNode`] is an ordered collection or [`Leaf`].
+/// [`LeafNode`] is an ordered collection of [`Leaf`].
 #[repr(C)]
 pub struct LeafNode<K, V> {
     /// A child [`Leaf`] that has no upper key bound.
@@ -196,7 +196,7 @@ where
         }
 
         let Some(min_leaf) = min_leaf else {
-            // `unbounded_child` being null means that the leaf was retired of empty.
+            // `unbounded_child` being null means that the leaf was retired or empty.
             return None;
         };
 
@@ -215,7 +215,7 @@ where
             iter.rewind();
             return Some(iter.rev());
         }
-        // `unbounded_child` being null means that the leaf was retired of empty.
+        // `unbounded_child` being null means that the leaf was retired or empty.
         None
     }
 
@@ -246,7 +246,7 @@ where
                 }
                 continue;
             }
-            // `unbounded_child` being null means that the leaf was retired of empty.
+            // `unbounded_child` being null means that the leaf was retired or empty.
             return None;
         };
 

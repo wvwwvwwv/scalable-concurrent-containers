@@ -33,7 +33,7 @@ pub struct Leaf<K, V> {
     pub(super) lock: Lock,
 }
 
-/// A fixed size ordered array of key-value pairs.
+/// A fixed-size ordered array of key-value pairs.
 pub struct Array<K, V> {
     /// Metadata for entry and array states.
     ///
@@ -182,7 +182,7 @@ impl<K, V> Leaf<K, V> {
         }
     }
 
-    /// Updates the linked list state around this entry.
+    /// Updates the linked list state around this [`Leaf`].
     #[inline]
     pub(super) fn update_link<F>(&self, f: F)
     where
@@ -392,7 +392,7 @@ impl<K, V> Array<K, V> {
         unsafe { &*self.data_block.key_ptr(pos as usize) }
     }
 
-    /// Returns a reference to the key at the given position.
+    /// Returns a reference to the value at the given position.
     #[inline]
     pub(super) const fn val(&self, pos: u8) -> &V {
         unsafe { &*self.data_block.val_ptr(pos as usize) }
@@ -400,44 +400,46 @@ impl<K, V> Array<K, V> {
 
     /// Calculates the next bitmap and metadata state assuming the key was inserted.
     ///
-    /// This method is paired with [`Self::insert_unchecked`].
+    /// This method is paired with [`Self::insert_unchecked`], and the caller does not expect this
+    /// method to fail.
     #[inline]
     pub(super) fn insert_dry<Q>(&self, key: &Q) -> (u8, usize)
     where
         Q: Comparable<K>,
     {
         let metadata = self.metadata.load(Relaxed);
+
         #[allow(clippy::cast_possible_truncation)]
         let bitmap_pos = self.bitmap.load(Relaxed).trailing_ones() as u8;
-        if bitmap_pos != DIMENSION.len {
-            let mut min_max_rank = u8::MAX;
-            let mut max_min_rank = 0;
-            let mut new_metadata = metadata;
-            let mut mutable_metadata = metadata & !Dimension::state_mask();
-            for pos in 0..DIMENSION.len {
-                if mutable_metadata == 0 {
-                    break;
-                }
-                let rank = DIMENSION.rank_first(mutable_metadata);
-                if rank < min_max_rank && rank > max_min_rank {
-                    match key.compare(self.key(pos)) {
-                        Ordering::Less => {
-                            min_max_rank = min_max_rank.min(rank);
-                            new_metadata += 1 << (pos * DIMENSION.bits);
-                        }
-                        Ordering::Equal => return (0, 0),
-                        Ordering::Greater => max_min_rank = max_min_rank.max(rank),
-                    }
-                } else if rank > min_max_rank {
-                    new_metadata += 1 << (pos * DIMENSION.bits);
-                }
-                mutable_metadata >>= DIMENSION.bits;
+        debug_assert!(bitmap_pos < DIMENSION.len);
+
+        let mut min_max_rank = u8::MAX;
+        let mut max_min_rank = 0;
+        let mut new_metadata = metadata;
+        let mut mutable_metadata = metadata & !Dimension::state_mask();
+        for pos in 0..DIMENSION.len {
+            if mutable_metadata == 0 {
+                break;
             }
-            new_metadata |=
-                (max_min_rank as usize + 1) << (DIMENSION.slot_pos(bitmap_pos) * DIMENSION.bits);
-            return (bitmap_pos, new_metadata);
+            let rank = DIMENSION.rank_first(mutable_metadata);
+            if rank < min_max_rank && rank > max_min_rank {
+                match key.compare(self.key(pos)) {
+                    Ordering::Less => {
+                        min_max_rank = min_max_rank.min(rank);
+                        new_metadata += 1 << (pos * DIMENSION.bits);
+                    }
+                    Ordering::Equal => debug_assert!(false),
+                    Ordering::Greater => max_min_rank = max_min_rank.max(rank),
+                }
+            } else if rank > min_max_rank {
+                new_metadata += 1 << (pos * DIMENSION.bits);
+            }
+            mutable_metadata >>= DIMENSION.bits;
         }
-        (0, 0)
+        new_metadata |=
+            (max_min_rank as usize + 1) << (DIMENSION.slot_pos(bitmap_pos) * DIMENSION.bits);
+
+        (bitmap_pos, new_metadata)
     }
 
     /// Inserts a key-value pair at the specified position without checking the metadata.
@@ -463,6 +465,7 @@ impl<K, V> Array<K, V> {
                 Release,
             );
         } else {
+            debug_assert_eq!(self.metadata.load(Relaxed) & DIMENSION.rank_mask(pos), 0);
             self.metadata.store(metadata, Release);
         }
         pos
@@ -840,8 +843,6 @@ where
     }
 
     /// Removes a range of entries.
-    ///
-    /// Returns the number of remaining entries.
     #[inline]
     pub(super) fn remove_range<Q, R: RangeBounds<Q>>(&self, range: &R)
     where
@@ -1037,7 +1038,7 @@ impl Dimension {
         metadata & (!Self::FROZEN)
     }
 
-    /// Returns `true` if the [`Leaf`] is retired.
+    /// Returns `true` if the [`Array`] is retired.
     #[inline]
     const fn is_retired(metadata: usize) -> bool {
         metadata & Self::RETIRED != 0
