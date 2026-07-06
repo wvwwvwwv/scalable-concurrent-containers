@@ -114,16 +114,19 @@ impl Drop for K {
 impl Eq for K {}
 impl Hash for K {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        panic_if(||rand::random::<u8>().is_multiple_of(11));
         self.0.hash(state);
     }
 }
 impl Ord for K {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        panic_if(||rand::random::<u8>().is_multiple_of(5));
         self.0.cmp(&other.0)
     }
 }
 impl PartialEq for K {
     fn eq(&self, other: &Self) -> bool {
+        panic_if(||rand::random::<u8>().is_multiple_of(7));
         self.0 == other.0
     }
 }

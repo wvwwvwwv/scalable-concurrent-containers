@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fmt;
-use std::mem::{ManuallyDrop, needs_drop};
+use std::mem::{forget, needs_drop};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::{Deref, RangeBounds};
 use std::ptr;
@@ -14,6 +14,7 @@ use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 use saa::Lock;
 
 use crate::data_block::DataBlock;
+use crate::exit_guard::ExitGuard;
 use crate::utils::{cold_path, likely, snapshot};
 use crate::{Comparable, Guard};
 
@@ -397,12 +398,53 @@ impl<K, V> Array<K, V> {
         unsafe { &*self.data_block.val_ptr(pos as usize) }
     }
 
-    /// Inserts a key-value pair at the specified position without checking the metadata when the
-    /// leaf is frozen.
+    /// Calculates the next bitmap and metadata state assuming the key was inserted.
     ///
-    /// `rank` is calculated as `bitmap_pos + 1`.
+    /// This method is paired with [`Self::insert_unchecked`].
     #[inline]
-    pub(super) fn insert_unchecked(&self, key: K, val: V, bitmap_pos: u8) -> u8 {
+    pub(super) fn insert_dry<Q>(&self, key: &Q) -> (u8, usize)
+    where
+        Q: Comparable<K>,
+    {
+        let metadata = self.metadata.load(Relaxed);
+        #[allow(clippy::cast_possible_truncation)]
+        let bitmap_pos = self.bitmap.load(Relaxed).trailing_ones() as u8;
+        if bitmap_pos != DIMENSION.len {
+            let mut min_max_rank = u8::MAX;
+            let mut max_min_rank = 0;
+            let mut new_metadata = metadata;
+            let mut mutable_metadata = metadata & !Dimension::state_mask();
+            for pos in 0..DIMENSION.len {
+                if mutable_metadata == 0 {
+                    break;
+                }
+                let rank = DIMENSION.rank_first(mutable_metadata);
+                if rank < min_max_rank && rank > max_min_rank {
+                    match key.compare(self.key(pos)) {
+                        Ordering::Less => {
+                            min_max_rank = min_max_rank.min(rank);
+                            new_metadata += 1 << (pos * DIMENSION.bits);
+                        }
+                        Ordering::Equal => return (0, 0),
+                        Ordering::Greater => max_min_rank = max_min_rank.max(rank),
+                    }
+                } else if rank > min_max_rank {
+                    new_metadata += 1 << (pos * DIMENSION.bits);
+                }
+                mutable_metadata >>= DIMENSION.bits;
+            }
+            new_metadata |=
+                (max_min_rank as usize + 1) << (DIMENSION.slot_pos(bitmap_pos) * DIMENSION.bits);
+            return (bitmap_pos, new_metadata);
+        }
+        (0, 0)
+    }
+
+    /// Inserts a key-value pair at the specified position without checking the metadata.
+    ///
+    /// `rank` is calculated as `bitmap_pos + 1` if no metadata was supplied.
+    #[inline]
+    pub(super) fn insert_unchecked(&self, key: K, val: V, bitmap_pos: u8, metadata: usize) -> u8 {
         debug_assert!(bitmap_pos < DIMENSION.len);
 
         let pos = DIMENSION.slot_pos(bitmap_pos);
@@ -412,13 +454,17 @@ impl<K, V> Array<K, V> {
         self.bitmap
             .store(self.bitmap.load(Relaxed) | (1 << bitmap_pos), Relaxed);
 
-        let metadata = self.metadata.load(Relaxed);
-        debug_assert!(Dimension::is_frozen(metadata));
+        if metadata == 0 {
+            let metadata = self.metadata.load(Relaxed);
+            debug_assert!(Dimension::is_frozen(metadata));
 
-        self.metadata.store(
-            metadata | ((bitmap_pos as usize + 1) << (pos * DIMENSION.bits)),
-            Release,
-        );
+            self.metadata.store(
+                metadata | ((bitmap_pos as usize + 1) << (pos * DIMENSION.bits)),
+                Release,
+            );
+        } else {
+            self.metadata.store(metadata, Release);
+        }
         pos
     }
 
@@ -663,52 +709,40 @@ where
 {
     /// Inserts a key-value pair.
     #[inline]
-    #[allow(clippy::too_many_lines)]
     pub(super) fn insert<const UPSERT: bool>(&self, key: K, val: V) -> InsertResult<K, V> {
-        // The key-value pair will be moved to the array in this method.
-        // So we use `ManuallyDrop` to prevent double-freeing key and value.
-        // See https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/232
-        let key = ManuallyDrop::new(key);
-        let val = ManuallyDrop::new(val);
-        let mut bitmap_pos = DIMENSION.len;
+        let mut bitmap_pos = ExitGuard::new(DIMENSION.len, |bitmap_pos| {
+            // Insertion failed, restore the bitmap state.
+            cold_path();
+            if bitmap_pos != DIMENSION.len {
+                self.bitmap.fetch_and(!(1 << bitmap_pos), Release);
+            }
+        });
+
         if UPSERT {
             // `Acquire` is needed to synchronize with previous failed insertion attempts.
             #[allow(clippy::cast_possible_truncation)]
             if self
                 .bitmap
                 .fetch_update(AcqRel, Acquire, |bitmap| {
-                    bitmap_pos = bitmap.trailing_ones() as u8;
-                    (bitmap_pos != DIMENSION.len).then_some(bitmap | (1 << bitmap_pos))
+                    *bitmap_pos = bitmap.trailing_ones() as u8;
+                    (*bitmap_pos != DIMENSION.len).then_some(bitmap | (1 << *bitmap_pos))
                 })
                 .is_err()
             {
-                return InsertResult::Full(
-                    ManuallyDrop::into_inner(key),
-                    ManuallyDrop::into_inner(val),
-                );
+                bitmap_pos.forget();
+                return InsertResult::Full(key, val);
             }
 
             // Write the key and value into the data block.
             self.data_block.write(
-                DIMENSION.slot_pos(bitmap_pos) as usize,
+                DIMENSION.slot_pos(*bitmap_pos) as usize,
                 snapshot(&key),
                 snapshot(&val),
             );
         }
 
         let mut metadata = self.metadata.load(Acquire);
-        loop {
-            if (metadata & Dimension::state_mask()) != 0 {
-                cold_path();
-                if bitmap_pos != DIMENSION.len {
-                    self.bitmap.fetch_and(!(1 << bitmap_pos), Release);
-                }
-                return InsertResult::Full(
-                    ManuallyDrop::into_inner(key),
-                    ManuallyDrop::into_inner(val),
-                );
-            }
-
+        while (metadata & Dimension::state_mask()) == 0 {
             let mut min_max_rank = u8::MAX;
             let mut max_min_rank = 0;
             let mut new_metadata = metadata;
@@ -719,7 +753,7 @@ where
                 }
                 let rank = DIMENSION.rank_first(mutable_metadata);
                 if rank < min_max_rank && rank > max_min_rank {
-                    match (*key).compare(self.key(pos)) {
+                    match key.compare(self.key(pos)) {
                         Ordering::Less => {
                             min_max_rank = min_max_rank.min(rank);
                             new_metadata += 1 << (pos * DIMENSION.bits);
@@ -730,13 +764,7 @@ where
                                 new_metadata = metadata & (!(DIMENSION.rank_mask(pos)));
                                 break;
                             }
-                            if bitmap_pos != DIMENSION.len {
-                                self.bitmap.fetch_and(!(1 << bitmap_pos), Release);
-                            }
-                            return InsertResult::Duplicate(
-                                ManuallyDrop::into_inner(key),
-                                ManuallyDrop::into_inner(val),
-                            );
+                            return InsertResult::Duplicate(key, val);
                         }
                         Ordering::Greater => max_min_rank = max_min_rank.max(rank),
                     }
@@ -746,33 +774,31 @@ where
                 mutable_metadata >>= DIMENSION.bits;
             }
 
-            if !UPSERT && bitmap_pos == DIMENSION.len {
+            if !UPSERT && *bitmap_pos == DIMENSION.len {
                 // `Acquire` is needed to synchronize with previous failed insertion attempts.
                 #[allow(clippy::cast_possible_truncation)]
                 if self
                     .bitmap
                     .fetch_update(AcqRel, Acquire, |bitmap| {
-                        bitmap_pos = bitmap.trailing_ones() as u8;
-                        (bitmap_pos != DIMENSION.len).then_some(bitmap | (1 << bitmap_pos))
+                        *bitmap_pos = bitmap.trailing_ones() as u8;
+                        (*bitmap_pos != DIMENSION.len).then_some(bitmap | (1 << *bitmap_pos))
                     })
                     .is_err()
                 {
-                    return InsertResult::Full(
-                        ManuallyDrop::into_inner(key),
-                        ManuallyDrop::into_inner(val),
-                    );
+                    bitmap_pos.forget();
+                    return InsertResult::Full(key, val);
                 }
 
                 // Write the key and value into the data block.
                 self.data_block.write(
-                    DIMENSION.slot_pos(bitmap_pos) as usize,
+                    DIMENSION.slot_pos(*bitmap_pos) as usize,
                     snapshot(&key),
                     snapshot(&val),
                 );
             }
 
             new_metadata |=
-                (max_min_rank as usize + 1) << (DIMENSION.slot_pos(bitmap_pos) * DIMENSION.bits);
+                (max_min_rank as usize + 1) << (DIMENSION.slot_pos(*bitmap_pos) * DIMENSION.bits);
             if let Err(current_metadata) =
                 self.metadata
                     .compare_exchange(metadata, new_metadata, AcqRel, Acquire)
@@ -781,8 +807,13 @@ where
                 continue;
             }
 
+            // The key-value pair was moved to the array.
+            forget((key, val));
+            bitmap_pos.forget();
             return InsertResult::Success;
         }
+
+        InsertResult::Full(key, val)
     }
 
     /// Removes the key if the condition is met.
@@ -1630,6 +1661,20 @@ mod test {
     }
 
     #[test]
+    fn phased_insert() {
+        let keys = [3, 2, 1, 7, 6, 5];
+        let leaf: Leaf<usize, usize> = Leaf::new();
+        for (i, key) in keys.iter().enumerate() {
+            let (bitmap_pos, metadata) = leaf.insert_dry(key);
+            assert_eq!(bitmap_pos as usize, i);
+            leaf.insert_unchecked(*key, *key, bitmap_pos, metadata);
+        }
+        for key in &keys {
+            assert_eq!(leaf.search_entry(key), Some((key, key)));
+        }
+    }
+
+    #[test]
     fn optimal_boundary() {
         if size_of::<usize>() == 8 {
             let data = [
@@ -1726,9 +1771,9 @@ mod test {
             |_, _, _| true,
             |k, v, _, i| {
                 if *k < 20 {
-                    leaf1.insert_unchecked(*k, *v, i);
+                    leaf1.insert_unchecked(*k, *v, i, 0);
                 } else {
-                    leaf2.insert_unchecked(*k, *v, i - 4);
+                    leaf2.insert_unchecked(*k, *v, i - 4, 0);
                 }
             },
         );

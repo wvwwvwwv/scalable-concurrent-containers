@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.8.4
+
+* Fix `TreeIndex` panic handling: [`#232`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/232).
+
 3.8.3
 
 * Automatically route calls to `*Index::read*` to `*Index::peek_with` if both the key and value types are primitives and scalar types.

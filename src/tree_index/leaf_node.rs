@@ -602,12 +602,12 @@ where
                     let low_key_leaf = low_key_leaf.get_or_insert_with(|| unsafe {
                         Owned::new_with_unchecked(Leaf::new_frozen)
                     });
-                    boundary_pos = low_key_leaf.insert_unchecked(snapshot(k), snapshot(v), i);
+                    boundary_pos = low_key_leaf.insert_unchecked(snapshot(k), snapshot(v), i, 0);
                 } else {
                     let high_key_leaf = high_key_leaf.get_or_insert_with(|| unsafe {
                         Owned::new_with_unchecked(Leaf::new_frozen)
                     });
-                    high_key_leaf.insert_unchecked(snapshot(k), snapshot(v), i - boundary);
+                    high_key_leaf.insert_unchecked(snapshot(k), snapshot(v), i - boundary, 0);
                 }
             },
         ) {
@@ -616,10 +616,13 @@ where
                 // input is larger than the maximum key of the full leaf and entries in the full
                 // leaf are perfectly ordered.
                 let max_key = target.key(DIMENSION.ideal_max_key_pos()).clone();
+                let (child_pos, new_metadata) = self.children.insert_dry(&max_key);
+                debug_assert_ne!(new_metadata, 0);
+
                 let new_leaf_ptr =
                     unsafe { Owned::new_with_unchecked(Leaf::new_frozen).into_raw() };
                 let new_leaf = unwrap_unchecked(deref_unchecked(new_leaf_ptr));
-                new_leaf.insert_unchecked(key, val, 0);
+                new_leaf.insert_unchecked(key, val, 0, 0);
                 new_leaf.unfreeze();
                 new_leaf.prev.store(from_ref(target).cast_mut(), Relaxed);
                 new_leaf.lock.lock_sync();
@@ -634,10 +637,13 @@ where
                         }
                     },
                 );
-                let result = self
-                    .children
-                    .insert::<false>(max_key, AtomicRaw::new(target_ptr));
-                debug_assert!(matches!(result, InsertResult::Success));
+
+                self.children.insert_unchecked(
+                    max_key,
+                    AtomicRaw::new(target_ptr),
+                    child_pos,
+                    new_metadata,
+                );
 
                 self.unbounded_child.store(new_leaf_ptr, Release);
                 let released = new_leaf.lock.release_lock();
@@ -658,11 +664,12 @@ where
         // The locking prevents T1 from splitting L2 until L1_2 becomes reachable via tree.
         let low_key_leaf =
             low_key_leaf.unwrap_or_else(|| unsafe { Owned::new_with_unchecked(Leaf::new_frozen) });
-        low_key_leaf.lock.lock_sync();
         let low_key_leaf_lock = &low_key_leaf.get_guarded_ref(guard).lock;
 
         let result = if let Some(high_key_leaf) = high_key_leaf {
             let low_key_max = low_key_leaf.key(boundary_pos).clone();
+            let (child_pos, new_metadata) = self.children.insert_dry(&low_key_max);
+            debug_assert_ne!(new_metadata, 0);
 
             // Unfreeze the leaves; those leaves now take ownership of the copied values.
             low_key_leaf.unfreeze();
@@ -680,6 +687,8 @@ where
             high_key_leaf
                 .prev
                 .store(low_key_leaf.as_ptr().cast_mut(), Relaxed);
+
+            low_key_leaf_lock.lock_sync();
             let high_key_leaf_lock = &high_key_leaf.get_guarded_ref(guard).lock;
             high_key_leaf_lock.lock_sync();
 
@@ -698,15 +707,17 @@ where
             );
 
             // Take the max key-value stored in the low key leaf as the leaf key.
-            let inserted = self
-                .children
-                .insert::<false>(low_key_max, AtomicRaw::new(low_key_leaf.into_raw()));
-            debug_assert!(matches!(inserted, InsertResult::Success));
-            let released = low_key_leaf_lock.release_lock();
-            debug_assert!(released);
+            self.children.insert_unchecked(
+                low_key_max,
+                AtomicRaw::new(low_key_leaf.into_raw()),
+                child_pos,
+                new_metadata,
+            );
 
             debug_assert!(target_ref.load(Relaxed, guard) == target_ptr);
             target_ref.store(high_key_leaf.into_raw(), Release);
+            let released = low_key_leaf_lock.release_lock();
+            debug_assert!(released);
             let released = high_key_leaf_lock.release_lock();
             debug_assert!(released);
 
@@ -717,6 +728,7 @@ where
             let result = low_key_leaf.insert::<UPSERT>(key, val);
             debug_assert!(!matches!(result, InsertResult::Full(..)));
 
+            low_key_leaf_lock.lock_sync();
             target.update_link(
                 #[inline]
                 |prev_next, next_prev, prev_ptr, next_ptr| {

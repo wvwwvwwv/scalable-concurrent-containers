@@ -658,6 +658,7 @@ where
                                 snapshot(k),
                                 AtomicRaw::new(v.load(Acquire, guard)),
                                 i,
+                                0,
                             );
                         }
                         Ordering::Equal => {
@@ -677,6 +678,7 @@ where
                                 snapshot(k),
                                 AtomicRaw::new(v.load(Acquire, guard)),
                                 i - boundary - 1,
+                                0,
                             );
                         }
                     },
@@ -692,6 +694,7 @@ where
                 if let Some((boundary_key, boundary_node_ptr)) = boundary_node {
                     debug_assert!(!boundary_node_ptr.is_null());
 
+                    let (child_pos, new_metadata) = self.children.insert_dry(&*boundary_key);
                     let high_key_node =
                         high_key_node.unwrap_or_else(Node::new_internal_node_frozen);
                     let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
@@ -712,11 +715,12 @@ where
                         .unbounded_child
                         .store(target_unbounded_ptr, Relaxed);
 
-                    let result = self.children.insert::<false>(
+                    self.children.insert_unchecked(
                         ManuallyDrop::into_inner(boundary_key),
                         AtomicRaw::new(low_key_node.into_raw()),
+                        child_pos,
+                        new_metadata,
                     );
-                    debug_assert!(matches!(result, InsertResult::Success));
                     target_ref.store(high_key_node.into_raw(), Release);
                 } else {
                     // `low_key_internal_node` now owns the children.
@@ -773,6 +777,7 @@ where
                                 snapshot(k),
                                 AtomicRaw::new(v.load(Acquire, guard)),
                                 i,
+                                0,
                             );
                         }
                         Ordering::Equal => {
@@ -791,6 +796,7 @@ where
                                 snapshot(k),
                                 AtomicRaw::new(v.load(Acquire, guard)),
                                 i - boundary - 1,
+                                0,
                             );
                         }
                     },
@@ -806,6 +812,7 @@ where
                 if let Some((boundary_key, boundary_leaf_node_ptr)) = boundary_node {
                     debug_assert!(!boundary_leaf_node_ptr.is_null());
 
+                    let (child_pos, new_metadata) = self.children.insert_dry(&*boundary_key);
                     let high_key_node = high_key_node.unwrap_or_else(Node::new_leaf_node_frozen);
                     let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
                         undefined();
@@ -826,11 +833,12 @@ where
                         .unbounded_child
                         .store(boundary_leaf_node_ptr, Relaxed);
 
-                    let result = self.children.insert::<false>(
+                    self.children.insert_unchecked(
                         ManuallyDrop::into_inner(boundary_key),
                         AtomicRaw::new(low_key_node.into_raw()),
+                        child_pos,
+                        new_metadata,
                     );
-                    debug_assert!(matches!(result, InsertResult::Success));
                     target_ref.store(high_key_node.into_raw(), Release);
                 } else {
                     // `low_key_leaf_node` now owns the children.
