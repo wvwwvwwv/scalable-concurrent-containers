@@ -107,14 +107,11 @@ where
                 //
                 // The `LeafNode` metadata is updated before a leaf is removed. This implies that
                 // the new `metadata` will be different from the current `metadata`.
-            } else if let Some(unbounded) =
-                deref_unchecked(self.unbounded_child.load(Acquire, guard))
-            {
+            } else {
+                let unbounded = deref_unchecked(self.unbounded_child.load(Acquire, guard))?;
                 if self.children.validate(metadata) {
                     return unbounded.search_entry(key);
                 }
-            } else {
-                return None;
             }
         }
     }
@@ -133,14 +130,11 @@ where
                         return child.search_val(key);
                     }
                 }
-            } else if let Some(unbounded) =
-                deref_unchecked(self.unbounded_child.load(Acquire, guard))
-            {
+            } else {
+                let unbounded = deref_unchecked(self.unbounded_child.load(Acquire, guard))?;
                 if self.children.validate(metadata) {
                     return unbounded.search_val(key);
                 }
-            } else {
-                return None;
             }
         }
     }

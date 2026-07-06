@@ -93,14 +93,11 @@ where
                         return child.search_entry(key, guard);
                     }
                 }
-            } else if let Some(unbounded) =
-                deref_unchecked(self.unbounded_child.load(Acquire, guard))
-            {
+            } else {
+                let unbounded = deref_unchecked(self.unbounded_child.load(Acquire, guard))?;
                 if self.children.validate(metadata) {
                     return unbounded.search_entry(key, guard);
                 }
-            } else {
-                return None;
             }
         }
     }
@@ -119,14 +116,11 @@ where
                         return child.search_value(key, guard);
                     }
                 }
-            } else if let Some(unbounded) =
-                deref_unchecked(self.unbounded_child.load(Acquire, guard))
-            {
+            } else {
+                let unbounded = deref_unchecked(self.unbounded_child.load(Acquire, guard))?;
                 if self.children.validate(metadata) {
                     return unbounded.search_value(key, guard);
                 }
-            } else {
-                return None;
             }
         }
     }
@@ -252,17 +246,13 @@ where
 
             // Secondly, check the unbounded child.
             let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
-            if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
-                if self.children.validate(metadata) {
-                    if let Some(iter) = unbounded.approximate::<_, LE>(key, guard) {
-                        return Some(iter);
-                    }
-                } else {
-                    continue;
-                }
-            } else {
-                // Retired.
-                return None;
+            let unbounded = deref_unchecked(unbounded_ptr)?; // Return `None` if retired.
+            if !self.children.validate(metadata) {
+                continue;
+            }
+
+            if let Some(iter) = unbounded.approximate::<_, LE>(key, guard) {
+                return Some(iter);
             }
 
             // Lastly, try to find a key in any child.

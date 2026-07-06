@@ -1337,6 +1337,7 @@ where
     /// `try_enlarge` and `try_shrink`. Second sampling is done with a large sample size in the
     /// first half of this method, before acquiring the resize lock. The last sampling is done after
     /// acquiring the resize lock with a very large sample size.
+    #[allow(deprecated)]
     fn try_resize(&self, sampled_array: &BucketArray<K, V, L, TYPE>, guard: &Guard) {
         let current_array_ptr = self.array_var().load(Acquire, guard);
         let Some(current_array) = deref_unchecked(current_array_ptr) else {

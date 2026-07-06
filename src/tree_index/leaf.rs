@@ -300,7 +300,7 @@ where
         f.write_str("Leaf { ")?;
         let ptr: *const Self = ptr::addr_of!(*self);
         write!(f, "addr: {ptr:?}")?;
-        write!(f, ", array: {:?}", &self.array)?;
+        write!(f, ", array: {:?}", self.array)?;
         write!(f, ", prev: {:?}", self.prev.load(Relaxed))?;
         write!(f, ", next: {:?}", self.next.load(Relaxed))?;
         f.write_str(" }")
@@ -720,7 +720,7 @@ where
 
         if UPSERT {
             // `Acquire` is needed to synchronize with previous failed insertion attempts.
-            #[allow(clippy::cast_possible_truncation)]
+            #[allow(clippy::cast_possible_truncation, deprecated)]
             if self
                 .bitmap
                 .fetch_update(AcqRel, Acquire, |bitmap| {
@@ -776,7 +776,7 @@ where
 
             if !UPSERT && *bitmap_pos == DIMENSION.len {
                 // `Acquire` is needed to synchronize with previous failed insertion attempts.
-                #[allow(clippy::cast_possible_truncation)]
+                #[allow(clippy::cast_possible_truncation, deprecated)]
                 if self
                     .bitmap
                     .fetch_update(AcqRel, Acquire, |bitmap| {

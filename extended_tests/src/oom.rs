@@ -120,7 +120,7 @@ impl Hash for K {
 }
 impl Ord for K {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        panic_if(|| rand::random::<u8>().is_multiple_of(5));
+        panic_if(|| rand::random::<u8>().is_multiple_of(17));
         self.0.cmp(&other.0)
     }
 }

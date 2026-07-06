@@ -857,13 +857,10 @@ where
         loop {
             {
                 let guard = Guard::new();
-                if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
-                    match root.read_entry(key, reader, &mut pinned_pager, &guard) {
-                        Ok(r) => return r,
-                        Err(f) => reader = f,
-                    }
-                } else {
-                    return None;
+                let root = deref_unchecked(self.root.load(Acquire, &guard))?;
+                match root.read_entry(key, reader, &mut pinned_pager, &guard) {
+                    Ok(r) => return r,
+                    Err(f) => reader = f,
                 }
             }
             pinned_pager.wait().await;
@@ -906,13 +903,10 @@ where
         }
         let guard = Guard::new();
         loop {
-            if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
-                match root.read_entry(key, reader, &mut (), &guard) {
-                    Ok(r) => return r,
-                    Err(f) => reader = f,
-                }
-            } else {
-                return None;
+            let root = deref_unchecked(self.root.load(Acquire, &guard))?;
+            match root.read_entry(key, reader, &mut (), &guard) {
+                Ok(r) => return r,
+                Err(f) => reader = f,
             }
         }
     }
