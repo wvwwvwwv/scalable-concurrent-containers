@@ -1383,7 +1383,7 @@ mod hashindex {
     }
 
     #[test]
-    fn ref_check() {
+    fn read_write() {
         let hashindex: Arc<HashIndex<u64, u64>> = Arc::new(HashIndex::new());
         assert!(hashindex.insert_sync(3, 3).is_ok());
         let hashindex_clone = hashindex.clone();

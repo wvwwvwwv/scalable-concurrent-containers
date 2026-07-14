@@ -646,7 +646,10 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     {
         let mut bitmap = metadata.bitmap::<TYPE>();
 
-        // `Miri` does not understand that `HashIndex::peek*` is safe to read-access the array.
+        // `Miri` does not understand that `HashIndex::peek*` is safe to read-access
+        // `partial_hash_array`; `peek*` methods are synchronized with writers via memory barriers
+        // on `occupied_bitmap`, and the read operations are not optimized out since
+        // `partial_hash_array` is an `UnsafeCell`.
         if TYPE != INDEX || !cfg!(miri) {
             // Expect that the loop is vectorized by the compiler (https://godbolt.org/z/bcWYsaPbY).
             let partial_hash_array = unsafe { &*metadata.partial_hash_array.get() };
