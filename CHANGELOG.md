@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.8.5
+
+* Fix a minor `Miri` issue in `HashIndex`: [`#235`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/235) by [`CorrectButNotRight`](https://codeberg.org/CorrectButNotRight).
+
 3.8.4
 
 * Fix `TreeIndex` panic handling: [`#232`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/232) by [`Evian-Zhang`](https://codeberg.org/Evian-Zhang).

@@ -1255,6 +1255,7 @@ mod hashmap {
 
 mod hashindex {
     use std::collections::BTreeSet;
+    use std::hint::black_box;
     use std::panic::UnwindSafe;
     use std::rc::Rc;
     use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -1379,6 +1380,29 @@ mod hashindex {
         }
         drop(hashindex_clone);
         assert_eq!(INST_CNT.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn ref_check() {
+        let hashindex: Arc<HashIndex<u64, u64>> = Arc::new(HashIndex::new());
+        assert!(hashindex.insert_sync(3, 3).is_ok());
+        let hashindex_clone = hashindex.clone();
+        let reader = thread::spawn(move || {
+            for _ in 0..256 {
+                let g = Guard::new();
+                if let Some(v) = hashindex_clone.peek(&3, &g) {
+                    black_box(*v);
+                }
+            }
+        });
+        let writer = thread::spawn(move || {
+            for _ in 0..256 {
+                assert!(hashindex.remove_sync(&3));
+                assert!(hashindex.insert_sync(3, 3).is_ok());
+            }
+        });
+        assert!(reader.join().is_ok());
+        assert!(writer.join().is_ok());
     }
 
     #[test]

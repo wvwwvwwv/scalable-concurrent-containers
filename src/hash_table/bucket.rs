@@ -646,13 +646,16 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     {
         let mut bitmap = metadata.bitmap::<TYPE>();
 
-        // Expect that the loop is vectorized by the compiler (https://godbolt.org/z/bcWYsaPbY).
-        let partial_hash_array = unsafe { &*metadata.partial_hash_array.get() };
-        (0..LEN).for_each(|i| {
-            if partial_hash_array[i] != partial_hash {
-                bitmap &= !(1_u32 << i);
-            }
-        });
+        // `Miri` does not understand that `HashIndex::peek*` is safe to read-access the array.
+        if TYPE != INDEX || !cfg!(miri) {
+            // Expect that the loop is vectorized by the compiler (https://godbolt.org/z/bcWYsaPbY).
+            let partial_hash_array = unsafe { &*metadata.partial_hash_array.get() };
+            (0..LEN).for_each(|i| {
+                if partial_hash_array[i] != partial_hash {
+                    bitmap &= !(1_u32 << i);
+                }
+            });
+        }
 
         let mut pos = first_slot(bitmap);
         while u32::from(pos) != u32::BITS {

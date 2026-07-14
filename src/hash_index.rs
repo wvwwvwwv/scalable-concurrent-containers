@@ -616,11 +616,11 @@ where
         Q: Equivalent<K> + Hash + ?Sized,
     {
         let hash = self.hash(key);
-        let Some(mut locked_bucket) = self.optional_writer_async(hash).await else {
+        let Some(locked_bucket) = self.optional_writer_async(hash).await else {
             return false;
         };
         let mut entry_ptr = locked_bucket.search(key, hash);
-        if entry_ptr.is_valid() && condition(locked_bucket.entry_mut(&mut entry_ptr).1) {
+        if entry_ptr.is_valid() && condition(locked_bucket.entry(&entry_ptr).1) {
             locked_bucket.mark_removed(self, &mut entry_ptr);
             true
         } else {
@@ -652,11 +652,11 @@ where
         Q: Equivalent<K> + Hash + ?Sized,
     {
         let hash = self.hash(key);
-        let Some(mut locked_bucket) = self.optional_writer_sync(hash) else {
+        let Some(locked_bucket) = self.optional_writer_sync(hash) else {
             return false;
         };
         let mut entry_ptr = locked_bucket.search(key, hash);
-        if entry_ptr.is_valid() && condition(locked_bucket.entry_mut(&mut entry_ptr).1) {
+        if entry_ptr.is_valid() && condition(locked_bucket.entry(&entry_ptr).1) {
             locked_bucket.mark_removed(self, &mut entry_ptr);
             true
         } else {
@@ -987,10 +987,10 @@ where
     /// ```
     #[inline]
     pub async fn retain_async<F: FnMut(&K, &V) -> bool>(&self, mut pred: F) {
-        self.for_each_writer_async(0, 0, |mut locked_bucket, removed, guard| {
+        self.for_each_writer_async(0, 0, |locked_bucket, removed, guard| {
             let mut entry_ptr = EntryPtr::null();
             while entry_ptr.find_next(&locked_bucket.writer) {
-                let (k, v) = locked_bucket.entry_mut(&mut entry_ptr);
+                let (k, v) = locked_bucket.entry(&entry_ptr);
                 if !pred(k, v) {
                     locked_bucket.writer.mark_removed(&mut entry_ptr, guard);
                     *removed = true;
@@ -1026,10 +1026,10 @@ where
     /// ```
     #[inline]
     pub fn retain_sync<F: FnMut(&K, &V) -> bool>(&self, mut pred: F) {
-        self.for_each_writer_sync(0, 0, |mut locked_bucket, removed, guard| {
+        self.for_each_writer_sync(0, 0, |locked_bucket, removed, guard| {
             let mut entry_ptr = EntryPtr::null();
             while entry_ptr.find_next(&locked_bucket.writer) {
-                let (k, v) = locked_bucket.entry_mut(&mut entry_ptr);
+                let (k, v) = locked_bucket.entry(&entry_ptr);
                 if !pred(k, v) {
                     locked_bucket.writer.mark_removed(&mut entry_ptr, guard);
                     *removed = true;
