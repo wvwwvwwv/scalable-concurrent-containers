@@ -148,7 +148,6 @@ fn throughput(c: &mut Criterion) {
         assert!(hashmap.insert_sync(key, key).is_ok());
     }
 
-    // 550us: target = 400us.
     let mut read = c.benchmark_group("read_throughput");
     read.throughput(Throughput::Elements(num_ops));
     read.bench_function("HashMap: read, throughput", |b| {

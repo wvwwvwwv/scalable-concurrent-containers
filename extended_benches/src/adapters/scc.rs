@@ -98,9 +98,8 @@ where
 
     fn update(&mut self, key: &Self::Key) -> bool {
         if let scc::hash_index::Entry::Occupied(mut o) = self.0.entry_sync(*key) {
-            unsafe {
-                *o.get_mut() += 1;
-            }
+            let new_v = o.get() + 1;
+            o.update(new_v);
             true
         } else {
             false

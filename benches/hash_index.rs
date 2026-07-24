@@ -64,7 +64,6 @@ fn throughput(c: &mut Criterion) {
         assert!(hashindex.insert_sync(key, key).is_ok());
     }
 
-    // 200us: target = 150us.
     let mut read = c.benchmark_group("read_throughput");
     read.throughput(Throughput::Elements(num_ops));
     read.bench_function("HashIndex: read, throughput", |b| {
