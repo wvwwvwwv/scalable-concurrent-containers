@@ -1738,7 +1738,7 @@ mod test {
                         "{rev} {expect}"
                     );
                     assert_eq!(optimal_boundary.1, 15);
-                    assert!((ordered && !rev) == optimal_boundary.2);
+                    assert_eq!((ordered && !rev), optimal_boundary.2);
                 }
             }
         }
@@ -1835,7 +1835,7 @@ mod test {
             for i in 0..insert {
                 assert!(matches!(array.insert::<false>(i, i), InsertResult::Success));
             }
-            assert!(array.is_empty() == (insert == 0));
+            assert_eq!(array.is_empty(), insert == 0);
             for i in 0..insert {
                 assert!(matches!(array.insert::<false>(i, i), InsertResult::Duplicate(..)));
                 assert!(!array.is_empty());

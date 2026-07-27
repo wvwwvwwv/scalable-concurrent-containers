@@ -2295,7 +2295,7 @@ mod hashcache {
             hashcache.retain_sync(|k, _| *k % 2 == 0);
             for k in s * 4..s * 4 + 4 {
                 if hashcache.put_sync(k, R::new(&INST_CNT)).is_err() {
-                    assert!(k % 2 == 0);
+                    assert_eq!(k % 2, 0);
                 }
             }
             hashcache.clear_sync();
