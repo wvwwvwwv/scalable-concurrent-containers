@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.8.6
+
+* Improve `hash_index::OccupiedEntry::update` scalability: [`#236`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/236).
+
 3.8.5
 
 * Fix a minor `Miri` issue in `HashIndex`: [`#235`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/235) by [`CorrectButNotRight`](https://codeberg.org/CorrectButNotRight).
