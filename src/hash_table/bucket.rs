@@ -145,29 +145,29 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         entry: (K, V),
     ) -> EntryPtr<K, V, TYPE> {
         let partial_hash = partial_hash(hash);
-        let occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
-        let occupied_bitmap = if TYPE == INDEX && self.metadata.removed_bitmap.load(Relaxed) != 0 {
-            self.clear_unreachable_entries(data_block_ref(data_block))
-        } else {
-            occupied_bitmap
-        };
-
-        let free_pos = free_slot(occupied_bitmap);
+        let mut occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
+        let mut free_pos = free_slot(occupied_bitmap);
         if free_pos as usize == BUCKET_LEN {
-            self.insert_overflow(partial_hash, entry)
-        } else {
-            self.insert_entry(
-                &self.metadata,
-                data_block_ref(data_block),
-                free_pos,
-                partial_hash,
-                occupied_bitmap,
-                entry,
-            );
-            EntryPtr {
-                link_ptr: ptr::null(),
-                pos: free_pos,
+            if TYPE == INDEX && self.metadata.removed_bitmap.load(Relaxed) != 0 {
+                occupied_bitmap = self.clear_unreachable_entries(data_block_ref(data_block));
+                free_pos = free_slot(occupied_bitmap);
             }
+            if TYPE != INDEX || free_pos as usize == BUCKET_LEN {
+                return self.insert_overflow(partial_hash, entry);
+            }
+        }
+
+        self.insert_entry(
+            &self.metadata,
+            data_block_ref(data_block),
+            free_pos,
+            partial_hash,
+            occupied_bitmap,
+            entry,
+        );
+        EntryPtr {
+            link_ptr: ptr::null(),
+            pos: free_pos,
         }
     }
 
@@ -238,6 +238,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             removed_bitmap |= 1_u32 << entry_ptr.pos;
             self.metadata.removed_bitmap.store(removed_bitmap, Release);
         }
+        guard.set_has_garbage();
     }
 
     /// Evicts the least recently used entry if the [`Bucket`] is full.
