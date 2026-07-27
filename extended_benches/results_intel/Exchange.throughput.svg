@@ -90,10 +90,10 @@ Throughput
 80 Mop/s
 </text>
 <polyline fill="none" opacity="1" stroke="#000000" stroke-width="1" points="74,159 79,159 "/>
-<text x="70" y="92" dy="0.5ex" text-anchor="end" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#000000">
+<text x="70" y="91" dy="0.5ex" text-anchor="end" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#000000">
 100 Mop/s
 </text>
-<polyline fill="none" opacity="1" stroke="#000000" stroke-width="1" points="74,92 79,92 "/>
+<polyline fill="none" opacity="1" stroke="#000000" stroke-width="1" points="74,91 79,91 "/>
 <polyline fill="none" opacity="1" stroke="#000000" stroke-width="1" points="80,430 559,430 "/>
 <text x="120" y="440" dy="0.76em" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#000000">
 5
@@ -152,13 +152,13 @@ Throughput
 80 Mop/s
 </text>
 <polyline fill="none" opacity="1" stroke="#000000" stroke-width="1" points="560,159 565,159 "/>
-<text x="570" y="92" dy="0.5ex" text-anchor="start" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#000000">
+<text x="570" y="91" dy="0.5ex" text-anchor="start" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#000000">
 100 Mop/s
 </text>
-<polyline fill="none" opacity="1" stroke="#000000" stroke-width="1" points="560,92 565,92 "/>
-<polyline fill="none" opacity="1" stroke="#0000FF" stroke-width="1" points="80,412 110,379 151,328 192,282 232,262 273,208 314,184 355,138 395,84 436,72 477,58 518,39 559,156 "/>
-<polyline fill="none" opacity="1" stroke="#FF0000" stroke-width="1" points="80,410 110,379 151,322 192,271 232,207 273,170 314,125 355,114 395,90 436,101 477,115 518,62 559,36 "/>
-<polyline fill="none" opacity="1" stroke="#00FF00" stroke-width="1" points="80,427 110,420 151,411 192,401 232,391 273,382 314,373 355,362 395,351 436,341 477,333 518,332 559,324 "/>
+<polyline fill="none" opacity="1" stroke="#000000" stroke-width="1" points="560,91 565,91 "/>
+<polyline fill="none" opacity="1" stroke="#0000FF" stroke-width="1" points="80,411 110,387 151,342 192,304 232,258 273,213 314,175 355,205 395,196 436,189 477,154 518,142 559,167 "/>
+<polyline fill="none" opacity="1" stroke="#FF0000" stroke-width="1" points="80,411 110,387 151,336 192,296 232,230 273,188 314,166 355,138 395,124 436,141 477,36 518,107 559,60 "/>
+<polyline fill="none" opacity="1" stroke="#00FF00" stroke-width="1" points="80,427 110,421 151,412 192,403 232,395 273,384 314,375 355,367 395,357 436,348 477,339 518,337 559,321 "/>
 <rect x="85" y="41" width="115" height="63" opacity="0.8" fill="#FFFFFF" stroke="none"/>
 <rect x="85" y="41" width="115" height="63" opacity="1" fill="none" stroke="#000000"/>
 <text x="125" y="51" dy="0.76em" text-anchor="start" font-family="Fira Code" font-size="10.483870967741936" opacity="1" fill="#000000">
