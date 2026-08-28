@@ -141,5 +141,5 @@ steps:
     environment:
       CARGO_TERM_COLOR: always
     commands:
-      - rustup default $RUST-
+      - rustup default $RUST
       - cargo bench
