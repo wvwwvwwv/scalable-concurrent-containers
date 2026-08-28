@@ -5,7 +5,7 @@
 
 3.8.7
 
-* Optimize read performance of `Hash*` containers by using hand-crafted SIMD code.
+* Minor read performance improvement of `Hash*` containers.
 
 3.8.6
 

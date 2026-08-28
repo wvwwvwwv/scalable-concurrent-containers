@@ -1341,7 +1341,10 @@ unsafe fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
             std::arch::x86_64::_mm_loadu_si128(ptr.cast()),
             needle,
         );
-        let eq_hi = std::arch::x86_64::_mm_cmpeq_epi8(_mm_loadu_si128(ptr.add(16).cast()), needle);
+        let eq_hi = std::arch::x86_64::_mm_cmpeq_epi8(
+            std::arch::x86_64::_mm_loadu_si128(ptr.add(16).cast()),
+            needle,
+        );
         let lo = std::arch::x86_64::_mm_movemask_epi8(eq_lo) as u32 & 0x0000_FFFF;
         let hi = std::arch::x86_64::_mm_movemask_epi8(eq_hi) as u32 & 0x0000_FFFF;
         lo | (hi << 16)
@@ -1354,7 +1357,7 @@ unsafe fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
 #[inline]
 unsafe fn match_partial_hash_avx2(ptr: *const u8, partial_hash: u8) -> u32 {
     unsafe {
-        let needle = _std::arch::x86_64::mm256_set1_epi8(partial_hash as i8);
+        let needle = std::arch::x86_64::_mm256_set1_epi8(partial_hash as i8);
         let eq = std::arch::x86_64::_mm256_cmpeq_epi8(
             std::arch::x86_64::_mm256_loadu_si256(ptr.cast()),
             needle,

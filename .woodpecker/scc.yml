@@ -18,6 +18,18 @@ steps:
       - RUST_BACKTRACE=0 cargo test -p extended_tests -- --nocapture
       - cargo test --release
       - cargo test --release -p examples
+  avx2:
+    when:
+      event: [push, pull_request]
+      matrix:
+        RUST: stable
+        platform: linux/amd64
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+    commands:
+       - RUSTFLAGS='-C target_feature=+avx2' cargo test --release
   32-bit:
     when:
       event: [push, pull_request]
@@ -129,5 +141,5 @@ steps:
     environment:
       CARGO_TERM_COLOR: always
     commands:
-      - rustup default $RUST
+      - rustup default $RUST-
       - cargo bench
