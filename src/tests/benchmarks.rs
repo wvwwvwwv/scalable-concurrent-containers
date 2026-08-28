@@ -158,6 +158,7 @@ mod common {
         async fn insert_async(&self, k: K, v: V) -> bool {
             self.insert_async(k, v).await.is_ok()
         }
+        #[allow(clippy::unused_async_trait_impl)]
         #[inline(always)]
         async fn read_async(&self, k: &K) -> bool {
             self.peek_with(k, |_, _| ()).is_some()
@@ -209,10 +210,12 @@ mod common {
         async fn insert_async(&self, k: K, v: V) -> bool {
             self.insert_async(k, v).await.is_ok()
         }
+        #[allow(clippy::unused_async_trait_impl)]
         #[inline(always)]
         async fn read_async(&self, k: &K) -> bool {
             self.peek_with(k, |_, _| ()).is_some()
         }
+        #[allow(clippy::unused_async_trait_impl)]
         #[inline(always)]
         async fn scan_async(&self) -> usize {
             let guard = Guard::new();

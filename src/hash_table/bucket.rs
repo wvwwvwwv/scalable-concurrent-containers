@@ -652,13 +652,8 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         // on `occupied_bitmap`, and the read operations are not optimized out since
         // `partial_hash_array` is an `UnsafeCell`.
         if TYPE != INDEX || !cfg!(miri) {
-            // Expect that the loop is vectorized by the compiler (https://godbolt.org/z/bcWYsaPbY).
             let partial_hash_array = unsafe { &*metadata.partial_hash_array.get() };
-            (0..LEN).for_each(|i| {
-                if partial_hash_array[i] != partial_hash {
-                    bitmap &= !(1_u32 << i);
-                }
-            });
+            bitmap &= match_partial_hash::<LEN>(partial_hash_array, partial_hash);
         }
 
         let mut pos = first_slot(bitmap);
@@ -1260,6 +1255,114 @@ const fn partial_hash(hash: u64) -> u8 {
     hash as u8
 }
 
+/// Returns a bitmap whose bit `i` is set if `partial_hash_array[i] == partial_hash`.
+#[allow(clippy::inline_always)] // It is a performance-critical function.
+#[inline]
+fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_hash: u8) -> u32 {
+    #[cfg(not(miri))]
+    if LEN == BUCKET_LEN {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            return unsafe { match_partial_hash_neon(partial_hash_array.as_ptr(), partial_hash) };
+        }
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        {
+            return unsafe { match_partial_hash_avx2(partial_hash_array.as_ptr(), partial_hash) };
+        }
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_feature = "sse2",
+            not(target_feature = "avx2")
+        ))]
+        {
+            return unsafe { match_partial_hash_sse2(partial_hash_array.as_ptr(), partial_hash) };
+        }
+    }
+
+    // Fall back to compiler-optimization.
+    //
+    // The loop is expected to be vectorized by the compiler (https://godbolt.org/z/bcWYsaPbY).
+    let mut bitmap = 0_u32;
+    (0..LEN).for_each(|i| {
+        if partial_hash_array[i] == partial_hash {
+            bitmap |= 1_u32 << i;
+        }
+    });
+    bitmap
+}
+
+/// NEON implementation of [`match_partial_hash`].
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
+#[inline]
+unsafe fn match_partial_hash_neon(ptr: *const u8, partial_hash: u8) -> u32 {
+    unsafe {
+        // Compare 16 bytes at a time, producing `0xFF` for matching lanes and `0x00` otherwise.
+        let needle = std::arch::aarch64::vdupq_n_u8(partial_hash);
+        let eq_lo = std::arch::aarch64::vceqq_u8(std::arch::aarch64::vld1q_u8(ptr), needle);
+        let eq_hi = std::arch::aarch64::vceqq_u8(std::arch::aarch64::vld1q_u8(ptr.add(16)), needle);
+
+        // NEON has no direct `movemask`, so weight each lane by its bit position and horizontally
+        // add each 8-lane half to gather one byte of the result mask at a time.
+        let weights: std::arch::aarch64::uint8x16_t =
+            std::mem::transmute::<[u8; 16], std::arch::aarch64::uint8x16_t>([
+                1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+            ]);
+        let wl = std::arch::aarch64::vandq_u8(eq_lo, weights);
+        let wh = std::arch::aarch64::vandq_u8(eq_hi, weights);
+        let b0 = u32::from(std::arch::aarch64::vaddv_u8(
+            std::arch::aarch64::vget_low_u8(wl),
+        ));
+        let b1 = u32::from(std::arch::aarch64::vaddv_u8(
+            std::arch::aarch64::vget_high_u8(wl),
+        ));
+        let b2 = u32::from(std::arch::aarch64::vaddv_u8(
+            std::arch::aarch64::vget_low_u8(wh),
+        ));
+        let b3 = u32::from(std::arch::aarch64::vaddv_u8(
+            std::arch::aarch64::vget_high_u8(wh),
+        ));
+        b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
+}
+
+/// SSE2 implementation of [`match_partial_hash`].
+#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(target_feature = "avx2"),
+    not(miri)
+))]
+#[inline]
+unsafe fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
+    unsafe {
+        let needle = std::arch::x86_64::_mm_set1_epi8(partial_hash as i8);
+        let eq_lo = std::arch::x86_64::_mm_cmpeq_epi8(
+            std::arch::x86_64::_mm_loadu_si128(ptr.cast()),
+            needle,
+        );
+        let eq_hi = std::arch::x86_64::_mm_cmpeq_epi8(_mm_loadu_si128(ptr.add(16).cast()), needle);
+        let lo = std::arch::x86_64::_mm_movemask_epi8(eq_lo) as u32 & 0x0000_FFFF;
+        let hi = std::arch::x86_64::_mm_movemask_epi8(eq_hi) as u32 & 0x0000_FFFF;
+        lo | (hi << 16)
+    }
+}
+
+/// AVX2 implementation of [`match_partial_hash`].
+#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(miri)))]
+#[inline]
+unsafe fn match_partial_hash_avx2(ptr: *const u8, partial_hash: u8) -> u32 {
+    unsafe {
+        let needle = _std::arch::x86_64::mm256_set1_epi8(partial_hash as i8);
+        let eq = std::arch::x86_64::_mm256_cmpeq_epi8(
+            std::arch::x86_64::_mm256_loadu_si256(ptr.cast()),
+            needle,
+        );
+        std::arch::x86_64::_mm256_movemask_epi8(eq) as u32
+    }
+}
+
 /// Returns a reference to the data block.
 #[inline]
 const fn data_block_ref<'l, K, V, const LEN: usize>(
@@ -1306,6 +1409,32 @@ mod test {
     static_assertions::assert_eq_size!(Bucket<String, String, DoublyLinkedList, CACHE>, [u8; BUCKET_LEN * 4]);
 
     proptest! {
+        #[cfg_attr(miri, ignore)]
+        #[test]
+        fn match_partial_hash_matches_reference(
+            array in prop::array::uniform32(any::<u8>()),
+            needle in any::<u8>(),
+        ) {
+            // Reference: bit `i` set iff `array[i] == needle`.
+            let mut expected = 0_u32;
+            for (i, &b) in array.iter().enumerate() {
+                if b == needle {
+                    expected |= 1_u32 << i;
+                }
+            }
+            prop_assert_eq!(match_partial_hash::<BUCKET_LEN>(&array, needle), expected);
+
+            // Also exercise the linked-bucket length, which uses the scalar fallback.
+            let short: [u8; LINKED_BUCKET_LEN] = array[..LINKED_BUCKET_LEN].try_into().unwrap();
+            let mut expected_short = 0_u32;
+            for (i, &b) in short.iter().enumerate() {
+                if b == needle {
+                    expected_short |= 1_u32 << i;
+                }
+            }
+            prop_assert_eq!(match_partial_hash::<LINKED_BUCKET_LEN>(&short, needle), expected_short);
+        }
+
         #[cfg_attr(miri, ignore)]
         #[test]
         fn evict_untracked(xs in 0..BUCKET_LEN * 2) {

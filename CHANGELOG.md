@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.8.7
+
+* Optimize read performance of `Hash*` containers by using hand-crafted SIMD code.
+
 3.8.6
 
 * Improve `hash_index::OccupiedEntry::update` scalability: [`#236`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/236).
