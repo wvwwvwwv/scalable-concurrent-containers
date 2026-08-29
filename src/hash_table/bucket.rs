@@ -1255,6 +1255,33 @@ const fn partial_hash(hash: u64) -> u8 {
     hash as u8
 }
 
+/// Returns a reference to the data block.
+#[inline]
+const fn data_block_ref<'l, K, V, const LEN: usize>(
+    data_block_ptr: NonNull<DataBlock<K, V, LEN>>,
+) -> &'l DataBlock<K, V, LEN> {
+    unsafe { data_block_ptr.as_ref() }
+}
+
+/// Returns a free slot position in a bitmap.
+#[allow(clippy::cast_possible_truncation)]
+#[inline]
+const fn free_slot(bitmap: u32) -> u8 {
+    bitmap.trailing_ones() as u8
+}
+
+/// Returns the first occupied slot in a bitmap.
+#[allow(clippy::cast_possible_truncation)]
+#[inline]
+const fn first_slot(bitmap: u32) -> u8 {
+    bitmap.trailing_zeros() as u8
+}
+
+/// Returns a reference to the linked bucket that the pointer might point to.
+#[inline]
+const fn link_ref<'l, K, V>(ptr: *const LinkedBucket<K, V>) -> Option<&'l LinkedBucket<K, V>> {
+    unsafe { ptr.as_ref() }
+}
 /// Returns a bitmap whose bit `i` is set if `partial_hash_array[i] == partial_hash`.
 #[allow(clippy::inline_always)] // It is a performance-critical function.
 #[inline]
@@ -1263,11 +1290,11 @@ fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_
     if LEN == BUCKET_LEN {
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         {
-            return unsafe { match_partial_hash_neon(partial_hash_array.as_ptr(), partial_hash) };
+            return match_partial_hash_neon(partial_hash_array.as_ptr(), partial_hash);
         }
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
         {
-            return unsafe { match_partial_hash_avx2(partial_hash_array.as_ptr(), partial_hash) };
+            return match_partial_hash_avx2(partial_hash_array.as_ptr(), partial_hash);
         }
         #[cfg(all(
             target_arch = "x86_64",
@@ -1275,7 +1302,7 @@ fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_
             not(target_feature = "avx2")
         ))]
         {
-            return unsafe { match_partial_hash_sse2(partial_hash_array.as_ptr(), partial_hash) };
+            return match_partial_hash_sse2(partial_hash_array.as_ptr(), partial_hash);
         }
     }
 
@@ -1292,9 +1319,9 @@ fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_
 }
 
 /// NEON implementation of [`match_partial_hash`].
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline]
-unsafe fn match_partial_hash_neon(ptr: *const u8, partial_hash: u8) -> u32 {
+fn match_partial_hash_neon(ptr: *const u8, partial_hash: u8) -> u32 {
     unsafe {
         // Compare 16 bytes at a time, producing `0xFF` for matching lanes and `0x00` otherwise.
         let needle = std::arch::aarch64::vdupq_n_u8(partial_hash);
@@ -1330,11 +1357,10 @@ unsafe fn match_partial_hash_neon(ptr: *const u8, partial_hash: u8) -> u32 {
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "sse2",
-    not(target_feature = "avx2"),
-    not(miri)
+    not(target_feature = "avx2")
 ))]
 #[inline]
-unsafe fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
+fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
     unsafe {
         let needle = std::arch::x86_64::_mm_set1_epi8(partial_hash as i8);
         let eq_lo = std::arch::x86_64::_mm_cmpeq_epi8(
@@ -1353,9 +1379,9 @@ unsafe fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
 
 /// AVX2 implementation of [`match_partial_hash`].
 #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(miri)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[inline]
-unsafe fn match_partial_hash_avx2(ptr: *const u8, partial_hash: u8) -> u32 {
+fn match_partial_hash_avx2(ptr: *const u8, partial_hash: u8) -> u32 {
     unsafe {
         let needle = std::arch::x86_64::_mm256_set1_epi8(partial_hash as i8);
         let eq = std::arch::x86_64::_mm256_cmpeq_epi8(
@@ -1364,34 +1390,6 @@ unsafe fn match_partial_hash_avx2(ptr: *const u8, partial_hash: u8) -> u32 {
         );
         std::arch::x86_64::_mm256_movemask_epi8(eq) as u32
     }
-}
-
-/// Returns a reference to the data block.
-#[inline]
-const fn data_block_ref<'l, K, V, const LEN: usize>(
-    data_block_ptr: NonNull<DataBlock<K, V, LEN>>,
-) -> &'l DataBlock<K, V, LEN> {
-    unsafe { data_block_ptr.as_ref() }
-}
-
-/// Returns a free slot position in a bitmap.
-#[allow(clippy::cast_possible_truncation)]
-#[inline]
-const fn free_slot(bitmap: u32) -> u8 {
-    bitmap.trailing_ones() as u8
-}
-
-/// Returns the first occupied slot in a bitmap.
-#[allow(clippy::cast_possible_truncation)]
-#[inline]
-const fn first_slot(bitmap: u32) -> u8 {
-    bitmap.trailing_zeros() as u8
-}
-
-/// Returns a reference to the linked bucket that the pointer might point to.
-#[inline]
-const fn link_ref<'l, K, V>(ptr: *const LinkedBucket<K, V>) -> Option<&'l LinkedBucket<K, V>> {
-    unsafe { ptr.as_ref() }
 }
 
 #[cfg(not(feature = "loom"))]
