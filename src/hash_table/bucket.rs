@@ -1319,14 +1319,15 @@ fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_
 }
 
 /// NEON implementation of [`match_partial_hash`].
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
 #[inline]
 fn match_partial_hash_neon(ptr: *const u8, partial_hash: u8) -> u32 {
     unsafe {
         // Compare 16 bytes at a time, producing `0xFF` for matching lanes and `0x00` otherwise.
-        let needle = std::arch::aarch64::vdupq_n_u8(partial_hash);
-        let eq_lo = std::arch::aarch64::vceqq_u8(std::arch::aarch64::vld1q_u8(ptr), needle);
-        let eq_hi = std::arch::aarch64::vceqq_u8(std::arch::aarch64::vld1q_u8(ptr.add(16)), needle);
+        let partial_hash = std::arch::aarch64::vdupq_n_u8(partial_hash);
+        let eq_lo = std::arch::aarch64::vceqq_u8(std::arch::aarch64::vld1q_u8(ptr), partial_hash);
+        let eq_hi =
+            std::arch::aarch64::vceqq_u8(std::arch::aarch64::vld1q_u8(ptr.add(16)), partial_hash);
 
         // NEON has no direct `movemask`, so weight each lane by its bit position and horizontally
         // add each 8-lane half to gather one byte of the result mask at a time.
@@ -1357,19 +1358,20 @@ fn match_partial_hash_neon(ptr: *const u8, partial_hash: u8) -> u32 {
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "sse2",
-    not(target_feature = "avx2")
+    not(target_feature = "avx2"),
+    not(miri)
 ))]
 #[inline]
 fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
     unsafe {
-        let needle = std::arch::x86_64::_mm_set1_epi8(partial_hash as i8);
+        let partial_hash = std::arch::x86_64::_mm_set1_epi8(partial_hash as i8);
         let eq_lo = std::arch::x86_64::_mm_cmpeq_epi8(
             std::arch::x86_64::_mm_loadu_si128(ptr.cast()),
-            needle,
+            partial_hash,
         );
         let eq_hi = std::arch::x86_64::_mm_cmpeq_epi8(
             std::arch::x86_64::_mm_loadu_si128(ptr.add(16).cast()),
-            needle,
+            partial_hash,
         );
         let lo = std::arch::x86_64::_mm_movemask_epi8(eq_lo) as u32 & 0x0000_FFFF;
         let hi = std::arch::x86_64::_mm_movemask_epi8(eq_hi) as u32 & 0x0000_FFFF;
@@ -1379,14 +1381,14 @@ fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
 
 /// AVX2 implementation of [`match_partial_hash`].
 #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(miri)))]
 #[inline]
 fn match_partial_hash_avx2(ptr: *const u8, partial_hash: u8) -> u32 {
     unsafe {
-        let needle = std::arch::x86_64::_mm256_set1_epi8(partial_hash as i8);
+        let partial_hash = std::arch::x86_64::_mm256_set1_epi8(partial_hash as i8);
         let eq = std::arch::x86_64::_mm256_cmpeq_epi8(
             std::arch::x86_64::_mm256_loadu_si256(ptr.cast()),
-            needle,
+            partial_hash,
         );
         std::arch::x86_64::_mm256_movemask_epi8(eq) as u32
     }
@@ -1414,26 +1416,24 @@ mod test {
         #[test]
         fn match_partial_hash_matches_reference(
             array in prop::array::uniform32(any::<u8>()),
-            needle in any::<u8>(),
+            partial_hash in any::<u8>(),
         ) {
-            // Reference: bit `i` set iff `array[i] == needle`.
             let mut expected = 0_u32;
             for (i, &b) in array.iter().enumerate() {
-                if b == needle {
+                if b == partial_hash {
                     expected |= 1_u32 << i;
                 }
             }
-            prop_assert_eq!(match_partial_hash::<BUCKET_LEN>(&array, needle), expected);
+            prop_assert_eq!(match_partial_hash::<BUCKET_LEN>(&array, partial_hash), expected);
 
-            // Also exercise the linked-bucket length, which uses the scalar fallback.
             let short: [u8; LINKED_BUCKET_LEN] = array[..LINKED_BUCKET_LEN].try_into().unwrap();
             let mut expected_short = 0_u32;
             for (i, &b) in short.iter().enumerate() {
-                if b == needle {
+                if b == partial_hash {
                     expected_short |= 1_u32 << i;
                 }
             }
-            prop_assert_eq!(match_partial_hash::<LINKED_BUCKET_LEN>(&short, needle), expected_short);
+            prop_assert_eq!(match_partial_hash::<LINKED_BUCKET_LEN>(&short, partial_hash), expected_short);
         }
 
         #[cfg_attr(miri, ignore)]
