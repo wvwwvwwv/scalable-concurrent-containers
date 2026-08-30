@@ -5,7 +5,7 @@
 
 3.8.8
 
-* Minor SIMD instruction usage optimization for `Hash*` containers.
+* More cooperative asynchronous tasks for `Hash*` containers.
 
 3.8.7
 

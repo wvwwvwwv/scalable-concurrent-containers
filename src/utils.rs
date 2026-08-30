@@ -4,6 +4,7 @@ use std::mem::needs_drop;
 use std::pin::{Pin, pin};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering;
+use std::task::{Context, Poll};
 
 use saa::lock::Mode;
 use saa::{Lock, Pager, TryLockError};
@@ -70,11 +71,13 @@ pub(crate) fn is_primitive<T: ?Sized>() -> bool {
             | "i32"
             | "i64"
             | "i128"
+            | "isize"
             | "u8"
             | "u16"
             | "u32"
             | "u64"
             | "u128"
+            | "usize"
             | "f32"
             | "f64"
             | "char"
@@ -149,6 +152,29 @@ pub const fn likely(cond: bool) -> bool {
 #[inline]
 pub(crate) const fn undefined() -> ! {
     unsafe { unreachable_unchecked() }
+}
+
+/// Yields the current task.
+#[inline]
+pub(crate) async fn yield_task() {
+    struct Yield(bool);
+
+    impl Future for Yield {
+        type Output = ();
+
+        #[inline]
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            if self.0 {
+                Poll::Ready(())
+            } else {
+                self.0 = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    Yield(false).await;
 }
 
 impl AsyncGuard {
@@ -283,11 +309,13 @@ mod tests {
         assert!(is_primitive::<i32>());
         assert!(is_primitive::<i64>());
         assert!(is_primitive::<i128>());
+        assert!(is_primitive::<isize>());
         assert!(is_primitive::<u8>());
         assert!(is_primitive::<u16>());
         assert!(is_primitive::<u32>());
         assert!(is_primitive::<u64>());
         assert!(is_primitive::<u128>());
+        assert!(is_primitive::<usize>());
         assert!(is_primitive::<f32>());
         assert!(is_primitive::<f64>());
         assert!(is_primitive::<char>());

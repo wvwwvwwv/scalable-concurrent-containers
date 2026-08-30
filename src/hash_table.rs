@@ -21,6 +21,7 @@ use super::exit_guard::ExitGuard;
 use super::hash_table::bucket::Bucket;
 use super::utils::{
     AsyncGuard, cold_path, deref_unchecked, get_owned, into_non_null, snapshot, unwrap_unchecked,
+    yield_task,
 };
 use super::{Equivalent, Guard};
 
@@ -1236,6 +1237,10 @@ where
                 }
                 rehashing_guard.forget();
             }
+        } else {
+            // There are other tasks rehashing the container; they have to be prioritized.
+            async_guard.reset();
+            yield_task().await;
         }
     }
 
