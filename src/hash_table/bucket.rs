@@ -1373,8 +1373,9 @@ fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
             std::arch::x86_64::_mm_loadu_si128(ptr.add(16).cast()),
             partial_hash,
         );
-        let lo = std::arch::x86_64::_mm_movemask_epi8(eq_lo) as u32 & 0x0000_FFFF;
-        let hi = std::arch::x86_64::_mm_movemask_epi8(eq_hi) as u32 & 0x0000_FFFF;
+        // `_mm_movemask_epi8` only sets `0..16` bits: masking not needed.
+        let lo = std::arch::x86_64::_mm_movemask_epi8(eq_lo) as u32;
+        let hi = std::arch::x86_64::_mm_movemask_epi8(eq_hi) as u32;
         lo | (hi << 16)
     }
 }
@@ -1414,10 +1415,8 @@ mod test {
     proptest! {
         #[cfg_attr(miri, ignore)]
         #[test]
-        fn match_partial_hash_matches_reference(
-            array in prop::array::uniform32(any::<u8>()),
-            partial_hash in any::<u8>(),
-        ) {
+        fn match_partial_hash_matches_reference(array in prop::array::uniform32(any::<u8>()), i in any::<usize>()) {
+            let partial_hash = array[i % array.len()];
             let mut expected = 0_u32;
             for (i, &b) in array.iter().enumerate() {
                 if b == partial_hash {

@@ -3,6 +3,10 @@
 
 ## Version 3
 
+3.8.8
+
+* Minor SIMD instruction usage optimization for `Hash*` containers.
+
 3.8.7
 
 * Minor read performance improvement of `Hash*` containers.
