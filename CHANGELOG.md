@@ -6,6 +6,8 @@
 3.8.8
 
 * More cooperative asynchronous tasks for `Hash*` containers.
+* Capacity limits of `Hash*` containers are now `1_usize << (usize::BITS - 1)`.
+* Allow more concurrent tasks/threads to migrate old entries in `Hash*` containers in parallel: `64 -> 2048`.
 
 3.8.7
 

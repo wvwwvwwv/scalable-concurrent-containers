@@ -96,7 +96,7 @@ where
     /// Returns the current minimum allowed capacity.
     #[inline]
     fn minimum_capacity(&self) -> usize {
-        self.minimum_capacity_var().load(Relaxed) & (!RESIZING)
+        self.minimum_capacity_var().load(Relaxed)
     }
 
     /// Returns the maximum capacity.
@@ -114,9 +114,7 @@ where
     fn reserve_capacity(&self, additional_capacity: usize) -> usize {
         let mut current_minimum_capacity = self.minimum_capacity_var().load(Relaxed);
         loop {
-            if additional_capacity
-                > self.maximum_capacity() - (current_minimum_capacity & (!RESIZING))
-            {
+            if additional_capacity > self.maximum_capacity() - current_minimum_capacity {
                 return 0;
             }
             match self.minimum_capacity_var().compare_exchange_weak(
@@ -1131,20 +1129,24 @@ where
         let rehashing_metadata = old_array.rehashing_metadata();
         let mut current = rehashing_metadata.load(Relaxed);
         loop {
-            if current >= old_array.len() || (current & (BUCKET_LEN * 2 - 1)) == BUCKET_LEN * 2 - 1
+            let index = (current >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
+            if index >= old_array.len()
+                || (current & REHASHING_CONCURRENCY) == REHASHING_CONCURRENCY
             {
-                // Only `BUCKET_LEN * 2` concurrent threads are allowed to rehash `BUCKET_LEN * 2`
-                // buckets.
                 return None;
             }
+
+            // `REHASHING_CONCURRENCY + 2` == `(1 << REF_COUNT_BITS) + 1`: this addition
+            // simultaneously advances the rehashing position by one unit and increments the
+            // reference count field by one.
             match rehashing_metadata.compare_exchange_weak(
                 current,
-                current + BUCKET_LEN * 2 + 1,
+                current + REHASHING_CONCURRENCY + 2,
                 Acquire,
                 Relaxed,
             ) {
                 Ok(_) => {
-                    current &= !(BUCKET_LEN * 2 - 1);
+                    current &= !REHASHING_CONCURRENCY;
                     return Some(current);
                 }
                 Err(result) => current = result,
@@ -1163,7 +1165,8 @@ where
         if success {
             // Keep the index as it is.
             let metadata = rehashing_metadata.fetch_sub(1, Release) - 1;
-            (metadata & (BUCKET_LEN * 2 - 1) == 0) && metadata >= old_array.len()
+            let index = (metadata >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
+            (metadata & REHASHING_CONCURRENCY == 0) && index >= old_array.len()
         } else {
             // On failure, `rehashing` reverts to its previous state.
             let mut current = rehashing_metadata.load(Relaxed);
@@ -1171,7 +1174,7 @@ where
                 let new = if current <= prev {
                     current - 1
                 } else {
-                    let refs = current & (BUCKET_LEN * 2 - 1);
+                    let refs = current & REHASHING_CONCURRENCY;
                     prev | (refs - 1)
                 };
                 match rehashing_metadata.compare_exchange_weak(current, new, Release, Relaxed) {
@@ -1205,9 +1208,8 @@ where
                     },
                 );
 
-                for bucket_index in
-                    rehashing_guard.1..(rehashing_guard.1 + BUCKET_LEN * 2).min(old_array.len())
-                {
+                let index = (rehashing_guard.1 >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
+                for bucket_index in index..(index + REHASHING_UNIT_LEN).min(old_array.len()) {
                     let old_bucket = rehashing_guard.0.bucket(bucket_index);
                     let writer = Writer::lock_async(old_bucket, async_guard).await;
                     if let Some(writer) = writer {
@@ -1245,8 +1247,6 @@ where
     }
 
     /// Relocates a fixed number of buckets from the old array to the current array synchronously.
-    ///
-    /// Returns `true` if `old_array` is null.
     fn incremental_rehash_sync<'g, const TRY_LOCK: bool>(
         &self,
         current_array: &'g BucketArray<K, V, L, TYPE>,
@@ -1262,9 +1262,8 @@ where
                     },
                 );
 
-                for bucket_index in
-                    rehashing_guard.1..(rehashing_guard.1 + BUCKET_LEN * 2).min(old_array.len())
-                {
+                let index = (rehashing_guard.1 >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
+                for bucket_index in index..(index + REHASHING_UNIT_LEN).min(old_array.len()) {
                     let old_bucket = rehashing_guard.0.bucket(bucket_index);
                     let writer = if TRY_LOCK {
                         let Ok(writer) = Writer::try_lock(old_bucket) else {
@@ -1342,7 +1341,7 @@ where
     /// `try_enlarge` and `try_shrink`. Second sampling is done with a large sample size in the
     /// first half of this method, before acquiring the resize lock. The last sampling is done after
     /// acquiring the resize lock with a very large sample size.
-    #[allow(deprecated)]
+    #[allow(deprecated)] // `try_update` is not available in `Rust 1.85`.
     fn try_resize(&self, sampled_array: &BucketArray<K, V, L, TYPE>, guard: &Guard) {
         let current_array_ptr = self.array_var().load(Acquire, guard);
         let Some(current_array) = deref_unchecked(current_array_ptr) else {
@@ -1351,9 +1350,9 @@ where
         };
         if !ptr::eq(current_array, sampled_array)
             || current_array.has_linked_array()
-            || self.minimum_capacity_var().load(Relaxed) >= RESIZING
+            || current_array.rehashing_metadata().load(Relaxed) & (REHASHING_UNIT_LEN - 1) != 0
         {
-            // The pointer changed, there is a a bucket array linked to it, or being resized.
+            // The pointer changed, there is a bucket array linked to it, or being resized.
             return;
         }
 
@@ -1374,13 +1373,13 @@ where
             return;
         }
 
-        if self
-            .minimum_capacity_var()
-            .fetch_update(AcqRel, Acquire, |lock_state| {
-                if lock_state >= RESIZING {
-                    None
+        if current_array
+            .rehashing_metadata()
+            .fetch_update(AcqRel, Acquire, |rehashing| {
+                if rehashing == 0 {
+                    Some(REHASHING_CONCURRENCY)
                 } else {
-                    Some(lock_state + RESIZING)
+                    None
                 }
             })
             .is_err()
@@ -1389,7 +1388,7 @@ where
             return;
         }
         let _lock_guard = ExitGuard::new((), |()| {
-            self.minimum_capacity_var().fetch_sub(RESIZING, Release);
+            current_array.rehashing_metadata().store(0, Release);
         });
 
         if self.array_var().load(Acquire, guard) != current_array_ptr {
@@ -1468,11 +1467,28 @@ where
     }
 }
 
-/// Hard limit of the maximum capacity of each container type.
-pub(super) const MAXIMUM_CAPACITY_LIMIT: usize = 1_usize << (usize::BITS - 2);
+/// Hard limit of the maximum capacity of [`HashTable`] containers.
+///
+/// The value is determined as follows.
+///
+/// * UM = Maximum power of two that `usize` can represent: `1_usze << (usize::BITS - 1)`.
+/// * RU = Maximum rehashing units: `UM / REHASHING_CONCURRENCY` (64-bit: `2^52`, 32-bit: `2^20`).
+/// * MB = Maximum bucket capacity: `RU * REHASHING_UNIT_LEN` (64-bit: `2^58`, 32-bit: `2^26`).
+/// * M = Maximum capacity: `MB * BUCKET_LEN` (64-bit: `2^63`, 32-bit: `2^31`)
+pub(super) const MAXIMUM_CAPACITY_LIMIT: usize =
+    (1_usize << (usize::BITS - REF_COUNT_BITS - 1)) * REHASHING_UNIT_LEN * BUCKET_LEN;
 
-/// Denotes a state where a thread is resizing the container.
-pub(super) const RESIZING: usize = 1_usize << (usize::BITS - 1);
+/// Number of buckets to rehash per each [`HashTable::incremental_rehash_sync`] or
+/// [`HashTable::incremental_rehash_async`] call.
+const REHASHING_UNIT_LEN: usize = BUCKET_LEN * 2;
+
+/// Number of bits to use for the reference count part.
+const REF_COUNT_BITS: u32 = 11;
+
+/// Maximum number of tasks/threads to rehash in parallel.
+///
+/// At most `2047` concurrent tasks/threads can rehash at the same time.
+const REHASHING_CONCURRENCY: usize = (1_usize << REF_COUNT_BITS) - 1;
 
 /// [`LockedBucket`] has exclusive access to a [`Bucket`].
 pub(crate) struct LockedBucket<K, V, L: LruList, const TYPE: char> {
@@ -1718,4 +1734,13 @@ const fn from_index_to_range(from_len: usize, to_len: usize, from_index: usize) 
         debug_assert!(start_index < to_len,);
         (start_index, start_index + 1)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use static_assertions::const_assert_eq;
+
+    use super::MAXIMUM_CAPACITY_LIMIT;
+
+    const_assert_eq!(MAXIMUM_CAPACITY_LIMIT, 1_usize << (usize::BITS - 1));
 }
