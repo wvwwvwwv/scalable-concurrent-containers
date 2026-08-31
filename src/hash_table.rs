@@ -21,7 +21,7 @@ use super::exit_guard::ExitGuard;
 use super::hash_table::bucket::Bucket;
 use super::utils::{
     AsyncGuard, cold_path, deref_unchecked, get_owned, into_non_null, snapshot, unwrap_unchecked,
-    yield_until,
+    yield_task,
 };
 use super::{Equivalent, Guard};
 
@@ -256,7 +256,7 @@ where
                 if let Some(entry) =
                     old_array
                         .bucket(index)
-                        .search_entry(old_array.data_block(index), key, hash)
+                        .peek_entry(old_array.data_block(index), key, hash)
                 {
                     return Some(entry);
                 }
@@ -266,7 +266,7 @@ where
             if let Some(entry) =
                 current_array
                     .bucket(index)
-                    .search_entry(current_array.data_block(index), key, hash)
+                    .peek_entry(current_array.data_block(index), key, hash)
             {
                 return Some(entry);
             }
@@ -1242,31 +1242,8 @@ where
                 rehashing_guard.forget();
             } else {
                 let array_size = current_array.len();
-                let mut max_repeat = REHASHING_UNIT_LEN;
-                yield_until(|| {
-                    // There are other tasks rehashing the container; they have to be prioritized.
-                    if max_repeat != 0
-                        && async_guard.check_ref(self.array_var(), current_array, Acquire)
-                    {
-                        if let Some(old_array) =
-                            async_guard.load_unchecked(current_array.linked_array_var(), Acquire)
-                        {
-                            let current = old_array.rehashing_metadata().load(Relaxed);
-                            let index = (current >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
-                            if index >= old_array.len()
-                                || (current & REHASHING_CONCURRENCY) == REHASHING_CONCURRENCY
-                            {
-                                // The guard is reset; this allows an ABA on the `current_array`
-                                // reference.
-                                async_guard.reset();
-                                max_repeat -= 1;
-                                return false;
-                            }
-                        }
-                    }
-                    true
-                })
-                .await;
+                async_guard.reset();
+                yield_task().await;
 
                 // Recheck the length of the current array again to prevent a subsequent call to
                 // `dedup_bucket_async` from seeing an outdated state of the current array.

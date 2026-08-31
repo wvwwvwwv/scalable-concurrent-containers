@@ -565,27 +565,46 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         Q: Equivalent<K> + ?Sized,
     {
         if self.len() != 0 {
-            let partial_hash = partial_hash(hash);
-            if let Some((k, pos)) = Self::search_data_block(
-                &self.metadata,
-                data_block_ref(data_block),
-                key,
-                partial_hash,
-            ) {
-                let v = unsafe { &*data_block_ref(data_block).val_ptr(pos as usize) };
+            // `peek_entry` cannot rely on `self.len()` since the length field is not properly
+            // synchronized.
+            return self.peek_entry(data_block, key, hash);
+        }
+        None
+    }
+
+    /// Peeks an entry containing the key.
+    ///
+    /// Returns `None` if the key is not present.
+    #[inline]
+    pub(super) fn peek_entry<'g, Q>(
+        &self,
+        data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
+        key: &Q,
+        hash: u64,
+    ) -> Option<(&'g K, &'g V)>
+    where
+        Q: Equivalent<K> + ?Sized,
+    {
+        let partial_hash = partial_hash(hash);
+        if let Some((k, pos)) = Self::search_data_block(
+            &self.metadata,
+            data_block_ref(data_block),
+            key,
+            partial_hash,
+        ) {
+            let v = unsafe { &*data_block_ref(data_block).val_ptr(pos as usize) };
+            return Some((k, v));
+        }
+
+        let mut link_ptr = self.metadata.load_link();
+        while let Some(link) = link_ref(link_ptr) {
+            if let Some((k, pos)) =
+                Self::search_data_block(&link.metadata, &link.data_block, key, partial_hash)
+            {
+                let v = unsafe { &*link.data_block.val_ptr(pos as usize) };
                 return Some((k, v));
             }
-
-            let mut link_ptr = self.metadata.load_link();
-            while let Some(link) = link_ref(link_ptr) {
-                if let Some((k, pos)) =
-                    Self::search_data_block(&link.metadata, &link.data_block, key, partial_hash)
-                {
-                    let v = unsafe { &*link.data_block.val_ptr(pos as usize) };
-                    return Some((k, v));
-                }
-                link_ptr = link.metadata.load_link();
-            }
+            link_ptr = link.metadata.load_link();
         }
         None
     }

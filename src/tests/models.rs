@@ -60,7 +60,8 @@ fn hashmap_emptied() {
 fn hashmap_key_visibility() {
     let _guard = SERIALIZER.lock().unwrap();
 
-    for max_key in 42..72 {
+    let max_key = 58;
+    for fixed_point in 0..3 {
         let mut model_builder_key_visibility = Builder::new();
         model_builder_key_visibility.max_threads = 2;
         model_builder_key_visibility.max_branches = 1_048_576;
@@ -75,11 +76,12 @@ fn hashmap_key_visibility() {
             let hashmap_clone = hashmap.clone();
             let thread_insert = spawn(move || {
                 assert!(hashmap_clone.insert_sync(usize::MAX, usize::MAX).is_ok());
-                assert!(hashmap_clone.read_sync(&0, |_, _| ()).is_some());
+                assert!(hashmap_clone.read_sync(&fixed_point, |_, _| ()).is_some());
                 drop(hashmap_clone);
             });
-            assert!(hashmap.read_sync(&0, |_, _| ()).is_some());
+            assert!(hashmap.read_sync(&fixed_point, |_, _| ()).is_some());
             assert!(thread_insert.join().is_ok());
+            assert_eq!(hashmap.capacity(), 128);
 
             for k in 0..max_key {
                 assert!(hashmap.read_sync(&k, |_, _| ()).is_some());
@@ -97,42 +99,42 @@ fn hashmap_key_visibility() {
 fn hashmap_key_uniqueness() {
     let _guard = SERIALIZER.lock().unwrap();
 
-    for max_key in 42..72 {
-        let mut model_builder_key_uniqueness = Builder::new();
-        model_builder_key_uniqueness.max_threads = 2;
-        model_builder_key_uniqueness.max_branches = 1_048_576;
-        model_builder_key_uniqueness.check(move || {
-            let hashmap: Arc<HashMap<usize, usize, FnvBuildHasher>> = Arc::new(
-                HashMap::with_capacity_and_hasher(48, FnvBuildHasher::default()),
-            );
-            let check = Arc::new(AtomicUsize::new(0));
-            assert_eq!(hashmap.capacity(), 64);
-            for k in 0..max_key {
-                assert!(hashmap.insert_sync(k, k).is_ok());
+    let max_key = 58;
+    let mut model_builder_key_uniqueness = Builder::new();
+    model_builder_key_uniqueness.max_threads = 2;
+    model_builder_key_uniqueness.max_branches = 1_048_576;
+    model_builder_key_uniqueness.check(move || {
+        let hashmap: Arc<HashMap<usize, usize, FnvBuildHasher>> = Arc::new(
+            HashMap::with_capacity_and_hasher(48, FnvBuildHasher::default()),
+        );
+        let check = Arc::new(AtomicUsize::new(0));
+        assert_eq!(hashmap.capacity(), 64);
+        for k in 0..max_key {
+            assert!(hashmap.insert_sync(k, k).is_ok());
+        }
+        let hashmap_clone = hashmap.clone();
+        let check_clone = check.clone();
+        let thread_insert = spawn(move || {
+            if hashmap_clone.insert_sync(usize::MAX, usize::MAX).is_ok() {
+                check_clone.fetch_add(1, Relaxed);
             }
-            let hashmap_clone = hashmap.clone();
-            let check_clone = check.clone();
-            let thread_insert = spawn(move || {
-                if hashmap_clone.insert_sync(usize::MAX, usize::MAX).is_ok() {
-                    check_clone.fetch_add(1, Relaxed);
-                }
-                drop(hashmap_clone);
-            });
-            if hashmap.insert_sync(usize::MAX, usize::MAX).is_ok() {
-                check.fetch_add(1, Relaxed);
-            }
-            assert!(thread_insert.join().is_ok());
-
-            for k in 0..max_key {
-                assert!(hashmap.read_sync(&k, |_, _| ()).is_some(), "{k} {max_key}");
-            }
-            assert!(hashmap.read_sync(&usize::MAX, |_, _| ()).is_some());
-            assert_eq!(hashmap.len(), max_key + 1);
-            assert_eq!(check.load(Relaxed), 1);
-
-            drop(hashmap);
+            drop(hashmap_clone);
         });
-    }
+        if hashmap.insert_sync(usize::MAX, usize::MAX).is_ok() {
+            check.fetch_add(1, Relaxed);
+        }
+        assert!(thread_insert.join().is_ok());
+        assert_eq!(hashmap.capacity(), 128);
+
+        for k in 0..max_key {
+            assert!(hashmap.read_sync(&k, |_, _| ()).is_some(), "{k} {max_key}");
+        }
+        assert!(hashmap.read_sync(&usize::MAX, |_, _| ()).is_some());
+        assert_eq!(hashmap.len(), max_key + 1);
+        assert_eq!(check.load(Relaxed), 1);
+
+        drop(hashmap);
+    });
 }
 
 // Checks if the key is visible when another thread is inserting a key.
@@ -140,10 +142,11 @@ fn hashmap_key_uniqueness() {
 fn hashindex_key_visibility() {
     let _guard = SERIALIZER.lock().unwrap();
 
-    for max_key in 42..72 {
+    let max_key = 58;
+    for fixed_point in 0..max_key {
         let mut model_builder_key_visibility = Builder::new();
         model_builder_key_visibility.max_threads = 2;
-        model_builder_key_visibility.max_branches = 1_048_576;
+        model_builder_key_visibility.max_branches = 4 * 1024 * 1024 * 1024;
         model_builder_key_visibility.check(move || {
             let hashindex: Arc<HashIndex<usize, usize, FnvBuildHasher>> = Arc::new(
                 HashIndex::with_capacity_and_hasher(48, FnvBuildHasher::default()),
@@ -155,11 +158,12 @@ fn hashindex_key_visibility() {
             let hashindex_clone = hashindex.clone();
             let thread_insert = spawn(move || {
                 assert!(hashindex_clone.insert_sync(usize::MAX, usize::MAX).is_ok());
-                assert!(hashindex_clone.peek_with(&0, |_, _| ()).is_some());
+                assert!(hashindex_clone.peek_with(&fixed_point, |_, _| ()).is_some());
                 drop(hashindex_clone);
             });
-            assert!(hashindex.peek_with(&0, |_, _| ()).is_some());
+            assert!(hashindex.peek_with(&fixed_point, |_, _| ()).is_some());
             assert!(thread_insert.join().is_ok());
+            assert_eq!(hashindex.capacity(), 128);
 
             for k in 0..max_key {
                 assert!(hashindex.peek_with(&k, |_, _| ()).is_some());
