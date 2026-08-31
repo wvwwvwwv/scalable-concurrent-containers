@@ -290,19 +290,19 @@ where
         let hash = self.hash(key);
         let async_guard = AsyncGuard::default();
         while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
-            if current_array.has_linked_array() {
-                self.incremental_rehash_async(current_array, &async_guard)
-                    .await;
-                if !self
-                    .dedup_bucket_async(
-                        current_array,
-                        current_array.bucket_index(hash),
-                        &async_guard,
-                    )
+            if current_array.has_linked_array()
+                && (!self
+                    .incremental_rehash_async(current_array, &async_guard)
                     .await
-                {
-                    continue;
-                }
+                    || !self
+                        .dedup_bucket_async(
+                            current_array,
+                            current_array.bucket_index(hash),
+                            &async_guard,
+                        )
+                        .await)
+            {
+                continue;
             }
 
             let bucket_index = current_array.bucket_index(hash);
@@ -358,19 +358,19 @@ where
         }
         loop {
             let current_array = self.get_or_create_array(async_guard.guard());
-            if current_array.has_linked_array() {
-                self.incremental_rehash_async(current_array, &async_guard)
-                    .await;
-                if !self
-                    .dedup_bucket_async(
-                        current_array,
-                        current_array.bucket_index(hash),
-                        &async_guard,
-                    )
+            if current_array.has_linked_array()
+                && (!self
+                    .incremental_rehash_async(current_array, &async_guard)
                     .await
-                {
-                    continue;
-                }
+                    || !self
+                        .dedup_bucket_async(
+                            current_array,
+                            current_array.bucket_index(hash),
+                            &async_guard,
+                        )
+                        .await)
+            {
+                continue;
             }
 
             let bucket_index = current_array.bucket_index(hash);
@@ -435,19 +435,19 @@ where
             return Some(locked_bucket);
         }
         while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
-            if current_array.has_linked_array() {
-                self.incremental_rehash_async(current_array, &async_guard)
-                    .await;
-                if !self
-                    .dedup_bucket_async(
-                        current_array,
-                        current_array.bucket_index(hash),
-                        &async_guard,
-                    )
+            if current_array.has_linked_array()
+                && (!self
+                    .incremental_rehash_async(current_array, &async_guard)
                     .await
-                {
-                    continue;
-                }
+                    || !self
+                        .dedup_bucket_async(
+                            current_array,
+                            current_array.bucket_index(hash),
+                            &async_guard,
+                        )
+                        .await)
+            {
+                continue;
             }
 
             let bucket_index = current_array.bucket_index(hash);
@@ -540,17 +540,17 @@ where
             prev_len = current_array.len();
 
             while start_index < current_array.len() {
-                if current_array.has_linked_array() {
-                    self.incremental_rehash_async(current_array, &async_guard)
-                        .await;
-                    if !self
-                        .dedup_bucket_async(current_array, start_index, &async_guard)
+                if current_array.has_linked_array()
+                    && (!self
+                        .incremental_rehash_async(current_array, &async_guard)
                         .await
-                    {
-                        // Retry the operation since there is a possibility that the current bucket
-                        // array was replaced by a new one.
-                        break;
-                    }
+                        || !self
+                            .dedup_bucket_async(current_array, start_index, &async_guard)
+                            .await)
+                {
+                    // Retry the operation since there is a possibility that the current bucket
+                    // array was replaced by a new one.
+                    break;
                 }
 
                 let bucket = current_array.bucket(start_index);
@@ -661,17 +661,17 @@ where
 
             while start_index < current_array_len {
                 let bucket_index = start_index;
-                if current_array.has_linked_array() {
-                    self.incremental_rehash_async(current_array, &async_guard)
-                        .await;
-                    if !self
-                        .dedup_bucket_async(current_array, bucket_index, &async_guard)
+                if current_array.has_linked_array()
+                    && (!self
+                        .incremental_rehash_async(current_array, &async_guard)
                         .await
-                    {
-                        // Retry the operation since there is a possibility that the current bucket
-                        // array was replaced by a new one.
-                        break;
-                    }
+                        || !self
+                            .dedup_bucket_async(current_array, bucket_index, &async_guard)
+                            .await)
+                {
+                    // Retry the operation since there is a possibility that the current bucket
+                    // array was replaced by a new one.
+                    break;
                 }
 
                 let bucket = current_array.bucket(bucket_index);
@@ -1191,11 +1191,13 @@ where
     ///
     /// Once this method has successfully started rehashing, there is no possibility that the bucket
     /// array is deallocated.
+    ///
+    /// Returns `false` if the whole operation has to be retried due to an ABA problem.
     async fn incremental_rehash_async<'g>(
         &self,
         current_array: &'g BucketArray<K, V, L, TYPE>,
         async_guard: &'g AsyncGuard,
-    ) {
+    ) -> bool {
         if let Some(old_array) =
             async_guard.load_unchecked(current_array.linked_array_var(), Acquire)
         {
@@ -1239,6 +1241,7 @@ where
                 }
                 rehashing_guard.forget();
             } else {
+                let array_size = current_array.len();
                 let mut max_repeat = REHASHING_UNIT_LEN;
                 yield_until(|| {
                     // There are other tasks rehashing the container; they have to be prioritized.
@@ -1253,6 +1256,8 @@ where
                             if index >= old_array.len()
                                 || (current & REHASHING_CONCURRENCY) == REHASHING_CONCURRENCY
                             {
+                                // The guard is reset; this allows an ABA on the `current_array`
+                                // reference.
                                 async_guard.reset();
                                 max_repeat -= 1;
                                 return false;
@@ -1262,8 +1267,15 @@ where
                     true
                 })
                 .await;
+
+                // Recheck the length of the current array again to prevent a subsequent call to
+                // `dedup_bucket_async` from seeing an outdated state of the current array.
+                return async_guard
+                    .load_unchecked(self.array_var(), Acquire)
+                    .is_some_and(|array| array.len() == array_size);
             }
         }
+        true
     }
 
     /// Relocates a fixed number of buckets from the old array to the current array synchronously.
