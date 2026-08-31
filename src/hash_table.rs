@@ -1370,7 +1370,7 @@ where
         };
         if !ptr::eq(current_array, sampled_array)
             || current_array.has_linked_array()
-            || current_array.rehashing_metadata().load(Relaxed) & (REHASHING_UNIT_LEN - 1) != 0
+            || current_array.rehashing_metadata().load(Relaxed) != 0
         {
             // The pointer changed, there is a bucket array linked to it, or being resized.
             return;
