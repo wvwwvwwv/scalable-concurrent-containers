@@ -154,27 +154,26 @@ pub(crate) const fn undefined() -> ! {
     unsafe { unreachable_unchecked() }
 }
 
-/// Yields the current task.
+/// Yields the current task until the predicate returns `true`..
 #[inline]
-pub(crate) async fn yield_task() {
-    struct Yield(bool);
+pub(crate) async fn yield_until<F: FnMut() -> bool + Unpin>(pred: F) {
+    struct Yield<F: FnMut() -> bool + Unpin>(F);
 
-    impl Future for Yield {
+    impl<F: FnMut() -> bool + Unpin> Future for Yield<F> {
         type Output = ();
 
         #[inline]
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            if self.0 {
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            if self.get_mut().0() {
                 Poll::Ready(())
             } else {
-                self.0 = true;
                 cx.waker().wake_by_ref();
                 Poll::Pending
             }
         }
     }
 
-    Yield(false).await;
+    Yield(pred).await;
 }
 
 impl AsyncGuard {

@@ -21,7 +21,7 @@ use super::exit_guard::ExitGuard;
 use super::hash_table::bucket::Bucket;
 use super::utils::{
     AsyncGuard, cold_path, deref_unchecked, get_owned, into_non_null, snapshot, unwrap_unchecked,
-    yield_task,
+    yield_until,
 };
 use super::{Equivalent, Guard};
 
@@ -1240,9 +1240,27 @@ where
                 rehashing_guard.forget();
             }
         } else {
-            // There are other tasks rehashing the container; they have to be prioritized.
-            async_guard.reset();
-            yield_task().await;
+            let mut max_repeat = REHASHING_UNIT_LEN;
+            yield_until(|| {
+                // There are other tasks rehashing the container; they have to be prioritized.
+                if max_repeat != 0
+                    && async_guard.check_ref(self.array_var(), current_array, Acquire)
+                    && let Some(old_array) =
+                        async_guard.load_unchecked(current_array.linked_array_var(), Acquire)
+                {
+                    let current = old_array.rehashing_metadata().load(Relaxed);
+                    let index = (current >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
+                    if index >= old_array.len()
+                        || (current & REHASHING_CONCURRENCY) == REHASHING_CONCURRENCY
+                    {
+                        async_guard.reset();
+                        max_repeat -= 1;
+                        return false;
+                    }
+                }
+                true
+            })
+            .await;
         }
     }
 

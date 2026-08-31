@@ -1482,14 +1482,14 @@ mod hashindex {
     }
 
     #[cfg_attr(miri, ignore)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 48)]
     async fn insert_peek_remove_async() {
-        let hashindex: Arc<HashIndex<usize, usize>> = Arc::new(HashIndex::default());
-        let num_tasks = 4;
-        let workload_size = 1024 * 1024;
+        let hashindex: Arc<HashIndex<usize, (usize, usize)>> = Arc::new(HashIndex::default());
+        let num_tasks = 32;
+        let workload_size = 4 * 1024 * 1024;
 
         for k in 0..num_tasks {
-            assert!(hashindex.insert_async(k, k).await.is_ok());
+            assert!(hashindex.insert_async(k, (k, k)).await.is_ok());
         }
 
         let mut tasks = Vec::with_capacity(num_tasks);
@@ -1501,7 +1501,7 @@ mod hashindex {
                 barrier.wait().await;
                 if task_id == 0 {
                     for k in num_tasks..workload_size {
-                        assert!(hashindex.insert_async(k, k).await.is_ok());
+                        assert!(hashindex.insert_async(k, (k, k)).await.is_ok());
                     }
                     for k in num_tasks..workload_size {
                         assert!(hashindex.remove_async(&k).await);
