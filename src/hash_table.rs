@@ -1496,10 +1496,10 @@ pub(super) const MAXIMUM_CAPACITY_LIMIT: usize =
 
 /// Number of buckets to rehash per each [`HashTable::incremental_rehash_sync`] or
 /// [`HashTable::incremental_rehash_async`] call.
-const REHASHING_UNIT_LEN: usize = BUCKET_LEN * 2;
+pub(super) const REHASHING_UNIT_LEN: usize = BUCKET_LEN * 2;
 
 /// Number of bits to use for the reference count part.
-const REF_COUNT_BITS: u32 = 11;
+pub(super) const REF_COUNT_BITS: u32 = 11;
 
 /// Maximum number of tasks/threads to rehash in parallel.
 ///

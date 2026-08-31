@@ -11,6 +11,7 @@ use super::bucket::{BUCKET_LEN, Bucket, INDEX, LruList};
 use crate::Guard;
 use crate::data_block::DataBlock;
 use crate::exit_guard::ExitGuard;
+use crate::hash_table::{REF_COUNT_BITS, REHASHING_UNIT_LEN};
 use crate::utils::{fake_ref, get_owned, unwrap_unchecked};
 
 /// [`BucketArray`] is a special purpose array to manage [`Bucket`] and [`DataBlock`].
@@ -22,7 +23,7 @@ pub struct BucketArray<K, V, L: LruList, const TYPE: char> {
     sample_size: u8,
     bucket_ptr_offset: u16,
     linked_array: AtomicRaw<BucketArray<K, V, L, TYPE>>,
-    num_cleared_buckets: AtomicUsize,
+    rehashing_metadata: AtomicUsize,
 }
 
 impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
@@ -88,7 +89,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 sample_size,
                 bucket_ptr_offset: bucket_array_ptr_offset,
                 linked_array,
-                num_cleared_buckets: AtomicUsize::new(0),
+                rehashing_metadata: AtomicUsize::new(0),
             })
         }
     }
@@ -185,7 +186,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
     /// Returns a reference to its rehashing metadata.
     #[inline]
     pub(crate) const fn rehashing_metadata(&self) -> &AtomicUsize {
-        &self.num_cleared_buckets
+        &self.rehashing_metadata
     }
 
     /// Checks if the key is eligible to initiate sampling.
@@ -298,7 +299,7 @@ impl<K, V, L: LruList, const TYPE: char> Drop for BucketArray<K, V, L, TYPE> {
             // Removed entries in non-overflow buckets are neither relocated nor dropped.
             0
         } else {
-            self.num_cleared_buckets.load(Relaxed)
+            (self.rehashing_metadata.load(Relaxed) >> REF_COUNT_BITS) * REHASHING_UNIT_LEN
         };
         (num_cleared_buckets..self.array_len).for_each(|i| {
             self.bucket(i).drop_entries(self.data_block(i));
