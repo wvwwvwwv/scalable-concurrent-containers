@@ -657,7 +657,7 @@
 1.2.0
 
 * API update 1: `AtomicArc::update_tag_if` now receives `fetch_order`, and the closure can access the pointer value.
-* API update 2: rename `hash_map::Ticket` `hash_map::Reserve`.
+* API update 2: rename `hash_map::Ticket` to `hash_map::Reserve`.
 * `Hash*` do not allocate bucket arrays until the first write access.
 * `Hash*::remove*` more aggressively shrinks the bucket array.
 
@@ -669,7 +669,7 @@
 1.1.3
 
 * Fix [#86](https://github.com/wvwwvwwv/scalable-concurrent-containers/issues/86) completely.
-* EBR garbage instances and the garbage collector instance of a thread is now deallocated immediately when the thread exits if certain conditions are met.
+* EBR garbage instances and the garbage collector instance of a thread are now deallocated immediately when the thread exits if certain conditions are met.
 
 1.1.2
 
@@ -695,7 +695,7 @@
 1.0.7
 
 * Minor performance optimization.
-* Identified a piece of blocking code in `HashIndex::read`, and make it non-blocking.
+* Identified a piece of blocking code in `HashIndex::read`, and made it non-blocking.
 
 1.0.6
 
@@ -781,7 +781,7 @@
 0.11.0
 
 * Replace `ebr::Barrier::reclaim` with `ebr::Arc::release`.
-* Rename `ebr::Arc::drop_in_place` `ebr::Arc::release_drop_in_place`.
+* Rename `ebr::Arc::drop_in_place` to `ebr::Arc::release_drop_in_place`.
 * Implement `ebr::Barrier::defer`.
 * Make `ebr::Collectible` public.
 

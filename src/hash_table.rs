@@ -719,7 +719,7 @@ where
 
     /// Iterates over all the buckets in the [`HashTable`].
     ///
-    /// This methods stops iterating when the closure returns `false`.
+    /// This method stops iterating when the closure returns `false`.
     #[inline]
     fn for_each_writer_sync<F>(&self, mut start_index: usize, expected_array_len: usize, mut f: F)
     where
@@ -1189,7 +1189,7 @@ where
     /// Relocates a fixed number of buckets from the old bucket array to the current array
     /// asynchronously.
     ///
-    /// Once this methods successfully started rehashing, there is no possibility that the bucket
+    /// Once this method has successfully started rehashing, there is no possibility that the bucket
     /// array is deallocated.
     async fn incremental_rehash_async<'g>(
         &self,
@@ -1376,11 +1376,7 @@ where
         if current_array
             .rehashing_metadata()
             .fetch_update(AcqRel, Acquire, |rehashing| {
-                if rehashing == 0 {
-                    Some(REHASHING_CONCURRENCY)
-                } else {
-                    None
-                }
+                (rehashing == 0).then_some(REHASHING_CONCURRENCY)
             })
             .is_err()
         {
@@ -1471,10 +1467,10 @@ where
 ///
 /// The value is determined as follows.
 ///
-/// * UM = Maximum power of two that `usize` can represent: `1_usze << (usize::BITS - 1)`.
+/// * UM = Maximum power of two that `usize` can represent: `1_usize << (usize::BITS - 1)`.
 /// * RU = Maximum rehashing units: `UM / REHASHING_CONCURRENCY` (64-bit: `2^52`, 32-bit: `2^20`).
 /// * MB = Maximum bucket capacity: `RU * REHASHING_UNIT_LEN` (64-bit: `2^58`, 32-bit: `2^26`).
-/// * M = Maximum capacity: `MB * BUCKET_LEN` (64-bit: `2^63`, 32-bit: `2^31`)
+/// * M = Maximum capacity: `MB * BUCKET_LEN` (64-bit: `2^63`, 32-bit: `2^31`).
 pub(super) const MAXIMUM_CAPACITY_LIMIT: usize =
     (1_usize << (usize::BITS - REF_COUNT_BITS - 1)) * REHASHING_UNIT_LEN * BUCKET_LEN;
 

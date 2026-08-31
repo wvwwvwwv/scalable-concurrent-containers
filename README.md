@@ -217,7 +217,7 @@ hashindex.get_sync(&1).unwrap().update(1);
 
 let guard = Guard::new();
 
-// An `Guard` has to be supplied to `iter`.
+// A `Guard` has to be supplied to `iter`.
 let mut iter = hashindex.iter(&guard);
 
 let entry_ref = iter.next().unwrap();

@@ -1178,9 +1178,9 @@ where
 
     /// Returns an [`Iter`].
     ///
-    /// It is guaranteed to go through all the key-value pairs pertaining in the [`HashIndex`]
-    /// at the moment, however the same key-value pair can be visited more than once if the
-    /// [`HashIndex`] is being resized.
+    /// It is guaranteed to go through all the key-value pairs in the [`HashIndex`] at the moment,
+    /// however the same key-value pair can be visited more than once if the [`HashIndex`] is being
+    /// resized.
     ///
     /// It requires the user to supply a reference to a [`Guard`].
     ///

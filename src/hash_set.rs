@@ -306,8 +306,10 @@ where
     ///
     /// let hashset: HashSet<MaybeEqual> = HashSet::default();
     ///
-    /// assert!(hashset.replace_sync(MaybeEqual(11, 7)).is_none());
-    /// assert_eq!(hashset.replace_sync(MaybeEqual(11, 11)), Some(MaybeEqual(11, 7)));
+    /// async {
+    ///     assert!(hashset.replace_async(MaybeEqual(11, 7)).await.is_none());
+    ///     assert_eq!(hashset.replace_async(MaybeEqual(11, 11)).await, Some(MaybeEqual(11, 7)));
+    /// };
     /// ```
     #[inline]
     pub async fn replace_async(&self, mut key: K) -> Option<K> {
@@ -357,10 +359,8 @@ where
     ///
     /// let hashset: HashSet<MaybeEqual> = HashSet::default();
     ///
-    /// async {
-    ///     assert!(hashset.replace_async(MaybeEqual(11, 7)).await.is_none());
-    ///     assert_eq!(hashset.replace_async(MaybeEqual(11, 11)).await, Some(MaybeEqual(11, 7)));
-    /// };
+    /// assert!(hashset.replace_sync(MaybeEqual(11, 7)).is_none());
+    /// assert_eq!(hashset.replace_sync(MaybeEqual(11, 11)), Some(MaybeEqual(11, 7)));
     /// ```
     #[inline]
     pub fn replace_sync(&self, mut key: K) -> Option<K> {

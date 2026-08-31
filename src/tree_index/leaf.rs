@@ -514,7 +514,7 @@ impl<K, V> Array<K, V> {
     ///  - Reader: read the new high key leaf pointer.
     ///  - Reader: *cannot read keys in the intermediate low key leaf*.
     ///
-    /// This kind of data races can be resolved by the reader validating the metadata after reading
+    /// This kind of data race can be resolved by the reader validating the metadata after reading
     /// the pointer.
     #[inline]
     pub(super) fn validate(&self, metadata: usize) -> bool {
@@ -994,7 +994,7 @@ impl<K, V> Drop for Array<K, V> {
                     let pos = DIMENSION.slot_pos(bitmap_pos);
                     let rank = DIMENSION.rank_at(metadata, pos);
                     if !is_frozen || rank == 0 {
-                        // `self` being frozen means that reachable values have copied to another
+                        // `self` being frozen means that reachable values have been copied to another
                         // array, and they should not be dropped here.
                         self.data_block.drop_in_place(pos as usize);
                     }

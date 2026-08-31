@@ -851,7 +851,7 @@ impl<K, V> Drop for LeafNode<K, V> {
             #[inline]
             |frozen| {
                 if frozen {
-                    // This internal node has no ownership of any nodes.
+                    // This leaf node has no ownership of any nodes.
                     return false;
                 }
                 drop_in_place(self.unbounded_child.load(Acquire, fake_ref(self)));

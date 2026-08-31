@@ -244,7 +244,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         &self.linked_array
     }
 
-    /// Returns `true` if an linked bucket array exists.
+    /// Returns `true` if a linked bucket array exists.
     #[inline]
     pub(crate) fn has_linked_array(&self) -> bool {
         self.linked_array.load(Acquire, fake_ref(self)) != RawPtr::null()
