@@ -154,7 +154,7 @@ pub(crate) const fn undefined() -> ! {
     unsafe { unreachable_unchecked() }
 }
 
-/// Yields the current task until the predicate returns `true`..
+/// Yields the current task until the predicate returns `true`.
 #[inline]
 pub(crate) async fn yield_until<F: FnMut() -> bool + Unpin>(pred: F) {
     struct Yield<F: FnMut() -> bool + Unpin>(F);
