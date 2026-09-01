@@ -71,7 +71,7 @@ hashmap.entry_sync(4).and_modify(|v| { *v += 1 }).or_insert(5);
 assert_eq!(hashmap.read_sync(&4, |_, v| *v), Some(5));
 ```
 
-[`HashMap`](#hashmap) does not provide an [`Iterator`](https://doc.rust-lang.org/std/iter/trait.Iterator.html) since it is impossible to confine the lifetime of [`Iterator::Item`](https://doc.rust-lang.org/std/iter/trait.Iterator.html#associatedtype.Item) to the [Iterator](https://doc.rust-lang.org/std/iter/trait.Iterator.html). The limitation can be circumvented by relying on interior mutability, for example, letting the returned reference hold a lock. However, this may lead to a deadlock if not used correctly, and frequent acquisition of locks may impact performance. Therefore, [`Iterator`](https://doc.rust-lang.org/std/iter/trait.Iterator.html) is not implemented; instead, [`HashMap`](#hashmap) provides several methods to iterate over entries synchronously or asynchronously: `iter_{async|sync}`, `iter_mut_{async|sync}`, `retain_{async|sync}`, `begin_{async|sync}`, `OccupiedEntry::next_{async|sync}`, and `OccupiedEntry::remove_and_{async|sync}`
+[`HashMap`](#hashmap) does not provide an [`Iterator`](https://doc.rust-lang.org/std/iter/trait.Iterator.html) since it is impossible to confine the lifetime of [`Iterator::Item`](https://doc.rust-lang.org/std/iter/trait.Iterator.html#associatedtype.Item) to the [Iterator](https://doc.rust-lang.org/std/iter/trait.Iterator.html). The limitation can be circumvented by relying on interior mutability, for example, letting the returned reference hold a lock. However, this may lead to a deadlock if not used correctly, and frequent acquisition of locks may impact performance. Therefore, [`Iterator`](https://doc.rust-lang.org/std/iter/trait.Iterator.html) is not implemented; instead, [`HashMap`](#hashmap) provides several methods to iterate over entries synchronously or asynchronously: `iter_{async|sync}`, `iter_mut_{async|sync}`, `retain_{async|sync}`, `begin_{async|sync}`, `OccupiedEntry::next_{async|sync}`, and `OccupiedEntry::remove_and_{async|sync}`.
 
 ```rust
 use scc::HashMap;
@@ -156,7 +156,7 @@ let future_remove = hashset.remove_async(&1);
 
 ### Entry lifetime
 
-The `HashIndex` does not drop removed entries immediately; instead, they are dropped only when the bucket is accessed again after the [`sdd`](https://crates.io/crates/sdd) mechanism ensures there are no potential readers for those entries. This implies that a removed entry may persist as long as there are potential readers or the bucket remains unaccessed. As a result, `HashIndex` is not an optimal choice for write-heavy workloads that involve large entry sizes.
+The `HashIndex` does not drop removed entries immediately; instead, they are dropped only when the bucket is accessed again after the [`sdd`](https://crates.io/crates/sdd) mechanism ensures there are no potential readers for those entries. This implies that a removed entry may persist as long as there are potential readers or the bucket is not accessed. As a result, `HashIndex` is not an optimal choice for write-heavy workloads that involve large entry sizes.
 
 ### Examples
 
@@ -237,17 +237,17 @@ use scc::HashCache;
 
 let hashcache: HashCache<u64, u32> = HashCache::with_capacity(100, 2000);
 
-/// The capacity cannot exceed the maximum capacity.
+// The capacity cannot exceed the maximum capacity.
 assert_eq!(hashcache.capacity_range(), 128..=2048);
 
-/// If the bucket corresponding to `1` or `2` is full, the LRU entry will be evicted.
+// If the bucket corresponding to `1` or `2` is full, the LRU entry will be evicted.
 assert!(hashcache.put_sync(1, 0).is_ok());
 assert!(hashcache.put_sync(2, 0).is_ok());
 
-/// `1` becomes the most recently accessed entry in the bucket.
+// `1` becomes the most recently accessed entry in the bucket.
 assert!(hashcache.get_sync(&1).is_some());
 
-/// An entry can be normally removed.
+// An entry can be normally removed.
 assert_eq!(hashcache.remove_sync(&2).unwrap(), (2, 0));
 ```
 
@@ -285,7 +285,7 @@ assert_eq!(treeindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(2));
 assert_eq!(treeindex.read_sync(&1, |_, v| v.fetch_add(3, Relaxed)), Some(2));
 assert_eq!(treeindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(5));
 
-//`remove_async` and `remove_sync` mark the entry `removed` without dropping it, and removed entries
+// `remove_async` and `remove_sync` mark the entry `removed` without dropping it, and removed entries
 // are dropped later.
 assert!(treeindex.remove_sync(&1));
 

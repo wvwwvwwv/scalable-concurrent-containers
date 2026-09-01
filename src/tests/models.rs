@@ -146,7 +146,7 @@ fn hashindex_key_visibility() {
     for fixed_point in 0..max_key {
         let mut model_builder_key_visibility = Builder::new();
         model_builder_key_visibility.max_threads = 2;
-        model_builder_key_uniqueness.max_branches = 1_048_576;
+        model_builder_key_visibility.max_branches = 1_048_576;
         model_builder_key_visibility.check(move || {
             let hashindex: Arc<HashIndex<usize, usize, FnvBuildHasher>> = Arc::new(
                 HashIndex::with_capacity_and_hasher(48, FnvBuildHasher::default()),
