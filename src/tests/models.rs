@@ -35,6 +35,8 @@ static SERIALIZER: Mutex<()> = Mutex::new(());
 // Checks if the map is emptied correctly.
 #[test]
 fn hashmap_emptied() {
+    let _guard = SERIALIZER.lock().unwrap();
+
     loom::model(|| {
         let hashmap: Arc<HashMap<usize, usize, FnvBuildHasher>> =
             Arc::new(HashMap::with_hasher(FnvBuildHasher::default()));
@@ -52,7 +54,7 @@ fn hashmap_emptied() {
         });
         assert!(getter.join().is_ok());
         assert!(remover.join().is_ok());
-    })
+    });
 }
 
 // Checks if the key is visible when another thread is inserting a key.
