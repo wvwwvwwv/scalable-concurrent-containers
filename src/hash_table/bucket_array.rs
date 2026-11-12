@@ -279,7 +279,8 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
     fn data_block_layout(array_len: usize) -> Layout {
         unwrap_unchecked(
             Layout::from_size_align(
-                size_of::<DataBlock<K, V, BUCKET_LEN>>() * array_len,
+                // The allocator requires a nonzero size.
+                (size_of::<DataBlock<K, V, BUCKET_LEN>>() * array_len).max(1),
                 align_of::<[DataBlock<K, V, BUCKET_LEN>; 0]>(),
             )
             .ok(),

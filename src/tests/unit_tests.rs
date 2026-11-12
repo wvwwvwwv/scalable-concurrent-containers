@@ -57,6 +57,7 @@ mod common {
 mod hashmap {
     use std::collections::BTreeSet;
     use std::hash::{Hash, Hasher};
+    use std::mem::size_of;
     use std::panic::{RefUnwindSafe, UnwindSafe};
     use std::rc::Rc;
     use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -202,6 +203,29 @@ mod hashmap {
             let iter_size = size_of_val(&hashmap.iter_async(|_, _| true));
             assert!(iter_size <= limit, "{iter_size}");
         }
+    }
+
+    #[test]
+    fn zero_sized_types() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+        #[derive(Default, Eq, Hash, PartialEq)]
+        #[repr(align(64))]
+        struct Z;
+        impl Drop for Z {
+            fn drop(&mut self) {
+                DROPS.fetch_add(1, Relaxed);
+            }
+        }
+        assert_eq!(size_of::<Z>(), 0);
+
+        for capacity in [0, 64, 256] {
+            let hashmap = HashMap::<Z, Z>::with_capacity(capacity);
+            assert!(hashmap.insert_sync(Z, Z).is_ok());
+            assert_eq!(hashmap.len(), 1);
+            assert_eq!(hashmap.read_sync(&Z, |_, _| ()), Some(()));
+        }
+        assert_eq!(DROPS.load(Relaxed), 9);
     }
 
     #[cfg_attr(miri, ignore)]
@@ -3752,20 +3776,23 @@ mod serde {
 
     #[test]
     fn hashcache() {
-        let hashcache: HashCache<u64, i16> = HashCache::new();
-        let capacity_range = hashcache.capacity_range();
+        let hashcache: HashCache<u64, i16> = HashCache::with_capacity(0, 64);
         assert!(hashcache.put_sync(2, -6).is_ok());
         assert_tokens(
             &hashcache,
             &[
-                Token::Map {
-                    len: Some(*capacity_range.end()),
-                },
+                Token::Map { len: Some(1) },
                 Token::U64(2),
                 Token::I16(-6),
                 Token::MapEnd,
             ],
         );
+    }
+
+    #[test]
+    fn empty_hashcache() {
+        let hashcache: HashCache<u64, i16> = HashCache::with_capacity(0, 64);
+        assert_tokens(&hashcache, &[Token::Map { len: Some(0) }, Token::MapEnd]);
     }
 
     #[test]

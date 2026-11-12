@@ -1491,10 +1491,11 @@ where
     ///
     /// # Safety
     ///
-    /// The caller has to make sure that there are no readers of the entry, e.g., a reader keeping
-    /// a reference to the entry via [`HashIndex::iter`], [`HashIndex::peek`], or
-    /// [`HashIndex::peek_with`], unless an instance of `V` can be safely read when there is a
-    /// single writer, e.g., `V = [u8; 32]`.
+    /// The caller must ensure exclusive access to the value for the lifetime of the mutable
+    /// reference. In particular, references obtained through [`HashIndex::iter`],
+    /// [`HashIndex::peek`], or [`HashIndex::peek_with`] must not overlap that mutable access.
+    /// Concurrent non-atomic reads and writes are undefined behavior, including for primitive
+    /// values such as `u32` and byte arrays such as `[u8; 32]`.
     ///
     /// # Examples
     ///
@@ -1643,10 +1644,11 @@ where
     ///
     /// # Safety
     ///
-    /// The caller has to make sure that there are no readers of the entry, e.g., a reader keeping
-    /// a reference to the entry via [`HashIndex::iter`], [`HashIndex::peek`], or
-    /// [`HashIndex::peek_with`], unless an instance of `V` can be safely read when there is a
-    /// single writer, e.g., `V = [u8; 32]`.
+    /// The caller must ensure exclusive access to the value for the lifetime of the mutable
+    /// reference. In particular, references obtained through [`HashIndex::iter`],
+    /// [`HashIndex::peek`], or [`HashIndex::peek_with`] must not overlap that mutable access.
+    /// Concurrent non-atomic reads and writes are undefined behavior, including for primitive
+    /// values such as `u32` and byte arrays such as `[u8; 32]`.
     ///
     /// # Examples
     ///
@@ -1659,7 +1661,6 @@ where
     /// hashindex.entry_sync(37).or_insert(11);
     ///
     /// if let Entry::Occupied(mut o) = hashindex.entry_sync(37) {
-    ///     // Safety: `u32` can be safely read while being modified.
     ///     unsafe { *o.get_mut() += 18; }
     ///     assert_eq!(*o.get(), 29);
     /// }

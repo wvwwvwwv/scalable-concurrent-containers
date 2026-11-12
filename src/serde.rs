@@ -336,8 +336,7 @@ where
     where
         S: Serializer,
     {
-        let capacity_range = self.capacity_range();
-        let mut map = serializer.serialize_map(Some(*capacity_range.end()))?;
+        let mut map = serializer.serialize_map(Some(self.len()))?;
         let mut error = None;
         self.iter_sync(|k, v| {
             if error.is_none() {
