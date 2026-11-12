@@ -2,7 +2,7 @@
 name = "scc"
 description = "A collection of high-performance asynchronous/concurrent containers with both asynchronous and synchronous interfaces"
 documentation = "https://docs.rs/scc"
-version = "3.8.8"
+version = "3.8.9"
 authors = ["wvwwvwwv <wvwwvwwv@proton.me>"]
 edition = "2024"
 rust-version = "1.85.0"
@@ -19,7 +19,7 @@ members = [".", "examples", "extended_benches", "extended_tests"]
 equivalent = { version = "1.0", optional = true }
 loom = { version = "0.7", optional = true, features = ["checkpoint"] }
 saa = "5.6"
-sdd = "4.8"
+sdd = "4.9"
 serde = { version = "1.0", optional = true }
 
 [features]
@@ -29,10 +29,10 @@ loom = ["dep:loom", "saa/loom", "sdd/loom"]
 criterion = { version = "0.8", features = ["async_futures"] }
 fnv = "1.0"
 futures = "0.3"
-proptest = "1.11"
+proptest = "1.12"
 serde_test = "1.0"
 static_assertions = "1.1"
-tokio = { version = "1.53", features = ["full"] }
+tokio = { version = "1.54", features = ["full"] }
 
 [[bench]]
 name = "hash_map"
