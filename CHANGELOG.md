@@ -8,6 +8,7 @@
 * Add `HashCache::set_maximum_capacity`: [`#139`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/139).
 * Add zero-sized type handling to `Hash*` containers.
 * Add `FromIterator` to `TreeIndex`.
+* More robust user-code panic handling.
 
 ## 3.8.8
 

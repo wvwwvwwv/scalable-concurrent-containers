@@ -819,6 +819,61 @@ where
         InsertResult::Full(key, val)
     }
 
+    /// Inserts into an exclusively owned, unpublished frozen array.
+    ///
+    /// Returns the supplied key-value pair if a duplicate key is found.
+    #[inline]
+    pub(super) fn insert_frozen<const UPSERT: bool>(&self, key: K, val: V) -> Option<(K, V)> {
+        let metadata = self.metadata.load(Relaxed);
+        debug_assert!(Dimension::is_frozen(metadata));
+        debug_assert!(!Dimension::is_retired(metadata));
+
+        #[allow(clippy::cast_possible_truncation)]
+        let bitmap_pos = self.bitmap.load(Relaxed).trailing_ones() as u8;
+        debug_assert_ne!(bitmap_pos, DIMENSION.len);
+
+        let mut min_max_rank = u8::MAX;
+        let mut max_min_rank = 0;
+        let mut new_metadata = metadata;
+        let mut mutable_metadata = metadata & !Dimension::state_mask();
+        for pos in 0..DIMENSION.len {
+            if mutable_metadata == 0 {
+                break;
+            }
+            let rank = DIMENSION.rank_first(mutable_metadata);
+            if rank < min_max_rank && rank > max_min_rank {
+                match key.compare(self.key(pos)) {
+                    Ordering::Less => {
+                        min_max_rank = min_max_rank.min(rank);
+                        new_metadata += 1 << (pos * DIMENSION.bits);
+                    }
+                    Ordering::Equal => {
+                        if UPSERT {
+                            max_min_rank = rank - 1;
+                            new_metadata = metadata & !DIMENSION.rank_mask(pos);
+                            break;
+                        }
+                        return Some((key, val));
+                    }
+                    Ordering::Greater => max_min_rank = max_min_rank.max(rank),
+                }
+            } else if rank > min_max_rank {
+                new_metadata += 1 << (pos * DIMENSION.bits);
+            }
+            mutable_metadata >>= DIMENSION.bits;
+        }
+        debug_assert_ne!(bitmap_pos, DIMENSION.len);
+
+        let pos = DIMENSION.slot_pos(bitmap_pos);
+        new_metadata |= (max_min_rank as usize + 1) << (pos * DIMENSION.bits);
+        self.data_block.write(pos as usize, key, val);
+        self.bitmap
+            .store(self.bitmap.load(Relaxed) | (1 << bitmap_pos), Relaxed);
+        self.metadata.store(new_metadata, Relaxed);
+
+        None
+    }
+
     /// Removes the key if the condition is met.
     #[inline]
     pub(super) fn remove_if<Q, F: FnMut(&V) -> bool>(
@@ -1554,6 +1609,32 @@ mod test {
             array.insert::<false>("200".to_owned(), "200".to_owned()),
             InsertResult::Full(..)
         ));
+    }
+
+    #[test]
+    fn insert_frozen() {
+        let array = Array::new_frozen();
+        for key in [3, 1, 2] {
+            assert!(array.insert_frozen::<false>(key, key).is_none());
+            assert!(Dimension::is_frozen(array.metadata()));
+        }
+        assert!(array.insert_frozen::<false>(1, 1).is_some());
+        let metadata = array.metadata();
+        let bitmap = array.bitmap.load(Relaxed);
+        assert_eq!(array.metadata(), metadata);
+        assert_eq!(array.bitmap.load(Relaxed), bitmap);
+        assert!(array.insert_frozen::<true>(2, 20).is_none());
+        assert_eq!(array.search_entry(&2), Some((&2, &20)));
+        let entries: Vec<_> = ArrayIter::new(&array)
+            .map(|pos| (*array.key(pos), *array.val(pos)))
+            .collect();
+        assert_eq!(entries, [(1, 1), (2, 20), (3, 3)]);
+
+        for key in 4..usize::from(DIMENSION.len) {
+            assert!(array.insert_frozen::<false>(key, key).is_none());
+        }
+        array.unfreeze();
+        assert_eq!(array.search_entry(&2), Some((&2, &20)));
     }
 
     #[test]

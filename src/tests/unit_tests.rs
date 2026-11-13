@@ -2502,7 +2502,7 @@ mod treeindex {
     use std::cmp::Ordering;
     use std::collections::BTreeSet;
     use std::ops::RangeInclusive;
-    use std::panic::UnwindSafe;
+    use std::panic::{AssertUnwindSafe, UnwindSafe, catch_unwind};
     use std::rc::Rc;
     use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -2513,6 +2513,7 @@ mod treeindex {
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
+    use sdd::Shared;
     use tokio::sync::Barrier as AsyncBarrier;
     use tokio::task;
 
@@ -2604,6 +2605,84 @@ mod treeindex {
         assert_eq!(tree.len(), workload_size);
         drop(tree);
         assert_eq!(INST_CNT.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn leaf_split_cmp_panic() {
+        const LEAF_LEN: usize = if usize::BITS == 64 { 15 } else { 7 };
+        static CMP_UNTIL_PANIC: AtomicUsize = AtomicUsize::new(0);
+        static PANIC_DELAY: AtomicUsize = AtomicUsize::new(1);
+        static DROPS: [AtomicUsize; LEAF_LEN + 2] = [const { AtomicUsize::new(0) }; LEAF_LEN + 2];
+
+        #[derive(Eq, PartialEq)]
+        struct Key(usize);
+
+        impl Clone for Key {
+            fn clone(&self) -> Self {
+                CMP_UNTIL_PANIC.store(PANIC_DELAY.load(Relaxed), Relaxed);
+                Self(self.0)
+            }
+        }
+
+        impl Ord for Key {
+            fn cmp(&self, other: &Self) -> Ordering {
+                let remaining = CMP_UNTIL_PANIC.load(Relaxed);
+                if remaining != 0 {
+                    CMP_UNTIL_PANIC.store(remaining - 1, Relaxed);
+                    assert_ne!(remaining, 1);
+                }
+                self.0.cmp(&other.0)
+            }
+        }
+
+        impl PartialOrd for Key {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        struct Value(usize);
+
+        impl Drop for Value {
+            fn drop(&mut self) {
+                DROPS[self.0].fetch_add(1, Relaxed);
+            }
+        }
+
+        for upsert in [false, true] {
+            for panic_delay in [1, 2] {
+                PANIC_DELAY.store(panic_delay, Relaxed);
+                for count in &DROPS {
+                    count.store(0, Relaxed);
+                }
+                let tree = TreeIndex::new();
+                // Descending keys avoid the ascending append optimization.
+                for key in (0..LEAF_LEN).rev() {
+                    assert!(tree.insert_sync(Key(key), Value(key)).is_ok());
+                }
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    if upsert {
+                        tree.upsert_sync(Key(LEAF_LEN), Value(LEAF_LEN));
+                    } else {
+                        assert!(tree.insert_sync(Key(LEAF_LEN), Value(LEAF_LEN)).is_ok());
+                    }
+                }));
+                assert!(result.is_err());
+                assert_eq!(tree.len(), LEAF_LEN);
+                drop(tree);
+
+                let v = Shared::new(Value(LEAF_LEN + 1));
+                drop(v);
+
+                // Temporary split leaves may be reclaimed through the global collector.
+                while DROPS[LEAF_LEN + 1].load(Relaxed) == 0 {
+                    Guard::new().accelerate();
+                    thread::yield_now();
+                }
+                let drops: Vec<_> = DROPS.iter().map(|count| count.load(Relaxed)).collect();
+                assert_eq!(drops, vec![1; LEAF_LEN + 2]);
+            }
+        }
     }
 
     #[cfg_attr(miri, ignore)]

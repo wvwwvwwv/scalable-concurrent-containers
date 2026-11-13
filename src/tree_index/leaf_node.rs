@@ -665,15 +665,13 @@ where
             let (child_pos, new_metadata) = self.children.insert_dry(&low_key_max);
             debug_assert_ne!(new_metadata, 0);
 
-            // Unfreeze the leaves; those leaves now take ownership of the copied values.
+            let result = if low_key_max < key {
+                high_key_leaf.insert_frozen::<UPSERT>(key, val)
+            } else {
+                low_key_leaf.insert_frozen::<UPSERT>(key, val)
+            };
             low_key_leaf.unfreeze();
             high_key_leaf.unfreeze();
-            let result = if low_key_max < key {
-                high_key_leaf.insert::<UPSERT>(key, val)
-            } else {
-                low_key_leaf.insert::<UPSERT>(key, val)
-            };
-            debug_assert!(!matches!(result, InsertResult::Full(..)));
 
             low_key_leaf
                 .next
@@ -717,10 +715,8 @@ where
 
             result
         } else {
-            // Unfreeze the leaf; it now takes ownership of the copied values.
+            let result = low_key_leaf.insert_frozen::<UPSERT>(key, val);
             low_key_leaf.unfreeze();
-            let result = low_key_leaf.insert::<UPSERT>(key, val);
-            debug_assert!(!matches!(result, InsertResult::Full(..)));
 
             low_key_leaf_lock.lock_sync();
             target.update_link(
@@ -749,7 +745,9 @@ where
         exit_guard.forget();
         retire::<(K, V), _>(target_ptr, private_collector, guard);
 
-        Ok(result)
+        Ok(result.map_or(InsertResult::Success, |(k, v)| {
+            InsertResult::Duplicate(k, v)
+        }))
     }
 
     /// Tries to delete retired leaves after a successful removal of an entry.
