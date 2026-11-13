@@ -304,8 +304,15 @@ where
         M: MapAccess<'d>,
     {
         let capacity = access.size_hint().unwrap_or(0).min(MAX_CAPACITY);
-        let hashcache = HashCache::with_capacity_and_hasher(0, capacity, H::default());
+        let hashcache = HashCache::with_capacity_and_hasher(
+            capacity,
+            crate::hash_table::table_capacity_from_num_entries(capacity),
+            H::default(),
+        );
+        let mut consumed = 0_usize;
         while let Some((key, val)) = access.next_entry()? {
+            consumed = consumed.saturating_add(1);
+            hashcache.grow_maximum_capacity(consumed);
             let _result = hashcache.put_sync(key, val);
         }
         Ok(hashcache)

@@ -2111,6 +2111,7 @@ mod hashcache {
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering::Relaxed;
+    use std::thread;
     use tokio::sync::Barrier as AsyncBarrier;
 
     use proptest::prelude::*;
@@ -2127,6 +2128,44 @@ mod hashcache {
     static_assertions::assert_not_impl_any!(hash_cache::OccupiedEntry<String, *const String>: Send, Sync, UnwindSafe);
     static_assertions::assert_impl_all!(hash_cache::VacantEntry<String, String>: Send, Sync);
     static_assertions::assert_not_impl_any!(hash_cache::VacantEntry<String, *const String>: Send, Sync, UnwindSafe);
+
+    #[test]
+    fn set_maximum_capacity() {
+        let hashcache: HashCache<usize, usize> = HashCache::with_capacity(128, 256);
+        thread::scope(|scope| {
+            for worker in 0..4 {
+                let hashcache = &hashcache;
+                scope.spawn(move || {
+                    for k in 0..256 {
+                        hashcache.set_maximum_capacity(if k % 2 == 0 { 64 } else { 1024 });
+                        assert!(hashcache.put_sync(worker * 256 + k, k).is_ok());
+                        assert_eq!(*hashcache.capacity_range().start(), 128);
+                        assert!(*hashcache.capacity_range().end() >= 128);
+                        hashcache.remove_sync(&(worker * 256 + k));
+                    }
+                });
+            }
+        });
+        assert_eq!(hashcache.set_maximum_capacity(512), 512);
+        assert_eq!(hashcache.capacity_range(), 128..=512);
+    }
+
+    #[test]
+    fn from_iter() {
+        let hashcache = (0..1024)
+            .filter(|_| true)
+            .map(|k| (k, k))
+            .collect::<HashCache<usize, usize>>();
+        assert_eq!(*hashcache.capacity_range().start(), 1024);
+        assert!(*hashcache.capacity_range().end() >= 2048);
+        assert!(hashcache.len() > 64);
+
+        let mut entries = (0..1024).map(|k| (k, k));
+        let hashcache = std::iter::from_fn(|| entries.next()).collect::<HashCache<usize, usize>>();
+        assert_eq!(*hashcache.capacity_range().start(), 0);
+        assert!(*hashcache.capacity_range().end() >= 2048);
+        assert!(hashcache.len() > 64);
+    }
 
     #[test]
     fn equivalent() {
@@ -3800,6 +3839,27 @@ mod serde {
                 Token::MapEnd,
             ],
         );
+    }
+
+    #[test]
+    fn hashcache_capacity_growth() {
+        use serde::Deserialize;
+        use serde::de::value::{Error, MapDeserializer};
+
+        let entries = (0..1024_u64).map(|k| (k, k));
+        let hashcache =
+            HashCache::<u64, u64>::deserialize(MapDeserializer::<_, Error>::new(entries)).unwrap();
+        assert_eq!(*hashcache.capacity_range().start(), 1024);
+        assert!(*hashcache.capacity_range().end() >= 2048);
+        assert!(hashcache.len() > 64);
+
+        let mut entries = (0..1024_u64).map(|k| (k, k));
+        let entries = std::iter::from_fn(|| entries.next());
+        let hashcache =
+            HashCache::<u64, u64>::deserialize(MapDeserializer::<_, Error>::new(entries)).unwrap();
+        assert_eq!(*hashcache.capacity_range().start(), 0);
+        assert!(*hashcache.capacity_range().end() >= 2048);
+        assert!(hashcache.len() > 64);
     }
 
     #[test]

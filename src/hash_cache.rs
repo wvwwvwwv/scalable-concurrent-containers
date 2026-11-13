@@ -46,7 +46,7 @@ where
 {
     array: AtomicRaw<BucketArray<K, V, DoublyLinkedList, CACHE>>,
     minimum_capacity: AtomicUsize,
-    maximum_capacity: usize,
+    maximum_capacity: AtomicUsize,
     build_hasher: H,
     #[cfg(feature = "loom")]
     private_collector: sdd::PrivateCollector,
@@ -137,7 +137,7 @@ where
         HashCache {
             array: AtomicRaw::null(),
             minimum_capacity: AtomicUsize::new(0),
-            maximum_capacity: DEFAULT_MAXIMUM_CAPACITY,
+            maximum_capacity: AtomicUsize::new(DEFAULT_MAXIMUM_CAPACITY),
             build_hasher,
         }
     }
@@ -149,7 +149,7 @@ where
         Self {
             array: AtomicRaw::null(),
             minimum_capacity: AtomicUsize::new(0),
-            maximum_capacity: DEFAULT_MAXIMUM_CAPACITY,
+            maximum_capacity: AtomicUsize::new(DEFAULT_MAXIMUM_CAPACITY),
             build_hasher,
             private_collector: sdd::PrivateCollector::new(),
         }
@@ -199,7 +199,7 @@ where
         HashCache {
             array,
             minimum_capacity,
-            maximum_capacity,
+            maximum_capacity: AtomicUsize::new(maximum_capacity),
             build_hasher,
             #[cfg(feature = "loom")]
             private_collector: sdd::PrivateCollector::new(),
@@ -1140,7 +1140,44 @@ where
         self.num_slots(&Guard::new())
     }
 
+    /// Changes the maximum capacity, returning the adjusted maximum capacity.
+    ///
+    /// The requested capacity is rounded up to a power of two and clamped to the fixed minimum
+    /// capacity, the smallest supported table capacity, and the maximum supported capacity.
+    /// The minimum capacity is never changed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scc::HashCache;
+    ///
+    /// let hashcache: HashCache<u64, u32> = HashCache::with_capacity(128, 256);
+    /// assert_eq!(hashcache.set_maximum_capacity(1000), 1024);
+    /// assert_eq!(hashcache.capacity_range(), 128..=1024);
+    /// assert_eq!(hashcache.set_maximum_capacity(0), 128);
+    /// assert_eq!(hashcache.capacity_range(), 128..=128);
+    /// ```
+    #[inline]
+    pub fn set_maximum_capacity(&self, maximum_capacity: usize) -> usize {
+        let maximum_capacity = maximum_capacity
+            .max(self.minimum_capacity.load(Relaxed))
+            .max(BucketArray::<K, V, DoublyLinkedList, CACHE>::minimum_capacity())
+            .min(MAXIMUM_CAPACITY_LIMIT)
+            .next_power_of_two();
+        let previous = self.maximum_capacity.swap(maximum_capacity, Relaxed);
+        if maximum_capacity < previous {
+            let guard = Guard::new();
+            if let Some(array) = self.array(&guard) {
+                self.try_resize(array, &guard);
+            }
+        }
+        maximum_capacity
+    }
+
     /// Returns the current capacity range of the [`HashCache`].
+    ///
+    /// The minimum is fixed at construction; the maximum can be changed with
+    /// [`Self::set_maximum_capacity`]. The actual capacity can temporarily exceed a lowered maximum.
     ///
     /// # Examples
     ///
@@ -1154,6 +1191,20 @@ where
     #[inline]
     pub fn capacity_range(&self) -> RangeInclusive<usize> {
         self.minimum_capacity.load(Relaxed)..=self.maximum_capacity()
+    }
+
+    /// Allows the cache to grow while consuming input without a reliable size hint.
+    #[inline]
+    pub(crate) fn grow_maximum_capacity(&self, num_entries: usize) {
+        let maximum_capacity = self.maximum_capacity.load(Relaxed);
+        if num_entries > (maximum_capacity / 4) * 3 {
+            self.maximum_capacity.fetch_max(
+                maximum_capacity
+                    .saturating_mul(2)
+                    .min(MAXIMUM_CAPACITY_LIMIT),
+                Relaxed,
+            );
+        }
     }
 }
 
@@ -1272,13 +1323,16 @@ where
     #[inline]
     fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
         let into_iter = iter.into_iter();
-        let size_hint = into_iter.size_hint();
+        let num_entries = num_entries_from_hint(into_iter.size_hint());
         let hashcache = Self::with_capacity_and_hasher(
-            size_hint.0,
-            table_capacity_from_num_entries(num_entries_from_hint(size_hint)),
+            num_entries.min(1 << 24),
+            table_capacity_from_num_entries(num_entries),
             H::default(),
         );
+        let mut consumed = 0_usize;
         into_iter.for_each(|e| {
+            consumed = consumed.saturating_add(1);
+            hashcache.grow_maximum_capacity(consumed);
             let _result = hashcache.put_sync(e.0, e.1);
         });
         hashcache
@@ -1312,7 +1366,7 @@ where
 
     #[inline]
     fn maximum_capacity(&self) -> usize {
-        self.maximum_capacity
+        self.maximum_capacity.load(Relaxed)
     }
 }
 

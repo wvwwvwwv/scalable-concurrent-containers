@@ -143,7 +143,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         maximum_capacity: usize,
     ) -> usize {
         if capacity < minimum_capacity || Self::need_enlarge(capacity, num_entries) {
-            if capacity == maximum_capacity {
+            if capacity >= maximum_capacity {
                 capacity
             } else {
                 let mut new_capacity = minimum_capacity.next_power_of_two();
