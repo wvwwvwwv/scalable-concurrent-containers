@@ -42,9 +42,8 @@ fn panic_if<F: FnOnce() -> bool>(f: F) {
             IN_PANIC.swap(true, Release);
             PANIC_COUNT.fetch_add(1, Release);
             panic!("Emulation failure");
-        } else {
-            IN_PANIC.swap(false, Release);
         }
+        IN_PANIC.swap(false, Release);
     }
 }
 

@@ -630,10 +630,7 @@ where
                     |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
                         // large as `2`, and the unbounded child goes to `high_key_node`.
-                        if (boundary as usize) < (len + 1) && is_full {
-                            return false;
-                        }
-                        true
+                        !((boundary as usize) < (len + 1) && is_full)
                     },
                     |k, v, boundary, i| match i.cmp(&boundary) {
                         Ordering::Less => {
@@ -751,10 +748,7 @@ where
                     |boundary, len, _| {
                         // E.g., `boundary == 3, len == 3 (+ unbounded)`, then `low_i` can be as
                         // large as `2`, and the unbounded child goes to `high_key_node`.
-                        if (boundary as usize) < (len + 1) && is_full {
-                            return false;
-                        }
-                        true
+                        !((boundary as usize) < (len + 1) && is_full)
                     },
                     |k, v, boundary, i| match i.cmp(&boundary) {
                         Ordering::Less => {
