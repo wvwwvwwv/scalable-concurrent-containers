@@ -6,6 +6,7 @@
 ## 3.9.0
 
 * Add zero-sized type handling to `Hash*` containers.
+* Add `FromIterator` to `TreeIndex`.
 
 ## 3.8.8
 

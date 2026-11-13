@@ -1213,6 +1213,21 @@ impl<K, V> Drop for TreeIndex<K, V> {
     }
 }
 
+impl<K, V> FromIterator<(K, V)> for TreeIndex<K, V>
+where
+    K: Clone + Ord,
+{
+    /// Creates a [`TreeIndex`] from key-value pairs, keeping the first value for duplicate keys.
+    #[inline]
+    fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
+        let treeindex = Self::new();
+        iter.into_iter().for_each(|(key, val)| {
+            let _result = treeindex.insert_sync(key, val);
+        });
+        treeindex
+    }
+}
+
 impl<K, V> PartialEq for TreeIndex<K, V>
 where
     K: Clone + Ord,

@@ -2505,6 +2505,19 @@ mod treeindex {
     }
 
     #[test]
+    fn from_iter() {
+        let empty = std::iter::empty().collect::<TreeIndex<usize, usize>>();
+        assert!(empty.is_empty());
+
+        let treeindex = [(3, 30), (1, 10), (2, 20), (1, 11), (3, 31)]
+            .into_iter()
+            .collect::<TreeIndex<usize, usize>>();
+        assert_eq!(treeindex.len(), 3);
+        let guard = Guard::new();
+        assert!(treeindex.iter(&guard).eq([(&1, &10), (&2, &20), (&3, &30)]));
+    }
+
+    #[test]
     fn comparable() {
         let tree: TreeIndex<CmpTest, usize> = TreeIndex::default();
 
