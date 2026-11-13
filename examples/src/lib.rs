@@ -1,5 +1,7 @@
 #![deny(warnings, clippy::all, clippy::pedantic)]
 
+use scc as _;
+
 #[cfg(test)]
 mod hash_index;
 

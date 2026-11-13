@@ -1,95 +1,126 @@
-use std::{hint::black_box, thread, time::Instant};
-
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use scc::{Guard, HashIndex};
+use std::hint::black_box;
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
+use std::time::Instant;
+
+const KEYS: u64 = 16_384;
+
+fn populated_index() -> HashIndex<u64, u64> {
+    let index = HashIndex::with_capacity(KEYS as usize);
+    for key in 0..KEYS {
+        assert!(index.insert_sync(key, key).is_ok());
+    }
+    // Validate the fixed hit/miss key domains outside measurement.
+    let guard = Guard::new();
+    for key in 0..KEYS {
+        assert_eq!(index.peek(&key, &guard), Some(&key));
+        assert!(index.peek(&(key + KEYS), &guard).is_none());
+    }
+    assert_eq!(index.iter(&guard).count(), KEYS as usize);
+    index
+}
 
 fn iter_with(c: &mut Criterion) {
-    c.bench_function("HashIndex: iter_with", |b| {
-        b.iter_custom(|iters| {
-            let hashindex: HashIndex<u64, u64> = HashIndex::with_capacity(iters as usize * 2);
-            for i in 0..iters {
-                assert!(hashindex.insert_sync(i, i).is_ok());
-            }
-            let start = Instant::now();
+    let hashindex = populated_index();
+    let mut group = c.benchmark_group("HashIndex: iter_with");
+    group.throughput(Throughput::Elements(KEYS));
+    group.bench_function("full scan", |b| {
+        b.iter(|| {
             let guard = Guard::new();
-            let iter = hashindex.iter(&guard);
-            for e in iter {
-                assert_eq!(e.0, e.1);
-            }
-            start.elapsed()
-        })
+            let sum = hashindex
+                .iter(&guard)
+                .fold(0_u64, |sum, (_, value)| sum.wrapping_add(*black_box(value)));
+            black_box(sum)
+        });
     });
+    group.finish();
 }
 
 fn peek(c: &mut Criterion) {
+    let hashindex = populated_index();
     c.bench_function("HashIndex: peek", |b| {
         b.iter_custom(|iters| {
-            let hashindex: HashIndex<u64, u64> = HashIndex::with_capacity(iters as usize * 2);
-            for i in 0..iters {
-                assert!(hashindex.insert_sync(i, i).is_ok());
-            }
-            let start = Instant::now();
             let guard = Guard::new();
+            let start = Instant::now();
             for i in 0..iters {
-                assert_eq!(hashindex.peek(&i, &guard), Some(&i));
+                let key = black_box(i % KEYS);
+                black_box(hashindex.peek(&key, &guard));
             }
             start.elapsed()
-        })
+        });
     });
 }
 
 fn peek_with(c: &mut Criterion) {
+    let hashindex = populated_index();
     c.bench_function("HashIndex: peek_with", |b| {
         b.iter_custom(|iters| {
-            let hashindex: HashIndex<u64, u64> = HashIndex::with_capacity(iters as usize * 2);
-            for i in 0..iters {
-                assert!(hashindex.insert_sync(i, i).is_ok());
-            }
             let start = Instant::now();
             for i in 0..iters {
-                assert_eq!(hashindex.peek_with(&i, |_, v| *v == i), Some(true));
+                let key = black_box(i % KEYS);
+                black_box(hashindex.peek_with(&key, |_, v| *v));
             }
             start.elapsed()
-        })
+        });
     });
 }
 
 fn throughput(c: &mut Criterion) {
-    let capacity: usize = 16384;
+    let capacity = KEYS as usize;
     let num_ops: u64 = 65536;
     let num_threads: usize = 4;
 
-    let hashindex = HashIndex::with_capacity(capacity);
-    for key in 0..capacity as u64 {
-        assert!(hashindex.insert_sync(key, key).is_ok());
-    }
+    let hashindex = populated_index();
 
     let mut read = c.benchmark_group("read_throughput");
     read.throughput(Throughput::Elements(num_ops));
-    read.bench_function("HashIndex: read, throughput", |b| {
-        b.iter(|| {
+    for (name, offset) in [("hits", 0), ("misses", capacity as u64)] {
+        read.bench_function(format!("HashIndex: read, throughput/{name}"), |b| {
+            let phase = Barrier::new(num_threads + 1);
+            let iterations = AtomicU64::new(0);
+            let stop = AtomicBool::new(false);
             thread::scope(|scope| {
-                let mut threads = Vec::with_capacity(num_threads);
-                let hashmap = &hashindex;
                 for thread_id in 0..num_threads {
-                    threads.push(scope.spawn(move || {
-                        let mut sum: u64 = 0;
-                        for k in (0..num_ops / num_threads as u64)
-                            .map(|k| k * num_threads as u64 + thread_id as u64)
-                        {
-                            if let Some(v) = hashmap.read_sync(&k, |_, v| *v) {
-                                sum = sum.wrapping_add(v);
+                    let (index, phase, iterations, stop) = (&hashindex, &phase, &iterations, &stop);
+                    scope.spawn(move || {
+                        loop {
+                            phase.wait();
+                            if stop.load(Ordering::Relaxed) {
+                                break;
                             }
+                            let mut sum = 0_u64;
+                            for _ in 0..iterations.load(Ordering::Relaxed) {
+                                for k in 0..num_ops / num_threads as u64 {
+                                    let key = black_box(
+                                        (k * num_threads as u64 + thread_id as u64)
+                                            % capacity as u64
+                                            + offset,
+                                    );
+                                    if let Some(v) = index.read_sync(&key, |_, v| *v) {
+                                        sum = sum.wrapping_add(v);
+                                    }
+                                }
+                            }
+                            black_box(sum);
+                            phase.wait();
                         }
-                        black_box(sum);
-                    }));
+                    });
                 }
-                for thread in threads {
-                    assert!(thread.join().is_ok());
-                }
-            })
+                b.iter_custom(|iters| {
+                    iterations.store(iters, Ordering::Relaxed);
+                    let start = Instant::now();
+                    phase.wait();
+                    phase.wait();
+                    start.elapsed()
+                });
+                stop.store(true, Ordering::Relaxed);
+                phase.wait();
+            });
         });
-    });
+    }
     read.finish();
 
     let mut read_write = c.benchmark_group("read_write_throughput");
@@ -97,8 +128,9 @@ fn throughput(c: &mut Criterion) {
     read_write.bench_function("HashIndex: read 0.9 write 0.1, throughput", |b| {
         b.iter(|| {
             let mut sum: u64 = 0;
-            for k in 0..num_ops {
-                if k % 10 == 0 {
+            for operation in 0..num_ops {
+                let k = black_box(operation % capacity as u64);
+                if operation % 10 == 0 {
                     if let Some(mut v) = hashindex.get_sync(&k) {
                         v.update(k.wrapping_add(k));
                         sum = sum.wrapping_add(*v);

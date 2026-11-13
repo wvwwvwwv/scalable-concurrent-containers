@@ -1,138 +1,199 @@
-use std::time::Instant;
-
 use criterion::async_executor::FuturesExecutor;
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use scc::{Guard, TreeIndex};
+use std::{hint::black_box, time::Instant};
+
+const KEYS: u64 = 4096;
+
+fn populated_tree() -> TreeIndex<u64, u64> {
+    let tree = TreeIndex::default();
+    for key in 0..KEYS {
+        assert!(tree.insert_sync(key, key).is_ok());
+    }
+    tree
+}
 
 fn insert_async(c: &mut Criterion) {
-    c.bench_function("TreeIndex: insert_async", |b| {
-        b.to_async(FuturesExecutor).iter_custom(async |iters| {
-            let treeindex: TreeIndex<u64, u64> = TreeIndex::default();
-            let start = Instant::now();
-            for i in 0..iters {
-                assert!(treeindex.insert_async(i, i).await.is_ok());
-            }
-            start.elapsed()
-        })
+    let mut group = c.benchmark_group("TreeIndex: insert_async");
+    group.throughput(Throughput::Elements(KEYS));
+    group.bench_function("ascending batch", |b| {
+        b.to_async(FuturesExecutor).iter_batched(
+            TreeIndex::<u64, u64>::default,
+            async |treeindex| {
+                for i in 0..KEYS {
+                    assert!(treeindex.insert_async(black_box(i), i).await.is_ok());
+                }
+                treeindex
+            },
+            BatchSize::PerIteration,
+        );
     });
+    group.finish();
 }
 
 fn insert_sync(c: &mut Criterion) {
-    c.bench_function("TreeIndex: insert_sync", |b| {
-        b.iter_custom(|iters| {
-            let treeindex: TreeIndex<u64, u64> = TreeIndex::default();
-            let start = Instant::now();
-            for i in 0..iters {
-                assert!(treeindex.insert_sync(i, i).is_ok());
-            }
-            start.elapsed()
-        })
+    let mut group = c.benchmark_group("TreeIndex: insert_sync");
+    group.throughput(Throughput::Elements(KEYS));
+    group.bench_function("ascending batch", |b| {
+        b.iter_batched(
+            TreeIndex::<u64, u64>::default,
+            |treeindex| {
+                for i in 0..KEYS {
+                    assert!(treeindex.insert_sync(black_box(i), i).is_ok());
+                }
+                treeindex
+            },
+            BatchSize::PerIteration,
+        );
     });
+    group.finish();
 }
 
 fn insert_rev(c: &mut Criterion) {
-    c.bench_function("TreeIndex: insert, rev", |b| {
-        b.iter_custom(|iters| {
-            let treeindex: TreeIndex<u64, u64> = TreeIndex::default();
-            let start = Instant::now();
-            for i in (0..iters).rev() {
-                assert!(treeindex.insert_sync(i, i).is_ok());
-            }
-            start.elapsed()
-        })
+    let mut group = c.benchmark_group("TreeIndex: insert_sync, rev");
+    group.throughput(Throughput::Elements(KEYS));
+    group.bench_function("descending batch", |b| {
+        b.iter_batched(
+            TreeIndex::<u64, u64>::default,
+            |treeindex| {
+                for i in (0..KEYS).rev() {
+                    assert!(treeindex.insert_sync(black_box(i), i).is_ok());
+                }
+                treeindex
+            },
+            BatchSize::PerIteration,
+        );
     });
+    group.finish();
 }
 
 fn iter(c: &mut Criterion) {
-    c.bench_function("TreeIndex: iter", |b| {
-        b.iter_custom(|iters| {
-            let treeindex: TreeIndex<u64, u64> = TreeIndex::default();
-            for i in 0..iters {
-                assert!(treeindex.insert_sync(i, i).is_ok());
-            }
-            let start = Instant::now();
+    let treeindex = populated_tree();
+    let mut group = c.benchmark_group("TreeIndex: iter");
+    group.throughput(Throughput::Elements(KEYS));
+    group.bench_function("full scan", |b| {
+        b.iter(|| {
             let guard = Guard::new();
-            let iter = treeindex.iter(&guard);
-            for e in iter {
-                assert_eq!(e.0, e.1);
-            }
-            start.elapsed()
-        })
+            let sum = treeindex
+                .iter(&guard)
+                .fold(0_u64, |sum, (_, value)| sum.wrapping_add(*black_box(value)));
+            black_box(sum)
+        });
     });
+    group.finish();
 }
 
 fn range(c: &mut Criterion) {
-    c.bench_function("TreeIndex: range", |b| {
-        b.iter_custom(|iters| {
-            let treeindex: TreeIndex<u64, u64> = TreeIndex::default();
-            for i in 0..iters {
-                assert!(treeindex.insert_sync(i, i).is_ok());
+    let treeindex = populated_tree();
+    let mut group = c.benchmark_group("TreeIndex: range");
+    for length in [1_u64, 64] {
+        let guard = Guard::new();
+        for lower in [0, KEYS - length] {
+            let expected: Vec<_> = (lower..lower + length).collect();
+            let forward: Vec<_> = treeindex
+                .range(lower..lower + length, &guard)
+                .map(|(key, _)| *key)
+                .collect();
+            assert_eq!(forward, expected);
+            let mut backward = treeindex.range(lower..lower + length, &guard);
+            for key in expected.iter().rev() {
+                assert_eq!(backward.next_back().map(|(key, _)| *key), Some(*key));
             }
-            let start = Instant::now();
-            let guard = Guard::new();
-            for s in 0..iters {
-                let range = s..iters;
-                let mut iter = treeindex.range(range.clone(), &guard);
-                assert_eq!(range.is_empty(), iter.next().is_none());
-            }
-            start.elapsed()
-        })
-    });
+            assert!(backward.next_back().is_none());
+        }
+        drop(guard);
+        group.throughput(Throughput::Elements(length));
+        group.bench_function(format!("{length} results"), |b| {
+            b.iter_custom(|iters| {
+                let guard = Guard::new();
+                let start = Instant::now();
+                for i in 0..iters {
+                    let lower = black_box(i % (KEYS - length + 1));
+                    let sum = treeindex
+                        .range(lower..lower + length, &guard)
+                        .fold(0_u64, |sum, (_, value)| sum.wrapping_add(*black_box(value)));
+                    black_box(sum);
+                }
+                start.elapsed()
+            });
+        });
+    }
+    group.finish();
 }
 
 fn range_rev(c: &mut Criterion) {
-    c.bench_function("TreeIndex: range, rev", |b| {
-        b.iter_custom(|iters| {
-            let treeindex: TreeIndex<u64, u64> = TreeIndex::default();
-            for i in 0..iters {
-                assert!(treeindex.insert_sync(i, i).is_ok());
+    let treeindex = populated_tree();
+    let mut group = c.benchmark_group("TreeIndex: range, rev");
+    for length in [1_u64, 64] {
+        let guard = Guard::new();
+        for lower in [0, KEYS - length] {
+            let expected: Vec<_> = (lower..lower + length).collect();
+            let forward: Vec<_> = treeindex
+                .range(lower..lower + length, &guard)
+                .map(|(key, _)| *key)
+                .collect();
+            assert_eq!(forward, expected);
+            let mut backward = treeindex.range(lower..lower + length, &guard);
+            for key in expected.iter().rev() {
+                assert_eq!(backward.next_back().map(|(key, _)| *key), Some(*key));
             }
-            let start = Instant::now();
-            let guard = Guard::new();
-            for s in 0..iters {
-                let range = 0..iters - s;
-                let mut iter = treeindex.range(range.clone(), &guard);
-                assert_eq!(range.is_empty(), iter.next_back().is_none());
-            }
-            start.elapsed()
-        })
-    });
+            assert!(backward.next_back().is_none());
+        }
+        drop(guard);
+        group.throughput(Throughput::Elements(length));
+        group.bench_function(format!("{length} results"), |b| {
+            b.iter_custom(|iters| {
+                let guard = Guard::new();
+                let start = Instant::now();
+                for i in 0..iters {
+                    let lower = black_box(i % (KEYS - length + 1));
+                    let mut range = treeindex.range(lower..lower + length, &guard);
+                    let mut sum = 0_u64;
+                    while let Some((_, value)) = range.next_back() {
+                        sum = sum.wrapping_add(*black_box(value));
+                    }
+                    black_box(sum);
+                }
+                start.elapsed()
+            });
+        });
+    }
+    group.finish();
 }
 
 fn peek(c: &mut Criterion) {
+    let treeindex = populated_tree();
     c.bench_function("TreeIndex: peek", |b| {
         b.iter_custom(|iters| {
-            let treeindex: TreeIndex<u64, u64> = TreeIndex::default();
-            for i in 0..iters {
-                assert!(treeindex.insert_sync(i, i).is_ok());
-            }
-            let start = Instant::now();
             let guard = Guard::new();
+            let start = Instant::now();
             for i in 0..iters {
-                assert_eq!(treeindex.peek(&i, &guard), Some(&i));
+                let key = black_box(i % KEYS);
+                black_box(treeindex.peek(&key, &guard));
             }
             start.elapsed()
-        })
+        });
     });
 }
 
 fn peek_long_key(c: &mut Criterion) {
+    let treeindex: TreeIndex<[u64; 8], u64> = TreeIndex::default();
+    for i in 0..KEYS {
+        let mut key = [0; 8];
+        key[3] = i;
+        assert!(treeindex.insert_sync(key, i).is_ok());
+    }
     c.bench_function("TreeIndex: peek_long_key", |b| {
         b.iter_custom(|iters| {
-            let treeindex: TreeIndex<[u64; 8], u64> = TreeIndex::default();
-            let mut long_key_buffer: [u64; 8] = [0; 8];
-            for i in 0..iters {
-                long_key_buffer[3] = i;
-                assert!(treeindex.insert_sync(long_key_buffer, i).is_ok());
-            }
-            let start = Instant::now();
             let guard = Guard::new();
+            let start = Instant::now();
             for i in 0..iters {
-                long_key_buffer[3] = i;
-                assert_eq!(treeindex.peek(&long_key_buffer, &guard), Some(&i));
+                let mut key = [0; 8];
+                key[3] = i % KEYS;
+                black_box(treeindex.peek(black_box(&key), &guard));
             }
             start.elapsed()
-        })
+        });
     });
 }
 

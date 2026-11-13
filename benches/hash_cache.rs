@@ -1,7 +1,6 @@
-use std::time::Instant;
-
 use criterion::{Criterion, criterion_group, criterion_main};
 use scc::HashCache;
+use std::time::Instant;
 
 fn get_saturated(c: &mut Criterion) {
     let hashcache: HashCache<u64, u64> = HashCache::with_capacity(64, 64);

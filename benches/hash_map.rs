@@ -1,10 +1,21 @@
+use criterion::async_executor::FuturesExecutor;
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
+use scc::HashMap;
 use std::hint::black_box;
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use criterion::async_executor::FuturesExecutor;
-use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use scc::HashMap;
+const KEYS: u64 = 16_384;
+
+fn populated_map() -> HashMap<u64, u64> {
+    let map = HashMap::with_capacity(KEYS as usize);
+    for key in 0..KEYS {
+        assert!(map.insert_sync(key, key).is_ok());
+    }
+    map
+}
 
 fn insert_remove_single_async(c: &mut Criterion) {
     c.bench_function("HashMap: insert_remove_single_async", |b| {
@@ -83,97 +94,108 @@ fn insert_warmed_up_sync(c: &mut Criterion) {
 }
 
 fn read_async(c: &mut Criterion) {
+    let hashmap = populated_map();
     c.bench_function("HashMap: read_async", |b| {
         b.to_async(FuturesExecutor).iter_custom(async |iters| {
-            let hashmap: HashMap<u64, u64> = HashMap::with_capacity(iters as usize * 2);
-            for i in 0..iters {
-                assert!(hashmap.insert_async(i, i).await.is_ok());
-            }
             let start = Instant::now();
             for i in 0..iters {
-                assert_eq!(hashmap.read_async(&i, |_, v| *v == i).await, Some(true));
+                let key = black_box(i % KEYS);
+                black_box(hashmap.read_async(&key, |_, v| *v).await);
             }
             start.elapsed()
-        })
+        });
     });
 }
 
 fn read_sync(c: &mut Criterion) {
+    let hashmap = populated_map();
     c.bench_function("HashMap: read_sync", |b| {
         b.iter_custom(|iters| {
-            let hashmap: HashMap<u64, u64> = HashMap::with_capacity(iters as usize * 2);
-            for i in 0..iters {
-                assert!(hashmap.insert_sync(i, i).is_ok());
-            }
             let start = Instant::now();
             for i in 0..iters {
-                assert_eq!(hashmap.read_sync(&i, |_, v| *v == i), Some(true));
+                let key = black_box(i % KEYS);
+                black_box(hashmap.read_sync(&key, |_, v| *v));
             }
             start.elapsed()
-        })
+        });
     });
 }
 
-fn insert_tail_latency(c: &mut Criterion) {
-    c.bench_function("HashMap: insert, tail latency", move |b| {
-        b.iter_custom(|iters| {
-            let mut agg_max_latency = Duration::default();
-            for _ in 0..iters {
-                let hashmap: HashMap<u64, u64> = HashMap::default();
-                let mut key = 0;
-                let mut max_latency = Duration::default();
-                (0..1048576).for_each(|_| {
-                    key += 1;
+fn insert_instrumented_growth(c: &mut Criterion) {
+    let mut group = c.benchmark_group("HashMap: insert, instrumented growth");
+    group.throughput(Throughput::Elements(KEYS));
+    group.bench_function("bounded batch", |b| {
+        b.iter_batched(
+            HashMap::<u64, u64>::default,
+            |hashmap| {
+                let mut max_latency = Duration::ZERO;
+                for key in 0..KEYS {
                     let start = Instant::now();
-                    assert!(hashmap.insert_sync(key, key).is_ok());
-                    let elapsed = start.elapsed();
-                    if elapsed > max_latency {
-                        max_latency = elapsed;
-                    }
-                });
-                agg_max_latency += max_latency;
-            }
-            agg_max_latency
-        })
+                    assert!(hashmap.insert_sync(black_box(key), key).is_ok());
+                    max_latency = max_latency.max(start.elapsed());
+                }
+                black_box(max_latency);
+                hashmap
+            },
+            BatchSize::PerIteration,
+        );
     });
+    group.finish();
 }
 
 fn throughput(c: &mut Criterion) {
-    let capacity: usize = 16384;
+    let capacity = KEYS as usize;
     let num_ops: u64 = 65536;
     let num_threads: usize = 4;
 
-    let hashmap = HashMap::with_capacity(capacity);
-    for key in 0..capacity as u64 {
-        assert!(hashmap.insert_sync(key, key).is_ok());
-    }
+    let hashmap = populated_map();
 
     let mut read = c.benchmark_group("read_throughput");
     read.throughput(Throughput::Elements(num_ops));
-    read.bench_function("HashMap: read, throughput", |b| {
-        b.iter(|| {
+    for (name, offset) in [("hits", 0), ("misses", capacity as u64)] {
+        read.bench_function(format!("HashMap: read, throughput/{name}"), |b| {
+            let phase = Barrier::new(num_threads + 1);
+            let iterations = AtomicU64::new(0);
+            let stop = AtomicBool::new(false);
             thread::scope(|scope| {
-                let mut threads = Vec::with_capacity(num_threads);
-                let hashmap = &hashmap;
                 for thread_id in 0..num_threads {
-                    threads.push(scope.spawn(move || {
-                        let mut sum: u64 = 0;
-                        for k in (0..num_ops / num_threads as u64)
-                            .map(|k| k * num_threads as u64 + thread_id as u64)
-                        {
-                            if let Some(v) = hashmap.read_sync(&k, |_, v| *v) {
-                                sum = sum.wrapping_add(v);
+                    let (map, phase, iterations, stop) = (&hashmap, &phase, &iterations, &stop);
+                    scope.spawn(move || {
+                        loop {
+                            phase.wait();
+                            if stop.load(Ordering::Relaxed) {
+                                break;
                             }
+                            let mut sum = 0_u64;
+                            for _ in 0..iterations.load(Ordering::Relaxed) {
+                                for k in 0..num_ops / num_threads as u64 {
+                                    let key = black_box(
+                                        (k * num_threads as u64 + thread_id as u64)
+                                            % capacity as u64
+                                            + offset,
+                                    );
+                                    if let Some(v) = map.read_sync(&key, |_, v| *v) {
+                                        sum = sum.wrapping_add(v);
+                                    }
+                                }
+                            }
+                            black_box(sum);
+                            phase.wait();
                         }
-                        black_box(sum);
-                    }));
+                    });
                 }
-                for thread in threads {
-                    assert!(thread.join().is_ok());
-                }
-            })
+                b.iter_custom(|iters| {
+                    iterations.store(iters, Ordering::Relaxed);
+                    let start = Instant::now();
+                    phase.wait();
+                    phase.wait();
+                    start.elapsed()
+                });
+                stop.store(true, Ordering::Relaxed);
+                phase.wait();
+            });
         });
-    });
+    }
     read.finish();
 
     let mut read_write = c.benchmark_group("read_write_throughput");
@@ -181,8 +203,9 @@ fn throughput(c: &mut Criterion) {
     read_write.bench_function("HashMap: read 0.9 write 0.1, throughput", |b| {
         b.iter(|| {
             let mut sum: u64 = 0;
-            for k in 0..num_ops {
-                if k % 10 == 0 {
+            for operation in 0..num_ops {
+                let k = black_box(operation % capacity as u64);
+                if operation % 10 == 0 {
                     if let Some(v) = hashmap.update_sync(&k, |_, v| {
                         *v = k.wrapping_add(k);
                         *v
@@ -220,7 +243,7 @@ criterion_group!(
     insert_cold_sync,
     insert_warmed_up_async,
     insert_warmed_up_sync,
-    insert_tail_latency,
+    insert_instrumented_growth,
     read_async,
     read_sync,
     throughput
