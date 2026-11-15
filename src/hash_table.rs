@@ -305,9 +305,13 @@ where
                 continue;
             }
 
-            let bucket_index = current_array.bucket_index(hash);
-            let bucket = current_array.bucket(bucket_index);
-            if let Some(reader) = Reader::lock_async(bucket, &async_guard).await {
+            if let Some(reader) = Reader::lock_async(
+                current_array.bucket(current_array.bucket_index(hash)),
+                &async_guard,
+            )
+            .await
+            {
+                let bucket_index = current_array.bucket_index(hash);
                 if let Some(entry) =
                     reader.search_entry(current_array.data_block(bucket_index), key, hash)
                 {
@@ -381,7 +385,13 @@ where
             {
                 self.try_enlarge(current_array, bucket_index, async_guard.guard());
             }
-            if let Some(writer) = Writer::lock_async(bucket, &async_guard).await {
+            if let Some(writer) = Writer::lock_async(
+                current_array.bucket(current_array.bucket_index(hash)),
+                &async_guard,
+            )
+            .await
+            {
+                let bucket_index = current_array.bucket_index(hash);
                 return LockedBucket {
                     writer,
                     data_block: current_array.data_block(bucket_index),
@@ -450,9 +460,13 @@ where
                 continue;
             }
 
-            let bucket_index = current_array.bucket_index(hash);
-            let bucket = current_array.bucket(bucket_index);
-            if let Some(writer) = Writer::lock_async(bucket, &async_guard).await {
+            if let Some(writer) = Writer::lock_async(
+                current_array.bucket(current_array.bucket_index(hash)),
+                &async_guard,
+            )
+            .await
+            {
+                let bucket_index = current_array.bucket_index(hash);
                 return Some(LockedBucket {
                     writer,
                     data_block: current_array.data_block(bucket_index),
@@ -520,9 +534,9 @@ where
 
     /// Iterates over all the buckets in the [`HashTable`] asynchronously.
     ///
-    /// This method stops iterating when the closure returns `false`.
+    /// This method returns `false` if the closure stops iteration, and `true` otherwise.
     #[inline]
-    async fn for_each_reader_async<F>(&self, mut f: F)
+    async fn for_each_reader_async<F>(&self, mut f: F) -> bool
     where
         F: FnMut(Reader<K, V, L, TYPE>, NonNull<DataBlock<K, V, BUCKET_LEN>>) -> bool,
     {
@@ -553,8 +567,9 @@ where
                     break;
                 }
 
-                let bucket = current_array.bucket(start_index);
-                if let Some(reader) = Reader::lock_async(bucket, &async_guard).await {
+                if let Some(reader) =
+                    Reader::lock_async(current_array.bucket(start_index), &async_guard).await
+                {
                     if start_index % BUCKET_LEN * 2 == BUCKET_LEN - 1 {
                         // Reset the guard for the global epoch to advance.
                         async_guard.reset();
@@ -565,7 +580,7 @@ where
                     }
                     let data_block = current_array.data_block(start_index);
                     if !f(reader, data_block) {
-                        return;
+                        return false;
                     }
                 } else {
                     // `current_array` is no longer the current one.
@@ -579,6 +594,7 @@ where
                 break;
             }
         }
+        true
     }
 
     /// Iterates over all the buckets in the [`HashTable`] synchronously.
@@ -651,22 +667,20 @@ where
         while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
             // In case the method is repeating the routine, iterate over entries from the middle of
             // the array.
-            let current_array_len = current_array.len();
-            start_index = if prev_len == 0 || prev_len == current_array_len {
+            start_index = if prev_len == 0 || prev_len == current_array.len() {
                 start_index
             } else {
-                from_index_to_range(prev_len, current_array_len, start_index).0
+                from_index_to_range(prev_len, current_array.len(), start_index).0
             };
-            prev_len = current_array_len;
+            prev_len = current_array.len();
 
-            while start_index < current_array_len {
-                let bucket_index = start_index;
+            while start_index < prev_len {
                 if current_array.has_linked_array()
                     && (!self
                         .incremental_rehash_async(current_array, &async_guard)
                         .await
                         || !self
-                            .dedup_bucket_async(current_array, bucket_index, &async_guard)
+                            .dedup_bucket_async(current_array, start_index, &async_guard)
                             .await)
                 {
                     // Retry the operation since there is a possibility that the current bucket
@@ -674,8 +688,9 @@ where
                     break;
                 }
 
-                let bucket = current_array.bucket(bucket_index);
-                if let Some(writer) = Writer::lock_async(bucket, &async_guard).await {
+                if let Some(writer) =
+                    Writer::lock_async(current_array.bucket(start_index), &async_guard).await
+                {
                     if start_index % BUCKET_LEN * 2 == BUCKET_LEN - 1 {
                         // Reset the guard for the global epoch to advance.
                         async_guard.reset();
@@ -686,13 +701,13 @@ where
                     }
                     let locked_bucket = LockedBucket {
                         writer,
-                        data_block: current_array.data_block(bucket_index),
-                        bucket_index,
+                        data_block: current_array.data_block(start_index),
+                        bucket_index: start_index,
                         array: into_non_null(current_array),
                     };
                     if !f(locked_bucket, &mut removed, async_guard.guard()) {
                         // Stop iterating over buckets.
-                        start_index = current_array_len;
+                        start_index = prev_len;
                         break;
                     }
                 } else {
@@ -702,7 +717,7 @@ where
                 start_index += 1;
             }
 
-            if start_index == current_array_len {
+            if start_index == prev_len {
                 break;
             }
         }
@@ -847,10 +862,10 @@ where
         if let Some(old_array) =
             async_guard.load_unchecked(current_array.linked_array_var(), Acquire)
         {
-            let range = from_index_to_range(current_array.len(), old_array.len(), index);
-            for old_index in range.0..range.1 {
-                let bucket = old_array.bucket(old_index);
-                let writer = Writer::lock_async(bucket, async_guard).await;
+            let (mut old_index, end_old_index) =
+                from_index_to_range(current_array.len(), old_array.len(), index);
+            while old_index < end_old_index {
+                let writer = Writer::lock_async(old_array.bucket(old_index), async_guard).await;
                 if let Some(writer) = writer {
                     self.relocate_bucket_async(
                         current_array,
@@ -871,6 +886,7 @@ where
                 if !current_array.has_linked_array() {
                     break;
                 }
+                old_index += 1;
             }
         }
 
@@ -1210,10 +1226,14 @@ where
                     },
                 );
 
-                let index = (rehashing_guard.1 >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
-                for bucket_index in index..(index + REHASHING_UNIT_LEN).min(old_array.len()) {
-                    let old_bucket = rehashing_guard.0.bucket(bucket_index);
-                    let writer = Writer::lock_async(old_bucket, async_guard).await;
+                let mut bucket_index = (rehashing_guard.1 >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
+                while bucket_index
+                    < (((rehashing_guard.1 >> REF_COUNT_BITS) + 1) * REHASHING_UNIT_LEN)
+                        .min(rehashing_guard.0.len())
+                {
+                    let writer =
+                        Writer::lock_async(rehashing_guard.0.bucket(bucket_index), async_guard)
+                            .await;
                     if let Some(writer) = writer {
                         self.relocate_bucket_async(
                             current_array,
@@ -1225,6 +1245,7 @@ where
                         .await;
                     }
                     debug_assert!(current_array.has_linked_array());
+                    bucket_index += 1;
                 }
 
                 // Instantiate a guard before marking this incremental rehash operation as completed.

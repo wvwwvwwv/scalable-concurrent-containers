@@ -1,3 +1,82 @@
+mod future_mapping {
+    use std::cell::Cell;
+    use std::future::Future;
+    use std::marker::PhantomPinned;
+    use std::pin::Pin;
+    use std::ptr;
+    use std::task::{Context, Poll};
+
+    use futures::task::noop_waker_ref;
+
+    use crate::utils::map_future;
+
+    struct DropTracker<'a>(&'a Cell<usize>);
+
+    impl Drop for DropTracker<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    struct PinnedFuture<'a> {
+        address: Cell<*const ()>,
+        _tracker: DropTracker<'a>,
+        _pin: PhantomPinned,
+    }
+
+    impl Future for PinnedFuture<'_> {
+        type Output = usize;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<usize> {
+            let this = self.as_ref().get_ref();
+            let address = ptr::from_ref(this).cast();
+            if this.address.get().is_null() {
+                this.address.set(address);
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                assert_eq!(this.address.get(), address);
+                Poll::Ready(7)
+            }
+        }
+    }
+
+    #[test]
+    fn pinning_and_cancellation() {
+        let inner_drops = Cell::new(0);
+        let mapper_drops = Cell::new(0);
+        let called = Cell::new(false);
+        let mut context = Context::from_waker(noop_waker_ref());
+        for cancel in [false, true] {
+            let tracker = DropTracker(&mapper_drops);
+            let called = &called;
+            let mut future = Box::pin(map_future(
+                PinnedFuture {
+                    address: Cell::new(ptr::null()),
+                    _tracker: DropTracker(&inner_drops),
+                    _pin: PhantomPinned,
+                },
+                move |output| {
+                    called.set(true);
+                    drop(tracker);
+                    output + 1
+                },
+            ));
+            called.set(false);
+            assert!(future.as_mut().poll(&mut context).is_pending());
+            assert!(!called.get());
+            if !cancel {
+                assert_eq!(future.as_mut().poll(&mut context), Poll::Ready(8));
+                assert!(called.get());
+            }
+            drop(future);
+            assert_eq!(inner_drops.get(), if cancel { 2 } else { 1 });
+            assert_eq!(mapper_drops.get(), inner_drops.get());
+            assert_eq!(called.get(), !cancel);
+        }
+    }
+}
+
 mod common {
     use std::hash::{Hash, Hasher};
     use std::sync::atomic::AtomicUsize;
@@ -76,13 +155,13 @@ mod hashmap {
     use tokio::sync::Barrier as AsyncBarrier;
 
     use super::common::{EqTest, MaybeEq, R};
-    use crate::HashMap;
     use crate::data_block::DataBlock;
     use crate::hash_map::{self, Entry, ReplaceResult, Reserve};
     use crate::hash_table::HashTable;
     use crate::hash_table::bucket::{BUCKET_LEN, MAP, Writer};
     use crate::hash_table::bucket_array::BucketArray;
     use crate::utils::AsyncGuard;
+    use crate::{HashCache, HashIndex, HashMap, HashSet, TreeIndex};
     use sdd::AtomicRaw;
 
     static_assertions::assert_eq_size!(DataBlock<u8, u64, 32>, [u64; 36]);
@@ -178,64 +257,381 @@ mod hashmap {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn future_size() {
-        // Small type.
-        {
-            let limit = 504; // Includes 16 bytes for cancellation-safe resize cleanup; in v2, 104.
-            let hashmap: HashMap<(), ()> = HashMap::default();
-            let get_size = size_of_val(&hashmap.get_async(&()));
-            assert!(get_size <= limit + 24, "{get_size}");
-            let contains_size = size_of_val(&hashmap.contains_async(&()));
-            assert!(contains_size <= limit + 16, "{contains_size}");
-            let insert_size = size_of_val(&hashmap.insert_async((), ()));
-            assert!(insert_size <= limit, "{insert_size}");
-            let entry_size = size_of_val(&hashmap.entry_async(()));
-            assert!(entry_size <= limit + 8, "{entry_size}");
-            let read_size = size_of_val(&hashmap.read_async(&(), |(), ()| {}));
-            assert!(read_size <= limit + 16, "{read_size}");
-            let remove_size = size_of_val(&hashmap.remove_async(&()));
-            assert!(remove_size <= limit + 48, "{remove_size}");
-            let iter_size = size_of_val(&hashmap.iter_async(|(), ()| true));
-            assert!(iter_size <= limit + 40, "{iter_size}");
+        let hashmap_small = HashMap::<(), ()>::default();
+        let hashmap = HashMap::<u64, u64>::default();
+        let hashmap_large = HashMap::<Vec<usize>, [u64; 32]>::default();
+        let hashindex = HashIndex::<u64, u64>::default();
+        let hashcache = HashCache::<u64, u64>::default();
+        let hashset = HashSet::<u64>::default();
+        let treeindex_small = TreeIndex::<(), ()>::default();
+        let treeindex = TreeIndex::<u64, u64>::default();
+        let treeindex_large = TreeIndex::<Vec<usize>, [u64; 32]>::default();
+        for (name, size, limit) in [
+            (
+                "HashMap<()>::get",
+                size_of_val(&hashmap_small.get_async(&())),
+                520,
+            ),
+            (
+                "HashMap<()>::contains",
+                size_of_val(&hashmap_small.contains_async(&())),
+                488,
+            ),
+            (
+                "HashMap<()>::insert",
+                size_of_val(&hashmap_small.insert_async((), ())),
+                496,
+            ),
+            (
+                "HashMap<()>::entry",
+                size_of_val(&hashmap_small.entry_async(())),
+                504,
+            ),
+            (
+                "HashMap<()>::read",
+                size_of_val(&hashmap_small.read_async(&(), |(), ()| {})),
+                480,
+            ),
+            (
+                "HashMap<()>::remove",
+                size_of_val(&hashmap_small.remove_async(&())),
+                520,
+            ),
+            (
+                "HashMap<()>::iter",
+                size_of_val(&hashmap_small.iter_async(|(), ()| true)),
+                472,
+            ),
+            (
+                "HashMap<u64>::get",
+                size_of_val(&hashmap.get_async(&0)),
+                520,
+            ),
+            (
+                "HashMap<u64>::contains",
+                size_of_val(&hashmap.contains_async(&0)),
+                488,
+            ),
+            (
+                "HashMap<u64>::insert",
+                size_of_val(&hashmap.insert_async(0, 0)),
+                528,
+            ),
+            (
+                "HashMap<u64>::entry",
+                size_of_val(&hashmap.entry_async(0)),
+                520,
+            ),
+            (
+                "HashMap<u64>::read",
+                size_of_val(&hashmap.read_async(&0, |_, _| {})),
+                480,
+            ),
+            (
+                "HashMap<u64>::remove",
+                size_of_val(&hashmap.remove_async(&0)),
+                520,
+            ),
+            (
+                "HashMap<u64>::iter",
+                size_of_val(&hashmap.iter_async(|_, _| true)),
+                472,
+            ),
+            (
+                "HashMap<large>::get",
+                size_of_val(&hashmap_large.get_async(&vec![])),
+                520,
+            ),
+            (
+                "HashMap<large>::contains",
+                size_of_val(&hashmap_large.contains_async(&vec![])),
+                488,
+            ),
+            (
+                "HashMap<large>::insert",
+                size_of_val(&hashmap_large.insert_async(vec![], [0; 32])),
+                1056,
+            ),
+            (
+                "HashMap<large>::entry",
+                size_of_val(&hashmap_large.entry_async(vec![])),
+                552,
+            ),
+            (
+                "HashMap<large>::read",
+                size_of_val(&hashmap_large.read_async(&vec![], |_, _| {})),
+                480,
+            ),
+            (
+                "HashMap<large>::remove",
+                size_of_val(&hashmap_large.remove_async(&vec![])),
+                520,
+            ),
+            (
+                "HashMap<large>::iter",
+                size_of_val(&hashmap_large.iter_async(|_, _| true)),
+                472,
+            ),
+            ("HashIndex::get", size_of_val(&hashindex.get_async(&0)), 520),
+            (
+                "HashIndex::insert",
+                size_of_val(&hashindex.insert_async(0, 0)),
+                528,
+            ),
+            (
+                "HashIndex::entry",
+                size_of_val(&hashindex.entry_async(0)),
+                520,
+            ),
+            (
+                "HashIndex::read",
+                size_of_val(&hashindex.read_async(&0, |_, _| {})),
+                504,
+            ),
+            (
+                "HashIndex::remove",
+                size_of_val(&hashindex.remove_async(&0)),
+                520,
+            ),
+            (
+                "HashIndex::iter",
+                size_of_val(&hashindex.iter_async(|_, _| true)),
+                472,
+            ),
+            ("HashCache::get", size_of_val(&hashcache.get_async(&0)), 520),
+            (
+                "HashCache::put",
+                size_of_val(&hashcache.put_async(0, 0)),
+                528,
+            ),
+            (
+                "HashCache::entry",
+                size_of_val(&hashcache.entry_async(0)),
+                520,
+            ),
+            (
+                "HashCache::contains",
+                size_of_val(&hashcache.contains_async(&0)),
+                488,
+            ),
+            (
+                "HashCache::read",
+                size_of_val(&hashcache.read_async(&0, |_, _| {})),
+                480,
+            ),
+            (
+                "HashCache::remove",
+                size_of_val(&hashcache.remove_async(&0)),
+                520,
+            ),
+            (
+                "HashCache::iter",
+                size_of_val(&hashcache.iter_async(|_, _| true)),
+                472,
+            ),
+            (
+                "HashSet::insert",
+                size_of_val(&hashset.insert_async(0)),
+                520,
+            ),
+            (
+                "HashSet::read",
+                size_of_val(&hashset.read_async(&0, |_| {})),
+                480,
+            ),
+            (
+                "HashSet::contains",
+                size_of_val(&hashset.contains_async(&0)),
+                488,
+            ),
+            (
+                "HashSet::remove",
+                size_of_val(&hashset.remove_async(&0)),
+                528,
+            ),
+            (
+                "HashSet::remove_if",
+                size_of_val(&hashset.remove_if_async(&0, || true)),
+                528,
+            ),
+            (
+                "HashSet::iter",
+                size_of_val(&hashset.iter_async(|_| true)),
+                472,
+            ),
+            (
+                "HashSet::retain",
+                size_of_val(&hashset.retain_async(|_| true)),
+                568,
+            ),
+            ("HashSet::clear", size_of_val(&hashset.clear_async()), 584),
+            (
+                "TreeIndex<()>::insert",
+                size_of_val(&treeindex_small.insert_async((), ())),
+                208,
+            ),
+            (
+                "TreeIndex<()>::upsert",
+                size_of_val(&treeindex_small.upsert_async((), ())),
+                208,
+            ),
+            (
+                "TreeIndex<()>::remove",
+                size_of_val(&treeindex_small.remove_async(&())),
+                224,
+            ),
+            (
+                "TreeIndex<()>::remove_if",
+                size_of_val(&treeindex_small.remove_if_async(&(), |()| true)),
+                224,
+            ),
+            (
+                "TreeIndex<()>::read",
+                size_of_val(&treeindex_small.read_async(&(), |(), ()| {})),
+                224,
+            ),
+            (
+                "TreeIndex<()>::remove_range",
+                size_of_val(&treeindex_small.remove_range_async(()..())),
+                208,
+            ),
+            (
+                "TreeIndex<u64>::insert",
+                size_of_val(&treeindex.insert_async(0, 0)),
+                240,
+            ),
+            (
+                "TreeIndex<u64>::upsert",
+                size_of_val(&treeindex.upsert_async(0, 0)),
+                240,
+            ),
+            (
+                "TreeIndex<u64>::remove",
+                size_of_val(&treeindex.remove_async(&0)),
+                224,
+            ),
+            (
+                "TreeIndex<u64>::remove_if",
+                size_of_val(&treeindex.remove_if_async(&0, |_| true)),
+                224,
+            ),
+            (
+                "TreeIndex<u64>::read",
+                size_of_val(&treeindex.read_async(&0, |_, _| {})),
+                224,
+            ),
+            (
+                "TreeIndex<u64>::remove_range",
+                size_of_val(&treeindex.remove_range_async(0u64..10)),
+                240,
+            ),
+            (
+                "TreeIndex<large>::insert",
+                size_of_val(&treeindex_large.insert_async(vec![], [0; 32])),
+                768,
+            ),
+            (
+                "TreeIndex<large>::upsert",
+                size_of_val(&treeindex_large.upsert_async(vec![], [0; 32])),
+                768,
+            ),
+            (
+                "TreeIndex<large>::remove",
+                size_of_val(&treeindex_large.remove_async(&vec![])),
+                224,
+            ),
+            (
+                "TreeIndex<large>::remove_if",
+                size_of_val(&treeindex_large.remove_if_async(&vec![], |_| true)),
+                224,
+            ),
+            (
+                "TreeIndex<large>::read",
+                size_of_val(&treeindex_large.read_async(&vec![], |_, _| {})),
+                224,
+            ),
+            (
+                "TreeIndex<large>::remove_range",
+                size_of_val(&treeindex_large.remove_range_async(vec![]..vec![1])),
+                304,
+            ),
+        ] {
+            assert!(size <= limit, "{name}: {size} > {limit}");
         }
-        // Medium type.
-        {
-            let limit = 496 + 2 * size_of::<(u64, u64)>(); // In v2, 104 + 2 * size_of::<(u64, u64)>.
-            let hashmap: HashMap<u64, u64> = HashMap::default();
-            let get_size = size_of_val(&hashmap.get_async(&0));
-            assert!(get_size <= limit, "{get_size}");
-            let contains_size = size_of_val(&hashmap.contains_async(&0));
-            assert!(contains_size <= limit, "{contains_size}");
-            let insert_size = size_of_val(&hashmap.insert_async(0, 0));
-            assert!(insert_size <= limit + 8, "{insert_size}");
-            let entry_size = size_of_val(&hashmap.entry_async(0));
-            assert!(entry_size <= limit, "{entry_size}");
-            let read_size = size_of_val(&hashmap.read_async(&0, |_, _| {}));
-            assert!(read_size <= limit, "{read_size}");
-            let remove_size = size_of_val(&hashmap.remove_async(&0));
-            assert!(remove_size <= limit + 24, "{remove_size}");
-            let iter_size = size_of_val(&hashmap.iter_async(|_, _| true));
-            assert!(iter_size <= limit + 8, "{iter_size}");
+    }
+
+    #[tokio::test]
+    async fn async_iteration_result() {
+        let map = HashMap::<u64, u64>::default();
+        let cache = HashCache::<u64, u64>::default();
+        let index = HashIndex::<u64, u64>::default();
+        let set = HashSet::<u64>::default();
+        assert!(map.iter_async(|_, _| false).await);
+        assert!(cache.iter_async(|_, _| false).await);
+        assert!(index.iter_async(|_, _| false).await);
+        assert!(set.iter_async(|_| false).await);
+        for key in 0..2 {
+            assert!(map.insert_sync(key, key).is_ok());
+            assert!(cache.put_sync(key, key).is_ok());
+            assert!(index.insert_sync(key, key).is_ok());
+            assert!(set.insert_sync(key).is_ok());
         }
-        {
-            type Large = [u64; 32];
-            let limit = 496 + 2 * size_of::<(Vec<usize>, Large)>(); // In v2, 104 + 2 * size_of::<(Vec<usize>, Large)>.
-            let hashmap: HashMap<Vec<usize>, Large> = HashMap::default();
-            let get_size = size_of_val(&hashmap.get_async(&vec![]));
-            assert!(get_size <= limit, "{get_size}");
-            let contains_size = size_of_val(&hashmap.contains_async(&vec![]));
-            assert!(contains_size <= limit + 16, "{contains_size}");
-            let insert_size = size_of_val(&hashmap.insert_async(vec![], [0; 32]));
-            assert!(insert_size <= limit + 8, "{insert_size}");
-            let entry_size = size_of_val(&hashmap.entry_async(vec![]));
-            assert!(entry_size <= limit, "{entry_size}");
-            let read_size = size_of_val(&hashmap.read_async(&vec![], |_, _| {}));
-            assert!(read_size <= limit, "{read_size}");
-            let remove_size = size_of_val(&hashmap.remove_async(&vec![]));
-            assert!(remove_size <= limit, "{remove_size}");
-            let iter_size = size_of_val(&hashmap.iter_async(|_, _| true));
-            assert!(iter_size <= limit, "{iter_size}");
-        }
+        let mut counts = [0; 4];
+        let stopped = [
+            map.iter_async(|_, _| {
+                counts[0] += 1;
+                false
+            })
+            .await,
+            cache
+                .iter_async(|_, _| {
+                    counts[1] += 1;
+                    false
+                })
+                .await,
+            index
+                .iter_async(|_, _| {
+                    counts[2] += 1;
+                    false
+                })
+                .await,
+            set.iter_async(|_| {
+                counts[3] += 1;
+                false
+            })
+            .await,
+        ];
+        assert_eq!(stopped, [false; 4]);
+        assert_eq!(counts, [1; 4]);
+        counts.fill(0);
+        let completed = [
+            map.iter_async(|_, _| {
+                counts[0] += 1;
+                true
+            })
+            .await,
+            cache
+                .iter_async(|_, _| {
+                    counts[1] += 1;
+                    true
+                })
+                .await,
+            index
+                .iter_async(|_, _| {
+                    counts[2] += 1;
+                    true
+                })
+                .await,
+            set.iter_async(|_| {
+                counts[3] += 1;
+                true
+            })
+            .await,
+        ];
+        assert_eq!(completed, [true; 4]);
+        assert_eq!(counts, [2; 4]);
     }
 
     #[test]
@@ -2087,6 +2483,8 @@ mod hashindex {
 }
 
 mod hashset {
+    use std::cell::Cell;
+    use std::future::Future;
     use std::panic::UnwindSafe;
     use std::rc::Rc;
 
@@ -2096,6 +2494,63 @@ mod hashset {
     static_assertions::assert_not_impl_any!(HashSet<Rc<String>>: Send, Sync);
     static_assertions::assert_impl_all!(HashSet<String>: Send, Sync, UnwindSafe);
     static_assertions::assert_not_impl_any!(HashSet<*const String>: Send, Sync);
+
+    fn send_future<F: Future + Send>(future: F) -> F {
+        future
+    }
+
+    #[tokio::test]
+    async fn async_wrappers() {
+        let set = HashSet::<String>::default();
+        let insertion = send_future(set.insert_async("a".to_owned()));
+        assert!(!set.contains_sync("a"));
+        assert_eq!(insertion.await, Ok(()));
+        assert_eq!(
+            send_future(set.insert_async("a".to_owned())).await,
+            Err("a".to_owned())
+        );
+        assert!(send_future(set.contains_async("a")).await);
+        assert!(!send_future(set.contains_async("missing")).await);
+
+        let called = Cell::new(false);
+        let read = set.read_async("a", |key| {
+            called.set(true);
+            key.len()
+        });
+        assert!(!called.get());
+        assert_eq!(read.await, Some(1));
+        assert!(called.get());
+        called.set(false);
+        assert_eq!(set.read_async("missing", |_| called.set(true)).await, None);
+        assert!(!called.get());
+        assert_eq!(send_future(set.remove_if_async("a", || false)).await, None);
+        assert_eq!(
+            send_future(set.remove_if_async("a", || true)).await,
+            Some("a".to_owned())
+        );
+        assert_eq!(send_future(set.remove_async("missing")).await, None);
+
+        assert!(send_future(set.insert_async("a".to_owned())).await.is_ok());
+        assert!(send_future(set.insert_async("b".to_owned())).await.is_ok());
+        let mut visited = 0;
+        assert!(
+            set.iter_async(|_| {
+                visited += 1;
+                true
+            })
+            .await
+        );
+        assert_eq!(visited, 2);
+        send_future(set.retain_async(|key| key == "a")).await;
+        assert_eq!(
+            send_future(set.remove_async("a")).await,
+            Some("a".to_owned())
+        );
+        assert!(set.is_empty());
+        assert!(set.insert_async("c".to_owned()).await.is_ok());
+        send_future(set.clear_async()).await;
+        assert!(set.is_empty());
+    }
 
     #[test]
     fn equivalent() {

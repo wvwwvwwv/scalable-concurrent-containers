@@ -2,6 +2,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::fmt::{self, Debug};
+use std::future::Future;
 use std::hash::{BuildHasher, Hash};
 use std::mem::replace;
 use std::ops::{Deref, DerefMut, RangeInclusive};
@@ -18,7 +19,7 @@ use super::hash_table::bucket_array::BucketArray;
 use super::hash_table::{
     HashTable, LockedBucket, num_entries_from_hint, table_capacity_from_num_entries,
 };
-use super::utils::{drop_in_place, fake_ref};
+use super::utils::{drop_in_place, fake_ref, map_future};
 use super::{Equivalent, Guard};
 
 /// Scalable asynchronous/concurrent hash map.
@@ -846,11 +847,11 @@ where
     /// let future_remove = hashmap.remove_async(&11);
     /// ```
     #[inline]
-    pub async fn remove_async<Q>(&self, key: &Q) -> Option<(K, V)>
+    pub fn remove_async<Q>(&self, key: &Q) -> impl Future<Output = Option<(K, V)>>
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.remove_if_async(key, |_| true).await
+        self.remove_if_async(key, |_| true)
     }
 
     /// Removes a key-value pair if the key exists.
@@ -1029,11 +1030,15 @@ where
     /// let future_read = hashmap.read_async(&11, |_, v| *v);
     /// ```
     #[inline]
-    pub async fn read_async<Q, R, F: FnOnce(&K, &V) -> R>(&self, key: &Q, reader: F) -> Option<R>
+    pub fn read_async<Q, R, F: FnOnce(&K, &V) -> R>(
+        &self,
+        key: &Q,
+        reader: F,
+    ) -> impl Future<Output = Option<R>>
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.reader_async(key, reader).await
+        self.reader_async(key, reader)
     }
 
     /// Reads a key-value pair.
@@ -1071,11 +1076,11 @@ where
     /// let future_contains = hashmap.contains_async(&1);
     /// ```
     #[inline]
-    pub async fn contains_async<Q>(&self, key: &Q) -> bool
+    pub fn contains_async<Q>(&self, key: &Q) -> impl Future<Output = bool>
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.reader_async(key, |_, _| ()).await.is_some()
+        map_future(self.reader_async(key, |_, _| ()), |result| result.is_some())
     }
 
     /// Returns `true` if the [`HashMap`] contains a value for the specified key.
@@ -1120,20 +1125,16 @@ where
     /// };
     /// ```
     #[inline]
-    pub async fn iter_async<F: FnMut(&K, &V) -> bool>(&self, mut f: F) -> bool {
-        let mut result = true;
-        self.for_each_reader_async(|reader, data_block| {
+    pub fn iter_async<F: FnMut(&K, &V) -> bool>(&self, mut f: F) -> impl Future<Output = bool> {
+        self.for_each_reader_async(move |reader, data_block| {
             let mut entry_ptr = EntryPtr::null();
             while entry_ptr.find_next(&reader) {
                 if !f(entry_ptr.key(data_block), entry_ptr.val(data_block)) {
-                    result = false;
                     return false;
                 }
             }
             true
         })
-        .await;
-        result
     }
 
     /// Iterates over entries synchronously for reading.

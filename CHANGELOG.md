@@ -9,6 +9,7 @@
 * Add zero-sized type handling to `Hash*` containers.
 * Add `FromIterator` to `TreeIndex`.
 * More robust user-code panic handling.
+* Optimize `Future` sizes.
 
 ## 3.8.8
 

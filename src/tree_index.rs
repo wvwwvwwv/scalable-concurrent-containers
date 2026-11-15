@@ -6,6 +6,7 @@ mod leaf_node;
 mod node;
 
 use std::fmt;
+use std::future::Future;
 use std::iter::FusedIterator;
 use std::marker::PhantomData;
 use std::ops::Bound::{Excluded, Included, Unbounded};
@@ -439,11 +440,11 @@ where
     /// let future_remove = treeindex.remove_async(&1);
     /// ```
     #[inline]
-    pub async fn remove_async<Q>(&self, key: &Q) -> bool
+    pub fn remove_async<Q>(&self, key: &Q) -> impl Future<Output = bool>
     where
         Q: Comparable<K> + ?Sized,
     {
-        self.remove_if_async(key, |_| true).await
+        self.remove_if_async(key, |_| true)
     }
 
     /// Removes a key-value pair.

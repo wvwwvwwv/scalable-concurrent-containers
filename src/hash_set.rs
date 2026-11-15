@@ -4,12 +4,14 @@
 
 use std::collections::hash_map::RandomState;
 use std::fmt::{self, Debug};
+use std::future::Future;
 use std::hash::{BuildHasher, Hash};
 use std::mem::swap;
 use std::ops::{Deref, RangeInclusive};
 
 use super::hash_map;
 use super::hash_table::{HashTable, num_entries_from_hint};
+use super::utils::map_future;
 use super::{Equivalent, HashMap};
 
 /// Scalable asynchronous/concurrent hash set.
@@ -245,8 +247,10 @@ where
     /// let future_insert = hashset.insert_async(11);
     /// ```
     #[inline]
-    pub async fn insert_async(&self, key: K) -> Result<(), K> {
-        self.map.insert_async(key, ()).await.map_err(|(k, ())| k)
+    pub fn insert_async(&self, key: K) -> impl Future<Output = Result<(), K>> {
+        map_future(self.map.insert_async(key, ()), |result| {
+            result.map_err(|(k, ())| k)
+        })
     }
 
     /// Inserts a key into the [`HashSet`].
@@ -391,14 +395,13 @@ where
     /// let future_remove = hashset.remove_async(&11);
     /// ```
     #[inline]
-    pub async fn remove_async<Q>(&self, key: &Q) -> Option<K>
+    pub fn remove_async<Q>(&self, key: &Q) -> impl Future<Output = Option<K>>
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.map
-            .remove_if_async(key, |()| true)
-            .await
-            .map(|(k, ())| k)
+        map_future(self.map.remove_if_async(key, |()| true), |result| {
+            result.map(|(k, ())| k)
+        })
     }
 
     /// Removes a key if the key exists.
@@ -438,14 +441,18 @@ where
     /// let future_remove = hashset.remove_if_async(&11, || true);
     /// ```
     #[inline]
-    pub async fn remove_if_async<Q, F: FnOnce() -> bool>(&self, key: &Q, condition: F) -> Option<K>
+    pub fn remove_if_async<Q, F: FnOnce() -> bool>(
+        &self,
+        key: &Q,
+        condition: F,
+    ) -> impl Future<Output = Option<K>>
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.map
-            .remove_if_async(key, |()| condition())
-            .await
-            .map(|(k, ())| k)
+        map_future(
+            self.map.remove_if_async(key, move |()| condition()),
+            |result| result.map(|(k, ())| k),
+        )
     }
 
     /// Removes a key if the key exists and the given condition is met.
@@ -487,11 +494,15 @@ where
     /// let future_read = hashset.read_async(&11, |k| *k);
     /// ```
     #[inline]
-    pub async fn read_async<Q, R, F: FnOnce(&K) -> R>(&self, key: &Q, reader: F) -> Option<R>
+    pub fn read_async<Q, R, F: FnOnce(&K) -> R>(
+        &self,
+        key: &Q,
+        reader: F,
+    ) -> impl Future<Output = Option<R>>
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.map.read_async(key, |k, ()| reader(k)).await
+        self.map.read_async(key, move |k, ()| reader(k))
     }
 
     /// Reads a key.
@@ -529,11 +540,11 @@ where
     /// let future_contains = hashset.contains_async(&1);
     /// ```
     #[inline]
-    pub async fn contains_async<Q>(&self, key: &Q) -> bool
+    pub fn contains_async<Q>(&self, key: &Q) -> impl Future<Output = bool>
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        self.map.contains_async(key).await
+        self.map.contains_async(key)
     }
 
     /// Returns `true` if the [`HashSet`] contains the specified key.
@@ -578,8 +589,8 @@ where
     /// };
     /// ```
     #[inline]
-    pub async fn iter_async<F: FnMut(&K) -> bool>(&self, mut f: F) -> bool {
-        self.map.iter_async(|k, ()| f(k)).await
+    pub fn iter_async<F: FnMut(&K) -> bool>(&self, mut f: F) -> impl Future<Output = bool> {
+        self.map.iter_async(move |k, ()| f(k))
     }
 
     /// Iterates over entries synchronously for reading.
@@ -692,8 +703,8 @@ where
     /// let future_retain = hashset.retain_async(|k| *k == 1);
     /// ```
     #[inline]
-    pub async fn retain_async<F: FnMut(&K) -> bool>(&self, mut filter: F) {
-        self.map.retain_async(|k, ()| filter(k)).await;
+    pub fn retain_async<F: FnMut(&K) -> bool>(&self, mut filter: F) -> impl Future<Output = ()> {
+        self.map.retain_async(move |k, ()| filter(k))
     }
 
     /// Retains keys that satisfy the given predicate.
@@ -738,8 +749,8 @@ where
     /// let future_clear = hashset.clear_async();
     /// ```
     #[inline]
-    pub async fn clear_async(&self) {
-        self.map.clear_async().await;
+    pub fn clear_async(&self) -> impl Future<Output = ()> {
+        self.map.clear_async()
     }
 
     /// Clears the [`HashSet`] by removing all keys.

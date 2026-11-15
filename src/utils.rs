@@ -1,4 +1,5 @@
 use std::cell::UnsafeCell;
+use std::future::Future;
 use std::hint::unreachable_unchecked;
 use std::mem::needs_drop;
 use std::pin::{Pin, pin};
@@ -21,6 +22,43 @@ use crate::Guard;
 pub(crate) struct AsyncGuard {
     /// [`Guard`] that can be dropped without invalidating any references.
     guard: UnsafeCell<Option<Guard>>,
+}
+
+/// Maps a future's output without a second async frame holding its initial arguments.
+#[inline]
+pub(crate) fn map_future<F: Future, M: FnOnce(F::Output) -> R, R>(
+    future: F,
+    mapper: M,
+) -> impl Future<Output = R> {
+    MapFuture {
+        future,
+        mapper: Some(mapper),
+    }
+}
+
+struct MapFuture<F, M> {
+    future: F,
+    mapper: Option<M>,
+}
+
+impl<F: Future, M: FnOnce(F::Output) -> R, R> Future for MapFuture<F, M> {
+    type Output = R;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
+        // SAFETY: `future` is structurally pinned: it is never moved or exposed unpinned.
+        // `mapper` is not structurally pinned and is taken only after `future` completes.
+        let this = unsafe { self.get_unchecked_mut() };
+        let future = unsafe { Pin::new_unchecked(&mut this.future) };
+        match future.poll(cx) {
+            Poll::Ready(output) => {
+                Poll::Ready(this.mapper.take().expect("future already completed")(
+                    output,
+                ))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
 }
 
 pub(crate) struct AsyncPager {
