@@ -56,6 +56,7 @@ mod common {
 
 mod hashmap {
     use std::collections::BTreeSet;
+    use std::future::Future;
     use std::hash::{Hash, Hasher};
     use std::mem::size_of;
     use std::panic::{RefUnwindSafe, UnwindSafe};
@@ -63,10 +64,12 @@ mod hashmap {
     use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
     use std::sync::atomic::{AtomicU64, AtomicUsize};
     use std::sync::{Arc, Barrier};
+    use std::task::Context;
     use std::thread;
     use std::time::Duration;
 
     use futures::future::join_all;
+    use futures::task::noop_waker_ref;
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
@@ -76,8 +79,11 @@ mod hashmap {
     use crate::HashMap;
     use crate::data_block::DataBlock;
     use crate::hash_map::{self, Entry, ReplaceResult, Reserve};
-    use crate::hash_table::bucket::{MAP, Writer};
+    use crate::hash_table::HashTable;
+    use crate::hash_table::bucket::{BUCKET_LEN, MAP, Writer};
+    use crate::hash_table::bucket_array::BucketArray;
     use crate::utils::AsyncGuard;
+    use sdd::AtomicRaw;
 
     static_assertions::assert_eq_size!(DataBlock<u8, u64, 32>, [u64; 36]);
     static_assertions::assert_eq_size!(Option<Writer<usize, usize, (), MAP>>, usize);
@@ -145,10 +151,37 @@ mod hashmap {
     }
 
     #[test]
+    fn relocate_bucket_async_cancellation() {
+        // Cancel while waiting for each of four target buckets during growth.
+        for blocked_index in 0..4 {
+            let map = HashMap::<usize, usize>::default();
+            let old =
+                BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
+            let current =
+                BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 8, AtomicRaw::null());
+            let old_writer = Writer::lock_sync(old.bucket(0)).unwrap();
+            old_writer.insert(old.data_block(0), 0, (0, 0));
+            let blocker = Writer::lock_sync(current.bucket(blocked_index)).unwrap();
+            let async_guard = AsyncGuard::default();
+            let mut future =
+                Box::pin(map.relocate_bucket_async(&current, &old, 0, old_writer, &async_guard));
+            let mut context = Context::from_waker(noop_waker_ref());
+            assert!(future.as_mut().poll(&mut context).is_pending());
+            drop(future);
+            drop(blocker);
+
+            assert!(Writer::try_lock(old.bucket(0)).unwrap().is_some());
+            for i in 0..4 {
+                assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
+            }
+        }
+    }
+
+    #[test]
     fn future_size() {
         // Small type.
         {
-            let limit = 488; // In v2, 104.
+            let limit = 504; // Includes 16 bytes for cancellation-safe resize cleanup; in v2, 104.
             let hashmap: HashMap<(), ()> = HashMap::default();
             let get_size = size_of_val(&hashmap.get_async(&()));
             assert!(get_size <= limit + 24, "{get_size}");
@@ -167,7 +200,7 @@ mod hashmap {
         }
         // Medium type.
         {
-            let limit = 480 + 2 * size_of::<(u64, u64)>(); // In v2, 104 + 2 * size_of::<(u64, u64)>.
+            let limit = 496 + 2 * size_of::<(u64, u64)>(); // In v2, 104 + 2 * size_of::<(u64, u64)>.
             let hashmap: HashMap<u64, u64> = HashMap::default();
             let get_size = size_of_val(&hashmap.get_async(&0));
             assert!(get_size <= limit, "{get_size}");
@@ -186,7 +219,7 @@ mod hashmap {
         }
         {
             type Large = [u64; 32];
-            let limit = 480 + 2 * size_of::<(Vec<usize>, Large)>(); // In v2, 104 + 2 * size_of::<(Vec<usize>, Large)>.
+            let limit = 496 + 2 * size_of::<(Vec<usize>, Large)>(); // In v2, 104 + 2 * size_of::<(Vec<usize>, Large)>.
             let hashmap: HashMap<Vec<usize>, Large> = HashMap::default();
             let get_size = size_of_val(&hashmap.get_async(&vec![]));
             assert!(get_size <= limit, "{get_size}");

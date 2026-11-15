@@ -931,29 +931,29 @@ where
         // Lock the target buckets.
         let (target_index, end_target_index) =
             from_index_to_range(old_array.len(), current_array.len(), old_index);
-        for i in target_index..end_target_index {
-            let writer =
-                unwrap_unchecked(Writer::lock_async(current_array.bucket(i), async_guard).await);
-            forget(writer);
-        }
-
-        // It may seem inefficient to reevaluate the same values, but it is beneficial for reducing
-        // the `Future` size.
-        let Some(old_array) = current_array.linked_array(async_guard.guard()) else {
-            return;
-        };
-        let (target_index, end_target_index) =
-            from_index_to_range(old_array.len(), current_array.len(), old_index);
-        let unlock = ExitGuard::new(
-            (current_array, target_index, end_target_index),
+        let mut unlock = ExitGuard::new(
+            (current_array, target_index, target_index),
             #[inline]
             |(current_array, target_index, end_target_index)| {
+                // Keep the array alive while releasing the acquired locks, including on cancellation.
+                async_guard.guard();
                 for i in target_index..end_target_index {
                     let writer = Writer::from_bucket(current_array.bucket(i));
                     drop(writer);
                 }
             },
         );
+        while unlock.2 < end_target_index {
+            let writer =
+                unwrap_unchecked(Writer::lock_async(unlock.0.bucket(unlock.2), async_guard).await);
+            unlock.2 += 1;
+            forget(writer);
+        }
+
+        // Reload the old array after awaiting, since the async guard may have been reset.
+        let Some(old_array) = current_array.linked_array(async_guard.guard()) else {
+            return;
+        };
 
         self.relocate_bucket(unlock.0, unlock.1, old_array, old_index, &old_writer);
         drop(unlock);
