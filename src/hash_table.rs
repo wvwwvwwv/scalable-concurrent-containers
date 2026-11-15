@@ -570,7 +570,7 @@ where
                 if let Some(reader) =
                     Reader::lock_async(current_array.bucket(start_index), &async_guard).await
                 {
-                    if start_index % BUCKET_LEN * 2 == BUCKET_LEN - 1 {
+                    if should_refresh_guard(start_index) {
                         // Reset the guard for the global epoch to advance.
                         async_guard.reset();
                     }
@@ -627,7 +627,7 @@ where
 
                 let bucket = current_array.bucket(index);
                 if let Some(reader) = Reader::lock_sync(bucket) {
-                    if start_index % BUCKET_LEN * 2 == BUCKET_LEN - 1 {
+                    if should_refresh_guard(start_index) {
                         // Reset the guard for the global epoch to advance.
                         drop(snapshot(&guard));
                         forget(Guard::new());
@@ -691,7 +691,7 @@ where
                 if let Some(writer) =
                     Writer::lock_async(current_array.bucket(start_index), &async_guard).await
                 {
-                    if start_index % BUCKET_LEN * 2 == BUCKET_LEN - 1 {
+                    if should_refresh_guard(start_index) {
                         // Reset the guard for the global epoch to advance.
                         async_guard.reset();
                     }
@@ -763,7 +763,7 @@ where
 
                 let bucket = current_array.bucket(bucket_index);
                 if let Some(writer) = Writer::lock_sync(bucket) {
-                    if start_index % BUCKET_LEN * 2 == BUCKET_LEN - 1 {
+                    if should_refresh_guard(start_index) {
                         // Reset the guard for the global epoch to advance.
                         drop(snapshot(&guard));
                         forget(Guard::new());
@@ -1743,6 +1743,12 @@ pub(super) fn table_capacity_from_num_entries(num_entries: usize) -> usize {
     ((num_entries.min(1_usize << (usize::BITS - 2)) / 4) * 5)
         .next_power_of_two()
         .min(1_usize << (usize::BITS - 2))
+}
+
+/// Returns `true` at the end of each group of twice the bucket length.
+#[inline]
+const fn should_refresh_guard(bucket_index: usize) -> bool {
+    bucket_index % (BUCKET_LEN * 2) == BUCKET_LEN * 2 - 1
 }
 
 /// For the given index in the current array, calculate the respective range in the old array.

@@ -233,7 +233,7 @@ mod hashmap {
     fn relocate_bucket_async_cancellation() {
         // Cancel while waiting for each of four target buckets during growth.
         for blocked_index in 0..4 {
-            let map = HashMap::<usize, usize>::default();
+            let hashmap = HashMap::<usize, usize>::default();
             let old =
                 BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
             let current =
@@ -242,8 +242,13 @@ mod hashmap {
             old_writer.insert(old.data_block(0), 0, (0, 0));
             let blocker = Writer::lock_sync(current.bucket(blocked_index)).unwrap();
             let async_guard = AsyncGuard::default();
-            let mut future =
-                Box::pin(map.relocate_bucket_async(&current, &old, 0, old_writer, &async_guard));
+            let mut future = Box::pin(hashmap.relocate_bucket_async(
+                &current,
+                &old,
+                0,
+                old_writer,
+                &async_guard,
+            ));
             let mut context = Context::from_waker(noop_waker_ref());
             assert!(future.as_mut().poll(&mut context).is_pending());
             drop(future);
@@ -564,71 +569,75 @@ mod hashmap {
 
     #[tokio::test]
     async fn async_iteration_result() {
-        let map = HashMap::<u64, u64>::default();
-        let cache = HashCache::<u64, u64>::default();
-        let index = HashIndex::<u64, u64>::default();
-        let set = HashSet::<u64>::default();
-        assert!(map.iter_async(|_, _| false).await);
-        assert!(cache.iter_async(|_, _| false).await);
-        assert!(index.iter_async(|_, _| false).await);
-        assert!(set.iter_async(|_| false).await);
+        let hashmap = HashMap::<u64, u64>::default();
+        let hashcache = HashCache::<u64, u64>::default();
+        let hashindex = HashIndex::<u64, u64>::default();
+        let hashset = HashSet::<u64>::default();
+        assert!(hashmap.iter_async(|_, _| false).await);
+        assert!(hashcache.iter_async(|_, _| false).await);
+        assert!(hashindex.iter_async(|_, _| false).await);
+        assert!(hashset.iter_async(|_| false).await);
         for key in 0..2 {
-            assert!(map.insert_sync(key, key).is_ok());
-            assert!(cache.put_sync(key, key).is_ok());
-            assert!(index.insert_sync(key, key).is_ok());
-            assert!(set.insert_sync(key).is_ok());
+            assert!(hashmap.insert_sync(key, key).is_ok());
+            assert!(hashcache.put_sync(key, key).is_ok());
+            assert!(hashindex.insert_sync(key, key).is_ok());
+            assert!(hashset.insert_sync(key).is_ok());
         }
         let mut counts = [0; 4];
         let stopped = [
-            map.iter_async(|_, _| {
-                counts[0] += 1;
-                false
-            })
-            .await,
-            cache
+            hashmap
+                .iter_async(|_, _| {
+                    counts[0] += 1;
+                    false
+                })
+                .await,
+            hashcache
                 .iter_async(|_, _| {
                     counts[1] += 1;
                     false
                 })
                 .await,
-            index
+            hashindex
                 .iter_async(|_, _| {
                     counts[2] += 1;
                     false
                 })
                 .await,
-            set.iter_async(|_| {
-                counts[3] += 1;
-                false
-            })
-            .await,
+            hashset
+                .iter_async(|_| {
+                    counts[3] += 1;
+                    false
+                })
+                .await,
         ];
         assert_eq!(stopped, [false; 4]);
         assert_eq!(counts, [1; 4]);
         counts.fill(0);
         let completed = [
-            map.iter_async(|_, _| {
-                counts[0] += 1;
-                true
-            })
-            .await,
-            cache
+            hashmap
+                .iter_async(|_, _| {
+                    counts[0] += 1;
+                    true
+                })
+                .await,
+            hashcache
                 .iter_async(|_, _| {
                     counts[1] += 1;
                     true
                 })
                 .await,
-            index
+            hashindex
                 .iter_async(|_, _| {
                     counts[2] += 1;
                     true
                 })
                 .await,
-            set.iter_async(|_| {
-                counts[3] += 1;
-                true
-            })
-            .await,
+            hashset
+                .iter_async(|_| {
+                    counts[3] += 1;
+                    true
+                })
+                .await,
         ];
         assert_eq!(completed, [true; 4]);
         assert_eq!(counts, [2; 4]);
@@ -2501,19 +2510,19 @@ mod hashset {
 
     #[tokio::test]
     async fn async_wrappers() {
-        let set = HashSet::<String>::default();
-        let insertion = send_future(set.insert_async("a".to_owned()));
-        assert!(!set.contains_sync("a"));
+        let hashset = HashSet::<String>::default();
+        let insertion = send_future(hashset.insert_async("a".to_owned()));
+        assert!(!hashset.contains_sync("a"));
         assert_eq!(insertion.await, Ok(()));
         assert_eq!(
-            send_future(set.insert_async("a".to_owned())).await,
+            send_future(hashset.insert_async("a".to_owned())).await,
             Err("a".to_owned())
         );
-        assert!(send_future(set.contains_async("a")).await);
-        assert!(!send_future(set.contains_async("missing")).await);
+        assert!(send_future(hashset.contains_async("a")).await);
+        assert!(!send_future(hashset.contains_async("missing")).await);
 
         let called = Cell::new(false);
-        let read = set.read_async("a", |key| {
+        let read = hashset.read_async("a", |key| {
             called.set(true);
             key.len()
         });
@@ -2521,35 +2530,50 @@ mod hashset {
         assert_eq!(read.await, Some(1));
         assert!(called.get());
         called.set(false);
-        assert_eq!(set.read_async("missing", |_| called.set(true)).await, None);
-        assert!(!called.get());
-        assert_eq!(send_future(set.remove_if_async("a", || false)).await, None);
         assert_eq!(
-            send_future(set.remove_if_async("a", || true)).await,
+            hashset.read_async("missing", |_| called.set(true)).await,
+            None
+        );
+        assert!(!called.get());
+        assert_eq!(
+            send_future(hashset.remove_if_async("a", || false)).await,
+            None
+        );
+        assert_eq!(
+            send_future(hashset.remove_if_async("a", || true)).await,
             Some("a".to_owned())
         );
-        assert_eq!(send_future(set.remove_async("missing")).await, None);
+        assert_eq!(send_future(hashset.remove_async("missing")).await, None);
 
-        assert!(send_future(set.insert_async("a".to_owned())).await.is_ok());
-        assert!(send_future(set.insert_async("b".to_owned())).await.is_ok());
+        assert!(
+            send_future(hashset.insert_async("a".to_owned()))
+                .await
+                .is_ok()
+        );
+        assert!(
+            send_future(hashset.insert_async("b".to_owned()))
+                .await
+                .is_ok()
+        );
         let mut visited = 0;
         assert!(
-            set.iter_async(|_| {
-                visited += 1;
-                true
-            })
-            .await
+            hashset
+                .iter_async(|_| {
+                    visited += 1;
+                    true
+                })
+                .await
         );
         assert_eq!(visited, 2);
-        send_future(set.retain_async(|key| key == "a")).await;
+        send_future(hashset.retain_async(|key| key == "a")).await;
         assert_eq!(
-            send_future(set.remove_async("a")).await,
+            send_future(hashset.remove_async("a")).await,
             Some("a".to_owned())
         );
-        assert!(set.is_empty());
-        assert!(set.insert_async("c".to_owned()).await.is_ok());
-        send_future(set.clear_async()).await;
-        assert!(set.is_empty());
+        assert!(hashset.is_empty());
+        assert!(hashset.insert_async("c".to_owned()).await.is_ok());
+        send_future(hashset.clear_async()).await;
+        assert!(hashset.is_empty());
     }
 
     #[test]
@@ -3143,21 +3167,25 @@ mod treeindex {
                 for count in &DROPS {
                     count.store(0, Relaxed);
                 }
-                let tree = TreeIndex::new();
+                let treeindex = TreeIndex::new();
                 // Descending keys avoid the ascending append optimization.
                 for key in (0..LEAF_LEN).rev() {
-                    assert!(tree.insert_sync(Key(key), Value(key)).is_ok());
+                    assert!(treeindex.insert_sync(Key(key), Value(key)).is_ok());
                 }
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     if upsert {
-                        tree.upsert_sync(Key(LEAF_LEN), Value(LEAF_LEN));
+                        treeindex.upsert_sync(Key(LEAF_LEN), Value(LEAF_LEN));
                     } else {
-                        assert!(tree.insert_sync(Key(LEAF_LEN), Value(LEAF_LEN)).is_ok());
+                        assert!(
+                            treeindex
+                                .insert_sync(Key(LEAF_LEN), Value(LEAF_LEN))
+                                .is_ok()
+                        );
                     }
                 }));
                 assert!(result.is_err());
-                assert_eq!(tree.len(), LEAF_LEN);
-                drop(tree);
+                assert_eq!(treeindex.len(), LEAF_LEN);
+                drop(treeindex);
 
                 let v = Shared::new(Value(LEAF_LEN + 1));
                 drop(v);
@@ -3220,7 +3248,7 @@ mod treeindex {
         let barrier = Arc::new(Barrier::new(num_threads));
         for task_id in 0..num_threads {
             let barrier = barrier.clone();
-            let tree = tree.clone();
+            let treeindex = tree.clone();
             threads.push(thread::spawn(move || {
                 for _ in 0..num_iter {
                     barrier.wait();
@@ -3228,26 +3256,28 @@ mod treeindex {
                         0 => {
                             for k in 0..workload_size {
                                 assert!(
-                                    tree.insert_sync(format!("{k}"), R::new(&INST_CNT)).is_ok()
+                                    treeindex
+                                        .insert_sync(format!("{k}"), R::new(&INST_CNT))
+                                        .is_ok()
                                 );
                             }
                         }
                         1 => {
                             for k in 0..workload_size / 16 {
-                                tree.remove_sync(format!("{}", k * 4).as_str());
+                                treeindex.remove_sync(format!("{}", k * 4).as_str());
                             }
                         }
                         _ => {
                             for _ in 0..workload_size / 64 {
-                                if tree.len() >= workload_size / 4 {
-                                    tree.clear();
+                                if treeindex.len() >= workload_size / 4 {
+                                    treeindex.clear();
                                 }
                             }
                         }
                     }
-                    tree.clear();
+                    treeindex.clear();
                 }
-                drop(tree);
+                drop(treeindex);
             }));
         }
 
@@ -3653,23 +3683,23 @@ mod treeindex {
             let barrier = Arc::new(AsyncBarrier::new(num_tasks));
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
-                let tree = tree.clone();
+                let treeindex = tree.clone();
                 tasks.push(tokio::task::spawn(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
-                        assert!(tree.insert_async(id, id).await.is_ok());
-                        assert!(tree.insert_async(id, id).await.is_err());
+                        assert!(treeindex.insert_async(id, id).await.is_ok());
+                        assert!(treeindex.insert_async(id, id).await.is_err());
                     }
                     for id in range.clone() {
-                        let result = tree.peek_with(&id, |_, v| *v);
+                        let result = treeindex.peek_with(&id, |_, v| *v);
                         assert_eq!(result, Some(id));
                     }
                     for id in range.clone() {
-                        assert!(tree.remove_if_async(&id, |v| *v == id).await);
+                        assert!(treeindex.remove_if_async(&id, |v| *v == id).await);
                     }
                     for id in range {
-                        assert!(!tree.remove_if_async(&id, |v| *v == id).await);
+                        assert!(!treeindex.remove_if_async(&id, |v| *v == id).await);
                     }
                 }));
             }
@@ -3692,25 +3722,25 @@ mod treeindex {
             let barrier = Arc::new(AsyncBarrier::new(num_tasks));
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
-                let tree = tree.clone();
+                let treeindex = tree.clone();
                 tasks.push(tokio::task::spawn(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
-                        tree.upsert_async(id, 0).await;
-                        let result = tree.peek_with(&id, |_, v| *v);
+                        treeindex.upsert_async(id, 0).await;
+                        let result = treeindex.peek_with(&id, |_, v| *v);
                         assert_eq!(result, Some(0));
-                        tree.upsert_async(id, id).await;
+                        treeindex.upsert_async(id, id).await;
                     }
                     for id in range.clone() {
-                        let result = tree.peek_with(&id, |_, v| *v);
+                        let result = treeindex.peek_with(&id, |_, v| *v);
                         assert_eq!(result, Some(id));
                     }
                     for id in range.clone() {
-                        assert!(tree.remove_if_async(&id, |v| *v == id).await);
+                        assert!(treeindex.remove_if_async(&id, |v| *v == id).await);
                     }
                     for id in range {
-                        assert!(!tree.remove_if_async(&id, |v| *v == id).await);
+                        assert!(!treeindex.remove_if_async(&id, |v| *v == id).await);
                     }
                 }));
             }
@@ -3735,13 +3765,13 @@ mod treeindex {
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
                 let data = data.clone();
-                let tree = tree.clone();
+                let treeindex = tree.clone();
                 tasks.push(tokio::task::spawn(async move {
                     barrier.wait().await;
                     if task_id == 0 {
                         for k in 1..=workload_size {
-                            assert!(tree.insert_async(k, k).await.is_ok());
-                            assert!(tree.peek(&k, &Guard::new()).is_some());
+                            assert!(treeindex.insert_async(k, k).await.is_ok());
+                            assert!(treeindex.peek(&k, &Guard::new()).is_some());
                             data.store(k, Release);
                         }
                     } else {
@@ -3754,29 +3784,29 @@ mod treeindex {
                                 continue;
                             }
                             if end_bound % 2 == 0 {
-                                let keys = tree
+                                let keys = treeindex
                                     .range(..end_bound, &Guard::new())
                                     .rev()
                                     .map(|(k, v)| (*k, *v))
                                     .collect::<Vec<_>>();
                                 for (k, _) in keys {
-                                    tree.remove_async(&k).await;
+                                    treeindex.remove_async(&k).await;
                                 }
                             } else {
-                                tree.remove_range_async(..end_bound).await;
+                                treeindex.remove_range_async(..end_bound).await;
                             }
                             if end_bound % 5 == 0 {
-                                for (k, v) in tree.iter(&Guard::new()) {
+                                for (k, v) in treeindex.iter(&Guard::new()) {
                                     assert_eq!(k, v);
                                     assert!(!(..end_bound).contains(k), "{k}");
                                 }
                             } else {
                                 assert!(
-                                    tree.peek(&(end_bound - 1), &Guard::new()).is_none(),
+                                    treeindex.peek(&(end_bound - 1), &Guard::new()).is_none(),
                                     "{end_bound} {}",
                                     data.load(Relaxed)
                                 );
-                                assert!(tree.peek(&end_bound, &Guard::new()).is_some());
+                                assert!(treeindex.peek(&end_bound, &Guard::new()).is_some());
                             }
                             // Give the scheduler a chance to run the other task.
                             task::yield_now().await;
@@ -3805,26 +3835,28 @@ mod treeindex {
         let barrier = Arc::new(Barrier::new(num_threads));
         let mut threads = Vec::with_capacity(num_threads);
         for thread_id in 0..num_threads {
-            let tree = tree.clone();
+            let treeindex = tree.clone();
             let barrier = barrier.clone();
             threads.push(thread::spawn(move || {
                 let first_key = thread_id * range;
                 barrier.wait();
                 for key in first_key..(first_key + range / 2) {
-                    assert!(tree.insert_sync(key, key).is_ok());
+                    assert!(treeindex.insert_sync(key, key).is_ok());
                 }
                 for key in first_key..(first_key + range / 2) {
                     assert!(
-                        tree.peek_with(&key, |key, val| assert_eq!(key, val))
+                        treeindex
+                            .peek_with(&key, |key, val| assert_eq!(key, val))
                             .is_some()
                     );
                 }
                 for key in (first_key + range / 2)..(first_key + range) {
-                    assert!(tree.insert_sync(key, key).is_ok());
+                    assert!(treeindex.insert_sync(key, key).is_ok());
                 }
                 for key in (first_key + range / 2)..(first_key + range) {
                     assert!(
-                        tree.peek_with(&key, |key, val| assert_eq!(key, val))
+                        treeindex
+                            .peek_with(&key, |key, val| assert_eq!(key, val))
                             .is_some()
                     );
                 }
@@ -3976,7 +4008,7 @@ mod treeindex {
         let barrier = Arc::new(Barrier::new(num_threads));
         let mut threads = Vec::with_capacity(num_threads);
         for thread_id in 0..num_threads {
-            let tree = tree.clone();
+            let treeindex = tree.clone();
             let barrier = barrier.clone();
             threads.push(thread::spawn(move || {
                 barrier.wait();
@@ -3985,19 +4017,23 @@ mod treeindex {
                     let range = 0..32;
                     let inserted = range
                         .clone()
-                        .filter(|i| tree.insert_sync(*i, thread_id).is_ok())
+                        .filter(|i| treeindex.insert_sync(*i, thread_id).is_ok())
                         .count();
                     let found = range
                         .clone()
-                        .filter(|i| tree.peek_with(i, |_, v| *v == thread_id).is_some_and(|t| t))
+                        .filter(|i| {
+                            treeindex
+                                .peek_with(i, |_, v| *v == thread_id)
+                                .is_some_and(|t| t)
+                        })
                         .count();
                     let removed = range
                         .clone()
-                        .filter(|i| tree.remove_if_sync(i, |v| *v == thread_id))
+                        .filter(|i| treeindex.remove_if_sync(i, |v| *v == thread_id))
                         .count();
                     let removed_again = range
                         .clone()
-                        .filter(|i| tree.remove_if_sync(i, |v| *v == thread_id))
+                        .filter(|i| treeindex.remove_if_sync(i, |v| *v == thread_id))
                         .count();
                     assert_eq!(removed_again, 0);
                     assert_eq!(found, removed, "{inserted} {found} {removed}");
@@ -4018,7 +4054,7 @@ mod treeindex {
         let barrier = Arc::new(Barrier::new(num_threads));
         let mut threads = Vec::with_capacity(num_threads);
         for thread_id in 0..num_threads {
-            let tree = tree.clone();
+            let treeindex = tree.clone();
             let barrier = barrier.clone();
             threads.push(thread::spawn(move || {
                 barrier.wait();
@@ -4026,18 +4062,22 @@ mod treeindex {
                 for _ in 0..iteration {
                     let range = thread_id * 32..(thread_id + 1) * 32;
                     range.clone().for_each(|i| {
-                        tree.upsert_sync(i, 0);
+                        treeindex.upsert_sync(i, 0);
                     });
                     range.clone().for_each(|i| {
-                        tree.upsert_sync(i, thread_id);
+                        treeindex.upsert_sync(i, thread_id);
                     });
                     let found = range
                         .clone()
-                        .filter(|i| tree.peek_with(i, |_, v| *v == thread_id).is_some_and(|t| t))
+                        .filter(|i| {
+                            treeindex
+                                .peek_with(i, |_, v| *v == thread_id)
+                                .is_some_and(|t| t)
+                        })
                         .count();
                     let removed = range
                         .clone()
-                        .filter(|i| tree.remove_if_sync(i, |v| *v == thread_id))
+                        .filter(|i| treeindex.remove_if_sync(i, |v| *v == thread_id))
                         .count();
                     assert_eq!(found, removed, "{found} {removed}");
                 }
@@ -4057,7 +4097,7 @@ mod treeindex {
         let barrier = Arc::new(AsyncBarrier::new(num_tasks));
         let mut tasks = Vec::with_capacity(num_tasks);
         for task_id in 0..num_tasks {
-            let tree = tree.clone();
+            let treeindex = tree.clone();
             let barrier = barrier.clone();
             tasks.push(tokio::task::spawn(async move {
                 barrier.wait().await;
@@ -4065,41 +4105,46 @@ mod treeindex {
                 let key_start = task_id * data_size;
                 for i in 0..data_size {
                     assert!(
-                        tree.insert_async(key_start + i, AtomicUsize::new(task_id))
+                        treeindex
+                            .insert_async(key_start + i, AtomicUsize::new(task_id))
                             .await
                             .is_ok()
                     );
                 }
                 for i in 0..data_size {
                     assert_eq!(
-                        tree.read_async(&(key_start + i), |_, v| {
-                            if v.load(Relaxed) == task_id {
-                                v.fetch_add(1, Relaxed) + 1
-                            } else {
-                                0
-                            }
-                        })
-                        .await,
+                        treeindex
+                            .read_async(&(key_start + i), |_, v| {
+                                if v.load(Relaxed) == task_id {
+                                    v.fetch_add(1, Relaxed) + 1
+                                } else {
+                                    0
+                                }
+                            })
+                            .await,
                         Some(task_id + 1)
                     );
                     assert!(
-                        tree.insert_async(
-                            key_start + i + num_tasks * data_size,
-                            AtomicUsize::new(task_id)
-                        )
-                        .await
-                        .is_ok()
+                        treeindex
+                            .insert_async(
+                                key_start + i + num_tasks * data_size,
+                                AtomicUsize::new(task_id)
+                            )
+                            .await
+                            .is_ok()
                     );
                 }
                 for i in 0..data_size {
                     assert!(
-                        tree.remove_if_async(&(key_start + i), |v| v.load(Relaxed) == task_id + 1)
+                        treeindex
+                            .remove_if_async(&(key_start + i), |v| v.load(Relaxed) == task_id + 1)
                             .await
                     );
                     assert!(
-                        tree.remove_if_async(&(key_start + i + num_tasks * data_size), |v| v
-                            .load(Relaxed)
-                            == task_id)
+                        treeindex
+                            .remove_if_async(&(key_start + i + num_tasks * data_size), |v| v
+                                .load(Relaxed)
+                                == task_id)
                             .await
                     );
                 }
@@ -4118,7 +4163,7 @@ mod treeindex {
         let barrier = Arc::new(Barrier::new(num_threads));
         let mut threads = Vec::with_capacity(num_threads);
         for thread_id in 0..num_threads {
-            let tree = tree.clone();
+            let treeindex = tree.clone();
             let barrier = barrier.clone();
             threads.push(thread::spawn(move || {
                 barrier.wait();
@@ -4126,13 +4171,14 @@ mod treeindex {
                 let key_start = thread_id * data_size;
                 for i in 0..data_size {
                     assert!(
-                        tree.insert_sync(key_start + i, AtomicUsize::new(thread_id))
+                        treeindex
+                            .insert_sync(key_start + i, AtomicUsize::new(thread_id))
                             .is_ok()
                     );
                 }
                 for i in 0..data_size {
                     assert_eq!(
-                        tree.read_sync(&(key_start + i), |_, v| {
+                        treeindex.read_sync(&(key_start + i), |_, v| {
                             if v.load(Relaxed) == thread_id {
                                 v.fetch_add(1, Relaxed) + 1
                             } else {
@@ -4142,19 +4188,21 @@ mod treeindex {
                         Some(thread_id + 1)
                     );
                     assert!(
-                        tree.insert_sync(
-                            key_start + i + num_threads * data_size,
-                            AtomicUsize::new(thread_id)
-                        )
-                        .is_ok()
+                        treeindex
+                            .insert_sync(
+                                key_start + i + num_threads * data_size,
+                                AtomicUsize::new(thread_id)
+                            )
+                            .is_ok()
                     );
                 }
                 for i in 0..data_size {
                     assert!(
-                        tree.remove_if_sync(&(key_start + i), |v| v.load(Relaxed) == thread_id + 1)
+                        treeindex
+                            .remove_if_sync(&(key_start + i), |v| v.load(Relaxed) == thread_id + 1)
                     );
                     assert!(
-                        tree.remove_if_sync(&(key_start + i + num_threads * data_size), |v| v
+                        treeindex.remove_if_sync(&(key_start + i + num_threads * data_size), |v| v
                             .load(Relaxed)
                             == thread_id)
                     );
@@ -4178,7 +4226,7 @@ mod treeindex {
             let removed = Arc::new(AtomicUsize::new(data_size));
             let mut threads = Vec::new();
             for _ in 0..2 {
-                let tree = tree.clone();
+                let treeindex = tree.clone();
                 let barrier = barrier.clone();
                 let inserted = inserted.clone();
                 let removed = removed.clone();
@@ -4190,7 +4238,7 @@ mod treeindex {
                         let mut prev = 0;
                         let mut iterated = 0;
                         let guard = Guard::new();
-                        for iter in tree.iter(&guard) {
+                        for iter in treeindex.iter(&guard) {
                             assert!(
                                 prev == 0
                                     || (*iter.0 <= max && prev + 1 == *iter.0)
@@ -4207,7 +4255,7 @@ mod treeindex {
                         let mut prev = 0;
                         let max = removed.load(Acquire);
                         let guard = Guard::new();
-                        for iter in tree.iter(&guard) {
+                        for iter in treeindex.iter(&guard) {
                             let current = *iter.0;
                             assert!(current < max);
                             assert!(prev + 1 == current || prev == 0);
@@ -4310,33 +4358,33 @@ mod treeindex {
         fn remove_range_prop(lower in 0_usize..4096_usize, range in 0_usize..4096_usize) {
             let remove_range = lower..lower + range;
             let insert_range = (256_usize, 4095_usize);
-            let tree = TreeIndex::default();
+            let treeindex = TreeIndex::default();
             for k in insert_range.0..=insert_range.1 {
-                prop_assert!(tree.insert_sync(k, k).is_ok());
+                prop_assert!(treeindex.insert_sync(k, k).is_ok());
             }
             if usize::BITS == 32 {
-                prop_assert_eq!(tree.depth(), 4);
+                prop_assert_eq!(treeindex.depth(), 4);
             } else {
-                prop_assert_eq!(tree.depth(), 3);
+                prop_assert_eq!(treeindex.depth(), 3);
             }
-            tree.remove_range_sync(remove_range.clone());
+            treeindex.remove_range_sync(remove_range.clone());
             if remove_range.contains(&insert_range.0) && remove_range.contains(&insert_range.1) {
-                prop_assert!(tree.is_empty());
+                prop_assert!(treeindex.is_empty());
             }
-            for (k, v) in tree.iter(&Guard::new()) {
+            for (k, v) in treeindex.iter(&Guard::new()) {
                 prop_assert_eq!(k, v);
                 prop_assert!(!remove_range.contains(k), "{k}");
             }
             for k in 0_usize..4096_usize {
-                if tree.peek_with(&k, |_, _| ()).is_some() {
+                if treeindex.peek_with(&k, |_, _| ()).is_some() {
                     prop_assert!(!remove_range.contains(&k), "{k}");
                 }
             }
             for k in remove_range.clone() {
-                prop_assert!(tree.insert_sync(k, k).is_ok());
+                prop_assert!(treeindex.insert_sync(k, k).is_ok());
             }
             let mut cnt = 0;
-            for (k, v) in tree.iter(&Guard::new()) {
+            for (k, v) in treeindex.iter(&Guard::new()) {
                 prop_assert_eq!(k, v);
                 if remove_range.contains(k) {
                     cnt += 1;
