@@ -47,8 +47,8 @@ read  insert remove update
 ## Apple
 
 ```
-Rust: 1.98.1
-OS: macOS 27.0
+Rust: 1.100.0
+OS: macOS 27.2.1
 CPU: Apple M4 Pro
 ```
 
