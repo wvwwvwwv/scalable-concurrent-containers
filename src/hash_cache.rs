@@ -1309,6 +1309,10 @@ where
     #[inline]
     fn drop(&mut self) {
         drop_in_place(self.array.load(Acquire, fake_ref(self)));
+        #[cfg(feature = "loom")]
+        for _ in 0..4 {
+            Guard::new().accelerate();
+        }
     }
 }
 
