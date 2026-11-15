@@ -4397,9 +4397,204 @@ mod treeindex {
 
 #[cfg(feature = "serde")]
 mod serde {
+    use serde::Deserialize;
+    use serde::de::value::{Error, MapDeserializer};
+    use serde::ser::{
+        Error as SerError, Impossible, Serialize, SerializeMap, SerializeSeq, Serializer,
+    };
     use serde_test::{Token, assert_tokens};
 
     use crate::{HashCache, HashIndex, HashMap, HashSet, TreeIndex};
+
+    // A length-framed serializer that mutates the container after its header is requested.
+    struct MutatingSerializer<F>(F);
+
+    struct CountingEntries {
+        declared: Option<usize>,
+        emitted: usize,
+    }
+
+    impl CountingEntries {
+        fn finish(self) -> Result<usize, Error> {
+            if self.declared.is_some_and(|len| len != self.emitted) {
+                return Err(Error::custom(
+                    "declared length differs from emitted entries",
+                ));
+            }
+            Ok(self.emitted)
+        }
+    }
+
+    impl SerializeMap for CountingEntries {
+        type Ok = usize;
+        type Error = Error;
+
+        fn serialize_key<T: Serialize + ?Sized>(&mut self, _key: &T) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn serialize_value<T: Serialize + ?Sized>(&mut self, _value: &T) -> Result<(), Error> {
+            self.emitted += 1;
+            Ok(())
+        }
+
+        fn serialize_entry<K: Serialize + ?Sized, V: Serialize + ?Sized>(
+            &mut self,
+            _key: &K,
+            _value: &V,
+        ) -> Result<(), Error> {
+            self.emitted += 1;
+            Ok(())
+        }
+
+        fn end(self) -> Result<usize, Error> {
+            self.finish()
+        }
+    }
+
+    impl SerializeSeq for CountingEntries {
+        type Ok = usize;
+        type Error = Error;
+
+        fn serialize_element<T: Serialize + ?Sized>(&mut self, _value: &T) -> Result<(), Error> {
+            self.emitted += 1;
+            Ok(())
+        }
+
+        fn end(self) -> Result<usize, Error> {
+            self.finish()
+        }
+    }
+
+    macro_rules! unsupported_serialization {
+        ($($method:ident($($arg:ident: $ty:ty),*) -> $output:ty;)*) => {
+            $(fn $method(self $(, $arg: $ty)*) -> Result<$output, Error> {
+                Err(Error::custom("unsupported serialization type"))
+            })*
+        };
+    }
+
+    impl<F: FnOnce()> Serializer for MutatingSerializer<F> {
+        type Ok = usize;
+        type Error = Error;
+        type SerializeSeq = CountingEntries;
+        type SerializeMap = CountingEntries;
+        type SerializeTuple = Impossible<usize, Error>;
+        type SerializeTupleStruct = Impossible<usize, Error>;
+        type SerializeTupleVariant = Impossible<usize, Error>;
+        type SerializeStruct = Impossible<usize, Error>;
+        type SerializeStructVariant = Impossible<usize, Error>;
+
+        fn serialize_map(self, len: Option<usize>) -> Result<CountingEntries, Error> {
+            (self.0)();
+            Ok(CountingEntries {
+                declared: len,
+                emitted: 0,
+            })
+        }
+
+        fn serialize_seq(self, len: Option<usize>) -> Result<CountingEntries, Error> {
+            (self.0)();
+            Ok(CountingEntries {
+                declared: len,
+                emitted: 0,
+            })
+        }
+
+        unsupported_serialization! {
+            serialize_bool(_v: bool) -> usize;
+            serialize_i8(_v: i8) -> usize;
+            serialize_i16(_v: i16) -> usize;
+            serialize_i32(_v: i32) -> usize;
+            serialize_i64(_v: i64) -> usize;
+            serialize_u8(_v: u8) -> usize;
+            serialize_u16(_v: u16) -> usize;
+            serialize_u32(_v: u32) -> usize;
+            serialize_u64(_v: u64) -> usize;
+            serialize_f32(_v: f32) -> usize;
+            serialize_f64(_v: f64) -> usize;
+            serialize_char(_v: char) -> usize;
+            serialize_str(_v: &str) -> usize;
+            serialize_bytes(_v: &[u8]) -> usize;
+            serialize_none() -> usize;
+            serialize_unit() -> usize;
+            serialize_unit_struct(_name: &'static str) -> usize;
+            serialize_unit_variant(_name: &'static str, _index: u32, _variant: &'static str) -> usize;
+            serialize_tuple(_len: usize) -> Self::SerializeTuple;
+            serialize_tuple_struct(_name: &'static str, _len: usize) -> Self::SerializeTupleStruct;
+            serialize_tuple_variant(_name: &'static str, _index: u32, _variant: &'static str, _len: usize) -> Self::SerializeTupleVariant;
+            serialize_struct(_name: &'static str, _len: usize) -> Self::SerializeStruct;
+            serialize_struct_variant(_name: &'static str, _index: u32, _variant: &'static str, _len: usize) -> Self::SerializeStructVariant;
+        }
+
+        fn serialize_some<T: Serialize + ?Sized>(self, _value: &T) -> Result<usize, Error> {
+            Err(Error::custom("unsupported serialization type"))
+        }
+
+        fn serialize_newtype_struct<T: Serialize + ?Sized>(
+            self,
+            _name: &'static str,
+            _value: &T,
+        ) -> Result<usize, Error> {
+            Err(Error::custom("unsupported serialization type"))
+        }
+
+        fn serialize_newtype_variant<T: Serialize + ?Sized>(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _value: &T,
+        ) -> Result<usize, Error> {
+            Err(Error::custom("unsupported serialization type"))
+        }
+    }
+
+    #[test]
+    fn mutation_after_length_request() {
+        let map = HashMap::<u64, u64>::default();
+        assert_eq!(
+            map.serialize(MutatingSerializer(|| {
+                assert!(map.insert_sync(1, 1).is_ok());
+            }))
+            .unwrap(),
+            1
+        );
+        let set = HashSet::<u64>::default();
+        assert_eq!(
+            set.serialize(MutatingSerializer(|| {
+                assert!(set.insert_sync(1).is_ok());
+            }))
+            .unwrap(),
+            1
+        );
+        let index = HashIndex::<u64, u64>::default();
+        assert_eq!(
+            index
+                .serialize(MutatingSerializer(|| {
+                    assert!(index.insert_sync(1, 1).is_ok());
+                }))
+                .unwrap(),
+            1
+        );
+        let cache = HashCache::<u64, u64>::with_capacity(0, 64);
+        assert_eq!(
+            cache
+                .serialize(MutatingSerializer(|| {
+                    assert!(cache.put_sync(1, 1).is_ok());
+                }))
+                .unwrap(),
+            1
+        );
+        let tree = TreeIndex::<u64, u64>::default();
+        assert_eq!(
+            tree.serialize(MutatingSerializer(|| {
+                assert!(tree.insert_sync(1, 1).is_ok());
+            }))
+            .unwrap(),
+            1
+        );
+    }
 
     #[test]
     fn hashmap() {
@@ -4408,7 +4603,7 @@ mod serde {
         assert_tokens(
             &hashmap,
             &[
-                Token::Map { len: Some(1) },
+                Token::Map { len: None },
                 Token::U64(2),
                 Token::I16(-6),
                 Token::MapEnd,
@@ -4422,7 +4617,7 @@ mod serde {
         assert!(hashset.insert_sync(2).is_ok());
         assert_tokens(
             &hashset,
-            &[Token::Seq { len: Some(1) }, Token::U64(2), Token::SeqEnd],
+            &[Token::Seq { len: None }, Token::U64(2), Token::SeqEnd],
         );
     }
 
@@ -4433,7 +4628,7 @@ mod serde {
         assert_tokens(
             &hashindex,
             &[
-                Token::Map { len: Some(1) },
+                Token::Map { len: None },
                 Token::U64(2),
                 Token::I16(-6),
                 Token::MapEnd,
@@ -4448,7 +4643,7 @@ mod serde {
         assert_tokens(
             &hashcache,
             &[
-                Token::Map { len: Some(1) },
+                Token::Map { len: None },
                 Token::U64(2),
                 Token::I16(-6),
                 Token::MapEnd,
@@ -4458,9 +4653,6 @@ mod serde {
 
     #[test]
     fn hashcache_capacity_growth() {
-        use serde::Deserialize;
-        use serde::de::value::{Error, MapDeserializer};
-
         let entries = (0..1024_u64).map(|k| (k, k));
         let hashcache =
             HashCache::<u64, u64>::deserialize(MapDeserializer::<_, Error>::new(entries)).unwrap();
@@ -4480,7 +4672,7 @@ mod serde {
     #[test]
     fn empty_hashcache() {
         let hashcache: HashCache<u64, i16> = HashCache::with_capacity(0, 64);
-        assert_tokens(&hashcache, &[Token::Map { len: Some(0) }, Token::MapEnd]);
+        assert_tokens(&hashcache, &[Token::Map { len: None }, Token::MapEnd]);
     }
 
     #[test]
@@ -4492,7 +4684,7 @@ mod serde {
         assert_tokens(
             &treeindex,
             &[
-                Token::Map { len: Some(3) },
+                Token::Map { len: None },
                 Token::U64(2),
                 Token::I16(-6),
                 Token::U64(3),

@@ -1416,7 +1416,7 @@ fn match_partial_hash_avx2(ptr: *const u8, partial_hash: u8) -> u32 {
 
 #[cfg(not(feature = "loom"))]
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
 
     use std::sync::Arc;

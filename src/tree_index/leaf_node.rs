@@ -938,7 +938,7 @@ impl RemoveRangeState {
 
 #[cfg(not(feature = "loom"))]
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;

@@ -12,7 +12,7 @@ use crate::Guard;
 use crate::data_block::DataBlock;
 use crate::exit_guard::ExitGuard;
 use crate::hash_table::{REF_COUNT_BITS, REHASHING_UNIT_LEN};
-use crate::utils::{fake_ref, get_owned, unwrap_unchecked};
+use crate::utils::{fake_ref, get_owned};
 
 /// [`BucketArray`] is a special purpose array to manage [`Bucket`] and [`DataBlock`].
 pub struct BucketArray<K, V, L: LruList, const TYPE: char> {
@@ -45,6 +45,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         let sample_size = log2_array_len.next_power_of_two();
         let alignment = align_of::<Bucket<K, V, L, TYPE>>();
         let layout = Self::bucket_array_layout(array_len);
+        let data_block_layout = Self::data_block_layout(array_len);
 
         unsafe {
             let Some(unaligned_bucket_array_ptr) = NonNull::new(alloc_zeroed(layout)) else {
@@ -67,7 +68,6 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 dealloc(unaligned_bucket_array_ptr.cast::<u8>().as_ptr(), layout);
             });
 
-            let data_block_layout = Self::data_block_layout(array_len);
             let Some(data_blocks) =
                 NonNull::new(alloc(data_block_layout).cast::<DataBlock<K, V, BUCKET_LEN>>())
             else {
@@ -267,24 +267,24 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
 
     /// Calculates the layout of the memory block for an array of `T`.
     #[inline]
-    const fn bucket_array_layout(array_len: usize) -> Layout {
-        let size_of_t = size_of::<Bucket<K, V, L, TYPE>>();
-        let allocation_size = (array_len + 1) * size_of_t;
+    fn bucket_array_layout(array_len: usize) -> Layout {
+        let allocation_size = array_len
+            .checked_add(1)
+            .and_then(|len| len.checked_mul(size_of::<Bucket<K, V, L, TYPE>>()))
+            .expect("Bucket array capacity overflow");
         // Intentionally misaligned in order to take full advantage of demand paging.
-        unsafe { Layout::from_size_align_unchecked(allocation_size, 1) }
+        Layout::from_size_align(allocation_size, 1).expect("Bucket array layout overflow")
     }
 
     /// Returns the layout of the data array.
     #[inline]
     fn data_block_layout(array_len: usize) -> Layout {
-        unwrap_unchecked(
-            Layout::from_size_align(
-                // The allocator requires a nonzero size.
-                (size_of::<DataBlock<K, V, BUCKET_LEN>>() * array_len).max(1),
-                align_of::<[DataBlock<K, V, BUCKET_LEN>; 0]>(),
-            )
-            .ok(),
-        )
+        let allocation_size = size_of::<DataBlock<K, V, BUCKET_LEN>>()
+            .checked_mul(array_len)
+            .expect("Data block capacity overflow")
+            .max(1); // A nonzero size is needed, including for zero-sized entries.
+        Layout::from_size_align(allocation_size, align_of::<DataBlock<K, V, BUCKET_LEN>>())
+            .expect("Data block layout overflow")
     }
 }
 
@@ -338,4 +338,66 @@ unsafe impl<K: Send + Sync, V: Send + Sync, L: LruList, const TYPE: char> Sync
 impl<K: UnwindSafe, V: UnwindSafe, L: LruList, const TYPE: char> UnwindSafe
     for BucketArray<K, V, L, TYPE>
 {
+}
+
+//#[cfg(not(feature = "loom"))]
+#[cfg(test)]
+mod tests {
+    use std::mem::{align_of, size_of};
+    use std::panic::catch_unwind;
+
+    use super::*;
+    use crate::hash_table::bucket::{BUCKET_LEN, Bucket, MAP};
+
+    #[test]
+    fn valid_layouts() {
+        for len in [0, 1, 2, 16] {
+            let buckets = BucketArray::<u64, u64, (), MAP>::bucket_array_layout(len);
+            assert_eq!(
+                buckets.size(),
+                (len + 1) * size_of::<Bucket<u64, u64, (), MAP>>()
+            );
+            assert_eq!(buckets.align(), 1);
+            let data = BucketArray::<u64, u64, (), MAP>::data_block_layout(len);
+            assert_eq!(
+                data.size(),
+                (len * size_of::<DataBlock<u64, u64, BUCKET_LEN>>()).max(1)
+            );
+            assert_eq!(data.align(), align_of::<DataBlock<u64, u64, BUCKET_LEN>>());
+        }
+        let zero_sized = BucketArray::<(), (), (), MAP>::data_block_layout(usize::MAX);
+        assert_eq!(zero_sized.size(), 1);
+        assert_eq!(
+            zero_sized.align(),
+            align_of::<DataBlock<(), (), BUCKET_LEN>>()
+        );
+    }
+
+    #[test]
+    fn overflow_is_rejected() {
+        let max_bytes = usize::try_from(isize::MAX).unwrap();
+        let bucket_size = size_of::<Bucket<u64, u64, (), MAP>>();
+        let bucket_limit = max_bytes / bucket_size - 1;
+        assert_eq!(
+            BucketArray::<u64, u64, (), MAP>::bucket_array_layout(bucket_limit).size(),
+            (bucket_limit + 1) * bucket_size
+        );
+        for len in [bucket_limit + 1, usize::MAX / bucket_size + 1, usize::MAX] {
+            assert!(
+                catch_unwind(|| BucketArray::<u64, u64, (), MAP>::bucket_array_layout(len))
+                    .is_err()
+            );
+        }
+        let data_size = size_of::<DataBlock<u64, u64, BUCKET_LEN>>();
+        let data_limit = max_bytes / data_size;
+        assert_eq!(
+            BucketArray::<u64, u64, (), MAP>::data_block_layout(data_limit).size(),
+            data_limit * data_size
+        );
+        for len in [data_limit + 1, usize::MAX / data_size + 1, usize::MAX] {
+            assert!(
+                catch_unwind(|| BucketArray::<u64, u64, (), MAP>::data_block_layout(len)).is_err()
+            );
+        }
+    }
 }

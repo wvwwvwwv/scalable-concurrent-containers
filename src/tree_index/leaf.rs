@@ -1520,7 +1520,7 @@ const fn at_mut<T>(array: &mut [T], index: usize) -> &mut T {
 
 #[cfg(not(feature = "loom"))]
 #[cfg(test)]
-mod test {
+mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 

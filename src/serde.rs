@@ -1,4 +1,7 @@
 //! This module implements helper types and traits for `serde` serialization and deserialization.
+//!
+//! Serialization streams maps and sequences without a length hint, since concurrent mutation can
+//! change the number of entries during traversal.
 
 #![deny(unsafe_code)]
 
@@ -84,7 +87,7 @@ where
     where
         S: Serializer,
     {
-        let mut map = serializer.serialize_map(Some(self.len()))?;
+        let mut map = serializer.serialize_map(None)?;
         let mut error = None;
         self.iter_sync(|k, v| {
             if error.is_none() {
@@ -166,7 +169,7 @@ where
     where
         S: Serializer,
     {
-        let mut seq = serializer.serialize_seq(Some(self.len()))?;
+        let mut seq = serializer.serialize_seq(None)?;
         let mut error = None;
         self.iter_sync(|k| {
             if error.is_none() {
@@ -252,7 +255,7 @@ where
     where
         S: Serializer,
     {
-        let mut map = serializer.serialize_map(Some(self.len()))?;
+        let mut map = serializer.serialize_map(None)?;
         let mut error = None;
         self.iter(&Guard::new()).any(|(k, v)| {
             if let Err(e) = map.serialize_entry(k, v) {
@@ -343,7 +346,7 @@ where
     where
         S: Serializer,
     {
-        let mut map = serializer.serialize_map(Some(self.len()))?;
+        let mut map = serializer.serialize_map(None)?;
         let mut error = None;
         self.iter_sync(|k, v| {
             if error.is_none() {
@@ -422,7 +425,7 @@ where
     where
         S: Serializer,
     {
-        let mut map = serializer.serialize_map(Some(self.len()))?;
+        let mut map = serializer.serialize_map(None)?;
         let mut error = None;
         self.iter(&Guard::new()).any(|(k, v)| {
             if let Err(e) = map.serialize_entry(k, v) {

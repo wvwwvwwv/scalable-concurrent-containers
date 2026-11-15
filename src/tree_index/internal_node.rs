@@ -1004,7 +1004,7 @@ impl<K, V> Drop for Locker<'_, K, V> {
 
 #[cfg(not(feature = "loom"))]
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
 
     use sdd::Owned;
