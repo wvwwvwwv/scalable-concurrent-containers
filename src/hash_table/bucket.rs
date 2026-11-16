@@ -221,29 +221,29 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         self.len.store(self.len.load(Relaxed) - 1, Relaxed);
 
-        let removed_bitmap = if let Some(link) = link_ref(entry_ptr.link_ptr) {
-            link.metadata
+        let partial_hash = if let Some(link) = link_ref(entry_ptr.link_ptr) {
+            let partial_hash = link
+                .metadata
                 .update_partial_hash(entry_ptr.pos, u8::from(guard.epoch()));
             let mut removed_bitmap = link.metadata.removed_bitmap.load(Relaxed);
             debug_assert_eq!(removed_bitmap & (1_u32 << entry_ptr.pos), 0);
 
             removed_bitmap |= 1_u32 << entry_ptr.pos;
             link.metadata.removed_bitmap.store(removed_bitmap, Release);
-            removed_bitmap
+            partial_hash
         } else {
-            self.metadata
+            let partial_hash = self
+                .metadata
                 .update_partial_hash(entry_ptr.pos, u8::from(guard.epoch()));
             let mut removed_bitmap = self.metadata.removed_bitmap.load(Relaxed);
             debug_assert_eq!(removed_bitmap & (1_u32 << entry_ptr.pos), 0);
 
             removed_bitmap |= 1_u32 << entry_ptr.pos;
             self.metadata.removed_bitmap.store(removed_bitmap, Release);
-            removed_bitmap
+            partial_hash
         };
 
-        // Force epoch advancement every four removals.
-        let removed_count = removed_bitmap.count_ones();
-        if removed_count & 3 == 1 {
+        if partial_hash % 4 == 0 {
             guard.set_has_garbage();
         }
     }
@@ -1205,13 +1205,13 @@ impl<K, V, const LEN: usize> Metadata<K, V, LEN> {
 
     /// Updates the partial hash at the given position.
     #[inline]
-    const fn update_partial_hash(&self, pos: u8, partial_hash: u8) {
+    fn update_partial_hash(&self, pos: u8, partial_hash: u8) -> u8 {
         unsafe {
             self.partial_hash_array
                 .get()
                 .cast::<u8>()
                 .add(pos as usize)
-                .write(partial_hash);
+                .replace(partial_hash)
         }
     }
 
