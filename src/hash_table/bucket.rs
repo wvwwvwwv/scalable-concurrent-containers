@@ -214,7 +214,12 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
     /// Marks the entry removed without dropping the entry.
     #[inline]
-    pub(crate) fn mark_removed(&self, entry_ptr: &mut EntryPtr<K, V, TYPE>, guard: &Guard) {
+    pub(crate) fn mark_removed(
+        &self,
+        entry_ptr: &mut EntryPtr<K, V, TYPE>,
+        array_len: usize,
+        guard: &Guard,
+    ) {
         debug_assert_eq!(TYPE, INDEX);
         debug_assert_ne!(entry_ptr.pos, INVALID);
         debug_assert_ne!(entry_ptr.pos as usize, BUCKET_LEN);
@@ -243,7 +248,10 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             partial_hash
         };
 
-        if partial_hash % 4 == 0 {
+        // `array_len` counts buckets, not slots: 2..=4 -> 1, 8..=16 -> 3, 32..=256 -> 7, and >=512
+        // -> 15.
+        let sampling_mask = array_len.trailing_zeros().next_power_of_two().clamp(2, 16) - 1;
+        if u32::from(partial_hash) & sampling_mask == 0 {
             guard.set_has_garbage();
         }
     }
@@ -1429,6 +1437,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicPtr;
     use std::sync::atomic::Ordering::Relaxed;
+    use std::thread;
 
     use proptest::prelude::*;
     use tokio::sync::Barrier;
@@ -1437,6 +1446,36 @@ mod tests {
     static_assertions::assert_eq_size!(Bucket<String, String, (), MAP>, [u8; BUCKET_LEN * 2]);
     #[cfg(not(miri))]
     static_assertions::assert_eq_size!(Bucket<String, String, DoublyLinkedList, CACHE>, [u8; BUCKET_LEN * 4]);
+
+    #[test]
+    fn garbage_sampling() {
+        for (array_len, divisor) in [
+            (2, 2),
+            (4, 2),
+            (8, 4),
+            (16, 4),
+            (32, 8),
+            (256, 8),
+            (512, 16),
+            (1024, 16),
+        ] {
+            for partial_hash in [0_u8, 1, 2, 4, 8, 16] {
+                thread::spawn(move || {
+                    let bucket: Bucket<usize, usize, (), INDEX> = Bucket::new();
+                    let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
+                    let writer = Writer::lock_sync(&bucket).unwrap();
+                    let mut entry_ptr =
+                        writer.insert(into_non_null(&data_block), u64::from(partial_hash), (0, 0));
+                    let guard = Guard::new();
+                    assert!(!guard.has_garbage());
+                    writer.mark_removed(&mut entry_ptr, array_len, &guard);
+                    assert_eq!(guard.has_garbage(), partial_hash % divisor == 0);
+                })
+                .join()
+                .unwrap();
+            }
+        }
+    }
 
     proptest! {
         #[cfg_attr(miri, ignore)]

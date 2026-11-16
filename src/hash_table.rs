@@ -1608,7 +1608,8 @@ impl<K: Eq + Hash, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> 
         debug_assert_eq!(TYPE, INDEX);
 
         let guard = Guard::new();
-        self.writer.mark_removed(entry_ptr, &guard);
+        self.writer
+            .mark_removed(entry_ptr, self.array().len(), &guard);
         if self.writer.len() == 0 {
             self.try_shrink(hash_table, &guard);
         }

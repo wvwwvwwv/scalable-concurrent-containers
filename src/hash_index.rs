@@ -985,11 +985,14 @@ where
     #[inline]
     pub async fn retain_async<F: FnMut(&K, &V) -> bool>(&self, mut pred: F) {
         self.for_each_writer_async(0, 0, |locked_bucket, removed, guard| {
+            let array_len = locked_bucket.array().len();
             let mut entry_ptr = EntryPtr::null();
             while entry_ptr.find_next(&locked_bucket.writer) {
                 let (k, v) = locked_bucket.entry(&entry_ptr);
                 if !pred(k, v) {
-                    locked_bucket.writer.mark_removed(&mut entry_ptr, guard);
+                    locked_bucket
+                        .writer
+                        .mark_removed(&mut entry_ptr, array_len, guard);
                     *removed = true;
                 }
             }
@@ -1024,11 +1027,14 @@ where
     #[inline]
     pub fn retain_sync<F: FnMut(&K, &V) -> bool>(&self, mut pred: F) {
         self.for_each_writer_sync(0, 0, |locked_bucket, removed, guard| {
+            let array_len = locked_bucket.array().len();
             let mut entry_ptr = EntryPtr::null();
             while entry_ptr.find_next(&locked_bucket.writer) {
                 let (k, v) = locked_bucket.entry(&entry_ptr);
                 if !pred(k, v) {
-                    locked_bucket.writer.mark_removed(&mut entry_ptr, guard);
+                    locked_bucket
+                        .writer
+                        .mark_removed(&mut entry_ptr, array_len, guard);
                     *removed = true;
                 }
             }
@@ -1694,9 +1700,11 @@ where
         let hashindex = self.hashindex;
         let mut entry_ptr = self.entry_ptr.clone();
         let guard = Guard::new();
-        self.locked_bucket
-            .writer
-            .mark_removed(&mut entry_ptr, &guard);
+        self.locked_bucket.writer.mark_removed(
+            &mut entry_ptr,
+            self.locked_bucket.array().len(),
+            &guard,
+        );
         if let Some(locked_bucket) = self
             .locked_bucket
             .next_async(hashindex, &mut entry_ptr)
@@ -1745,9 +1753,11 @@ where
         let hashindex = self.hashindex;
         let mut entry_ptr = self.entry_ptr.clone();
         let guard = Guard::new();
-        self.locked_bucket
-            .writer
-            .mark_removed(&mut entry_ptr, &guard);
+        self.locked_bucket.writer.mark_removed(
+            &mut entry_ptr,
+            self.locked_bucket.array().len(),
+            &guard,
+        );
         if let Some(locked_bucket) = self.locked_bucket.next_sync(hashindex, &mut entry_ptr) {
             return Some(OccupiedEntry {
                 hashindex,
@@ -1868,9 +1878,11 @@ where
         let entry_ptr = self
             .locked_bucket
             .insert(u64::from(partial_hash), (key, val));
-        self.locked_bucket
-            .writer
-            .mark_removed(&mut self.entry_ptr, &guard);
+        self.locked_bucket.writer.mark_removed(
+            &mut self.entry_ptr,
+            self.locked_bucket.array().len(),
+            &guard,
+        );
         self.entry_ptr = entry_ptr;
     }
 }
