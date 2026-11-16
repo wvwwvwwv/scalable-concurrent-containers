@@ -67,7 +67,7 @@ use node::Node;
 /// ### Unwind safety
 ///
 /// [`TreeIndex`] is impervious to out-of-memory errors and panics in user-specified code under one
-/// condition; `K::drop` and `V::drop` must not panic.
+/// condition: `K::drop` and `V::drop` must not panic.
 pub struct TreeIndex<K, V> {
     root: AtomicRaw<Node<K, V>>,
     private_collector: PrivateCollector,
@@ -828,7 +828,7 @@ where
     /// # Note
     ///
     /// This method acquires a shared lock on the leaf node if the key or value type is non-scalar
-    /// or not a primitive, ensuring to observe any side effects resulting from operations under
+    /// or not a primitive, ensuring observation of any side effects resulting from operations under
     /// interior mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`TreeIndex::peek`] and
     /// [`TreeIndex::peek_with`] are recommended as an alternative.
@@ -878,7 +878,7 @@ where
     /// # Note
     ///
     /// This method acquires a shared lock on the leaf node if the key or value type is non-scalar
-    /// or not a primitive, ensuring to observe any side effects resulting from operations under
+    /// or not a primitive, ensuring observation of any side effects resulting from operations under
     /// interior mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`TreeIndex::peek`] and
     /// [`TreeIndex::peek_with`] are recommended as an alternative.

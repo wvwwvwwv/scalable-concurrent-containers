@@ -109,13 +109,13 @@ where
     /// A [`Reserve`] is returned if the [`HashSet`] could increase the minimum capacity while the
     /// increased capacity is not exclusively owned by the returned [`Reserve`], allowing others to
     /// benefit from it. The memory for the additional space may not be immediately allocated if
-    /// the [`HashSet`] is empty or currently being resized, however once the memory is reserved
+    /// the [`HashSet`] is empty or currently being resized; however, once the memory is reserved
     /// eventually, the capacity will not shrink below the additional capacity until the returned
     /// [`Reserve`] is dropped.
     ///
     /// # Errors
     ///
-    /// Returns `None` if a too large number is given.
+    /// Returns `None` if a too-large number is given.
     ///
     /// # Examples
     ///
@@ -1001,7 +1001,7 @@ where
     ///
     /// ### Locking behavior
     ///
-    /// Shared locks on buckets are acquired when comparing two instances of [`HashSet`], therefore
+    /// Shared locks on buckets are acquired when comparing two instances of [`HashSet`]; therefore,
     /// it may lead to a deadlock if the instances are being modified by another thread.
     #[inline]
     fn eq(&self, other: &Self) -> bool {

@@ -219,7 +219,7 @@ where
         None
     }
 
-    /// Returns a [`Iter`] pointing to an entry that is close enough to the specified key.
+    /// Returns an [`Iter`] pointing to an entry that is close enough to the specified key.
     #[inline]
     pub(super) fn approximate<'g, Q, const LE: bool>(
         &self,
@@ -591,7 +591,7 @@ where
             },
             #[inline]
             |k, v, boundary, i| {
-                // `v` is moved, not cloned; those new leaves do not own them until unfrozen.
+                // `v` is moved, not cloned; those new leaves do not own it until unfrozen.
                 if i < boundary {
                     let low_key_leaf = low_key_leaf.get_or_insert_with(|| unsafe {
                         Owned::new_with_unchecked(Leaf::new_frozen)
@@ -864,7 +864,7 @@ impl<K, V> Drop for LeafNode<K, V> {
 }
 
 impl<'n, K, V> Locker<'n, K, V> {
-    /// Acquires exclusive lock on the [`LeafNode`].
+    /// Acquires an exclusive lock on the [`LeafNode`].
     #[inline]
     pub(super) fn try_lock(leaf_node: &'n LeafNode<K, V>) -> Option<Locker<'n, K, V>> {
         if leaf_node.lock.try_lock().is_ok() {

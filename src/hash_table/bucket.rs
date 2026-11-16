@@ -221,7 +221,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         self.len.store(self.len.load(Relaxed) - 1, Relaxed);
 
-        if let Some(link) = link_ref(entry_ptr.link_ptr) {
+        let removed_bitmap = if let Some(link) = link_ref(entry_ptr.link_ptr) {
             link.metadata
                 .update_partial_hash(entry_ptr.pos, u8::from(guard.epoch()));
             let mut removed_bitmap = link.metadata.removed_bitmap.load(Relaxed);
@@ -229,6 +229,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
             removed_bitmap |= 1_u32 << entry_ptr.pos;
             link.metadata.removed_bitmap.store(removed_bitmap, Release);
+            removed_bitmap
         } else {
             self.metadata
                 .update_partial_hash(entry_ptr.pos, u8::from(guard.epoch()));
@@ -237,8 +238,14 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
             removed_bitmap |= 1_u32 << entry_ptr.pos;
             self.metadata.removed_bitmap.store(removed_bitmap, Release);
+            removed_bitmap
+        };
+
+        // Force epoch advancement every four removals.
+        let removed_count = removed_bitmap.count_ones();
+        if removed_count & 3 == 1 {
+            guard.set_has_garbage();
         }
-        guard.set_has_garbage();
     }
 
     /// Evicts the least recently used entry if the [`Bucket`] is full.

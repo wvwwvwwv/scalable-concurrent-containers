@@ -139,7 +139,7 @@ where
         }
     }
 
-    /// Returns a [`Iter`] pointing to an entry that is close enough to the specified key.
+    /// Returns an [`Iter`] pointing to an entry that is close enough to the specified key.
     ///
     /// If `LE == true`, the returned [`Iter`] does not contain any keys larger than the specified
     /// key. If not, the returned [`Iter`] does not contain any keys smaller than the specified key.

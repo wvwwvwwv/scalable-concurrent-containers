@@ -457,7 +457,7 @@
 
 ## 2.1.2
 
-* Implement `any_entry` and `any_entry_async` to `HashMap` and `HashIndex` ([#148](https://github.com/wvwwvwwv/scalable-concurrent-containers/issues/148)).
+* Implement `any_entry` and `any_entry_async` for `HashMap` and `HashIndex` ([#148](https://github.com/wvwwvwwv/scalable-concurrent-containers/issues/148)).
 
 ## 2.1.1
 
@@ -781,7 +781,7 @@
 
 ## 0.11.2
 
-* `HashIndex` and `HashMap` cleanup entries immediately when the instance is dropped.
+* `HashIndex` and `HashMap` clean up entries immediately when the instance is dropped.
 
 ## 0.11.1
 

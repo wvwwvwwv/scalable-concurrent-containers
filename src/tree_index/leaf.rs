@@ -1137,7 +1137,7 @@ impl Dimension {
 /// * `2`: The number of special states of an [`Array`]: frozen, and retired.
 /// * `U`: `usize::BITS`.
 /// * `Eq1 = M + 1 <= 2^B`: `B` bits represent at least `M + 1` states.
-/// * `Eq2 = B * M + 2 <= U`: `M entries + 2` special state.
+/// * `Eq2 = B * M + 2 <= U`: `M entries + 2` special states.
 /// * `Eq3 = Ceil(Log2(M + 2)) * M + 2 <= U`: derived from `Eq1` and `Eq2`.
 ///
 /// Therefore, when `U = 64 => M = 15 / B = 4`, and `U = 32 => M = 7 / B = 3`.
@@ -1173,7 +1173,7 @@ impl ArrayIter {
         *at_mut(&mut self.pos, 0) = 0;
     }
 
-    /// Converts itself into a [`ArrayRevIter`].
+    /// Converts itself into an [`ArrayRevIter`].
     #[inline]
     pub(super) const fn rev(self) -> ArrayRevIter {
         ArrayRevIter {
@@ -1352,7 +1352,7 @@ impl ArrayRevIter {
         *at_mut(&mut self.pos, 0) = 0;
     }
 
-    /// Converts itself into a [`ArrayIter`].
+    /// Converts itself into an [`ArrayIter`].
     #[inline]
     pub(super) const fn rev(self) -> ArrayIter {
         ArrayIter {

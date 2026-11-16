@@ -55,7 +55,7 @@ use super::{Equivalent, Guard};
 /// ### Entry access
 ///
 /// Each read/write access to an entry is serialized by the read-write lock in the bucket containing
-/// the entry. There are no container-level locks, therefore, the larger the [`HashMap`] gets, the
+/// the entry. There are no container-level locks; therefore, the larger the [`HashMap`] gets, the
 /// lower the chance that the bucket-level lock will be contended.
 ///
 /// ### Resize
@@ -250,7 +250,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns `None` if a too large number is given.
+    /// Returns `None` if a too-large number is given.
     ///
     /// # Examples
     ///
@@ -1282,7 +1282,7 @@ where
     /// This method allows the predicate closure to modify the value field.
     ///
     /// Entries that have existed since the invocation of the method are guaranteed to be visited
-    /// if they are not removed, however the same entry can be visited more than once if the
+    /// if they are not removed; however, the same entry can be visited more than once if the
     /// [`HashMap`] gets resized by another thread.
     ///
     /// # Examples
@@ -1312,7 +1312,7 @@ where
     /// This method allows the predicate closure to modify the value field.
     ///
     /// Entries that have existed since the invocation of the method are guaranteed to be visited
-    /// if they are not removed, however the same entry can be visited more than once if the
+    /// if they are not removed; however, the same entry can be visited more than once if the
     /// [`HashMap`] gets resized by another thread.
     ///
     /// # Examples
@@ -1551,7 +1551,7 @@ where
     ///
     /// # Locking behavior
     ///
-    /// Shared locks on buckets are acquired during iteration, therefore any [`Entry`],
+    /// Shared locks on buckets are acquired during iteration; therefore, any [`Entry`],
     /// [`OccupiedEntry`], or [`VacantEntry`] owned by the current thread will lead to deadlocks.
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1655,7 +1655,7 @@ where
     ///
     /// # Locking behavior
     ///
-    /// Shared locks on buckets are acquired when comparing two instances of [`HashMap`], therefore
+    /// Shared locks on buckets are acquired when comparing two instances of [`HashMap`]; therefore,
     /// this may lead to deadlocks if the instances are being modified by another thread.
     #[inline]
     fn eq(&self, other: &Self) -> bool {
@@ -1707,7 +1707,7 @@ where
 
     /// Ensures a value is in the entry by inserting the result of the supplied closure if empty.
     ///
-    /// The reference to the moved key is provided, therefore cloning or copying the key is
+    /// The reference to the moved key is provided; therefore, cloning or copying the key is
     /// unnecessary.
     ///
     /// # Examples

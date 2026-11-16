@@ -123,7 +123,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
 
     /// Returns `true` if the bucket array needs to be enlarged.
     pub(crate) const fn need_enlarge(capacity: usize, num_entries: usize) -> bool {
-        // When the load factor is greater than `13/16`; `~10%` of buckets are expected to have
+        // When the load factor is greater than `13/16`, `~10%` of buckets are expected to have
         // overflow buckets.
         num_entries > (capacity / 16) * 13
     }

@@ -215,7 +215,7 @@ where
         None
     }
 
-    /// Returns a [`Iter`] pointing to an entry that is close enough to the specified key.
+    /// Returns an [`Iter`] pointing to an entry that is close enough to the specified key.
     #[inline]
     pub(super) fn approximate<'g, Q, const LE: bool>(
         &self,
@@ -843,7 +843,7 @@ where
             }
         }
 
-        // `drop` never calls `V::drop`, therefore checking `K` only is sufficient.
+        // `drop` never calls `V::drop`; therefore, checking `K` only is sufficient.
         retire::<K, _>(target_ptr, private_collector, guard);
 
         Ok(true)
@@ -975,7 +975,7 @@ impl<K, V> Drop for InternalNode<K, V> {
 }
 
 impl<'n, K, V> Locker<'n, K, V> {
-    /// Acquires exclusive lock on the [`InternalNode`].
+    /// Acquires an exclusive lock on the [`InternalNode`].
     #[inline]
     pub(super) fn try_lock(internal_node: &'n InternalNode<K, V>) -> Option<Locker<'n, K, V>> {
         if internal_node.lock.try_lock().is_ok() {

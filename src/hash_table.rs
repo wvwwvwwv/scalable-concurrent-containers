@@ -109,7 +109,7 @@ where
 
     /// Reserves the specified capacity.
     ///
-    /// Returns the actually allocated capacity. Return `0` if the sum of the current minimum
+    /// Returns the actually allocated capacity. Returns `0` if the sum of the current minimum
     /// capacity and the additional capacity exceeds [`Self::maximum_capacity`].
     fn reserve_capacity(&self, additional_capacity: usize) -> usize {
         let mut current_minimum_capacity = self.minimum_capacity_var().load(Relaxed);
@@ -504,7 +504,7 @@ where
         None
     }
 
-    /// Tries to returns a [`LockedBucket`] for writing an entry.
+    /// Tries to return a [`LockedBucket`] for writing an entry.
     #[inline]
     fn try_optional_writer<const CHECK_SIZE: bool>(
         &self,
@@ -1366,9 +1366,9 @@ where
 
     /// Tries to resize the array.
     ///
-    /// The table is resized after three times of sampling and all three samples indicate that the
-    /// array should be resized. First sampling is done with a very small sample size in
-    /// `try_enlarge` and `try_shrink`. Second sampling is done with a large sample size in the
+    /// The table is resized after three rounds of sampling and all three samples indicate that the
+    /// array should be resized. The first sampling is done with a very small sample size in
+    /// `try_enlarge` and `try_shrink`. The second sampling is done with a large sample size in the
     /// first half of this method, before acquiring the resize lock. The last sampling is done after
     /// acquiring the resize lock with a very large sample size.
     #[allow(deprecated)] // `try_update` is not available in `Rust 1.85`.

@@ -209,13 +209,13 @@ where
     /// A [`Reserve`] is returned if the [`HashIndex`] could increase the minimum capacity while
     /// the increased capacity is not exclusively owned by the returned [`Reserve`], allowing
     /// others to benefit from it. The memory for the additional space may not be immediately
-    /// allocated if the [`HashIndex`] is empty or currently being resized, however once the memory
+    /// allocated if the [`HashIndex`] is empty or currently being resized; however, once the memory
     /// is reserved eventually, the capacity will not shrink below the additional capacity until
     /// the returned [`Reserve`] is dropped.
     ///
     /// # Errors
     ///
-    /// Returns `None` if a too large number is given.
+    /// Returns `None` if a too-large number is given.
     ///
     /// # Examples
     ///
@@ -810,7 +810,7 @@ where
     /// # Note
     ///
     /// This method acquires a shared lock on the key if the key or value type is non-scalar or not
-    /// a primitive, ensuring to observe any side effects resulting from operations under interior
+    /// a primitive, ensuring observation of any side effects resulting from operations under interior
     /// mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`HashIndex::peek`] and
     /// [`HashIndex::peek_with`] are recommended as an alternative.
@@ -845,7 +845,7 @@ where
     /// # Note
     ///
     /// This method acquires a shared lock on the key if the key or value type is non-scalar or not
-    /// a primitive, ensuring to observe any side effects resulting from operations under interior
+    /// a primitive, ensuring observation of any side effects resulting from operations under interior
     /// mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`HashIndex::peek`] and
     /// [`HashIndex::peek_with`] are recommended as an alternative.
@@ -969,7 +969,7 @@ where
     /// Retains the entries specified by the predicate.
     ///
     /// Entries that have existed since the invocation of the method are guaranteed to be visited
-    /// if they are not removed, however the same entry can be visited more than once if the
+    /// if they are not removed; however, the same entry can be visited more than once if the
     /// [`HashIndex`] gets resized by another thread.
     ///
     /// # Examples
@@ -1001,7 +1001,7 @@ where
     /// Retains the entries specified by the predicate.
     ///
     /// Entries that have existed since the invocation of the method are guaranteed to be visited
-    /// if they are not removed, however the same entry can be visited more than once if the
+    /// if they are not removed; however, the same entry can be visited more than once if the
     /// [`HashIndex`] gets resized by another thread.
     ///
     /// # Examples
@@ -1175,8 +1175,8 @@ where
 
     /// Returns an [`Iter`].
     ///
-    /// It is guaranteed to go through all the key-value pairs in the [`HashIndex`] at the moment,
-    /// however the same key-value pair can be visited more than once if the [`HashIndex`] is being
+    /// It is guaranteed to go through all the key-value pairs in the [`HashIndex`] at the moment;
+    /// however, the same key-value pair can be visited more than once if the [`HashIndex`] is being
     /// resized.
     ///
     /// It requires the user to supply a reference to a [`Guard`].
@@ -1440,7 +1440,7 @@ where
 
     /// Ensures a value is in the entry by inserting the result of the supplied closure if empty.
     ///
-    /// The reference to the moved key is provided, therefore cloning or copying the key is
+    /// The reference to the moved key is provided; therefore, cloning or copying the key is
     /// unnecessary.
     ///
     /// # Examples

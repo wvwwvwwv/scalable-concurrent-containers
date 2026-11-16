@@ -33,8 +33,8 @@ use super::{Equivalent, Guard};
 /// within the bucket. Therefore, entries can be evicted before the cache is full.
 ///
 /// [`HashCache`] and [`HashMap`](super::HashMap) share the same runtime characteristics, except
-/// that each entry in a [`HashCache`] additionally uses 2-byte space for a doubly linked list and a
-/// [`HashCache`] starts evicting least recently used entries if the bucket is full instead of
+/// that each entry in a [`HashCache`] additionally uses 2 bytes of space for a doubly linked list
+/// and a [`HashCache`] starts evicting least recently used entries if the bucket is full instead of
 /// allocating a linked list of entries.
 ///
 /// ## Unwind safety
@@ -987,7 +987,7 @@ where
     /// This method allows the predicate closure to modify the value field.
     ///
     /// Entries that have existed since the invocation of the method are guaranteed to be visited
-    /// if they are not removed, however the same entry can be visited more than once if the
+    /// if they are not removed; however, the same entry can be visited more than once if the
     /// [`HashCache`] gets resized by another thread.
     ///
     /// # Examples
@@ -1017,7 +1017,7 @@ where
     /// This method allows the predicate closure to modify the value field.
     ///
     /// Entries that have existed since the invocation of the method are guaranteed to be visited
-    /// if they are not removed, however the same entry can be visited more than once if the
+    /// if they are not removed; however, the same entry can be visited more than once if the
     /// [`HashCache`] gets resized by another thread.
     ///
     /// # Examples
@@ -1290,7 +1290,7 @@ where
     ///
     /// ## Locking behavior
     ///
-    /// Shared locks on buckets are acquired during iteration, therefore any [`Entry`],
+    /// Shared locks on buckets are acquired during iteration; therefore, any [`Entry`],
     /// [`OccupiedEntry`], or [`VacantEntry`] owned by the current thread will lead to a deadlock.
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1382,7 +1382,7 @@ where
     ///
     /// ## Locking behavior
     ///
-    /// Shared locks on buckets are acquired when comparing two instances of [`HashCache`], therefore
+    /// Shared locks on buckets are acquired when comparing two instances of [`HashCache`]; therefore,
     /// this may lead to a deadlock if the instances are being modified by another thread.
     #[inline]
     fn eq(&self, other: &Self) -> bool {
@@ -1437,7 +1437,7 @@ where
 
     /// Ensures a value is in the entry by putting the result of the supplied closure if empty.
     ///
-    /// The reference to the moved key is provided, therefore cloning or copying the key is
+    /// The reference to the moved key is provided; therefore, cloning or copying the key is
     /// unnecessary.
     ///
     /// # Examples

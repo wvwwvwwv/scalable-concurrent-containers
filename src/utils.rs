@@ -124,7 +124,7 @@ pub(crate) fn is_primitive<T: ?Sized>() -> bool {
     )
 }
 
-/// Gets an [`Owned`] from an [`RawPtr`].
+/// Gets an [`Owned`] from a [`RawPtr`].
 #[inline]
 pub(crate) fn get_owned<T>(ptr: RawPtr<'_, T>) -> Option<Owned<T>> {
     unsafe { Owned::from_raw(ptr) }
