@@ -567,6 +567,7 @@ mod hashmap {
         }
     }
 
+    #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn async_iteration_result() {
         let hashmap = HashMap::<u64, u64>::default();
@@ -872,27 +873,15 @@ mod hashmap {
     }
 
     #[test]
-    fn from_iter() {
+    fn traits() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
 
         let workload_size = 256;
-        let hashmap = (0..workload_size)
+        let hashmap = (0..workload_size * 2)
             .map(|k| (k / 2, R::new(&INST_CNT)))
             .collect::<HashMap<usize, R>>();
-        assert_eq!(hashmap.len(), workload_size / 2);
-        hashmap.clear_sync();
-        assert_eq!(INST_CNT.load(Relaxed), 0);
-    }
-
-    #[test]
-    fn clone() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-
-        let hashmap: HashMap<usize, R> = HashMap::default();
-        let workload_size = 256;
-        for k in 0..workload_size {
-            assert!(hashmap.insert_sync(k, R::new(&INST_CNT)).is_ok());
-        }
+        assert_eq!(hashmap.len(), workload_size);
+        assert_eq!(INST_CNT.load(Relaxed), workload_size);
         let hashmap_clone = hashmap.clone();
         hashmap.clear_sync();
         for k in 0..workload_size {
@@ -900,10 +889,7 @@ mod hashmap {
         }
         hashmap_clone.clear_sync();
         assert_eq!(INST_CNT.load(Relaxed), 0);
-    }
 
-    #[test]
-    fn compare() {
         let hashmap1: HashMap<String, usize> = HashMap::new();
         let hashmap2: HashMap<String, usize> = HashMap::new();
         assert_eq!(hashmap1, hashmap2);
@@ -1753,28 +1739,6 @@ mod hashindex {
         assert!(hashindex.contains("HELLO"));
     }
 
-    #[test]
-    fn compare() {
-        let hashindex1: HashIndex<String, usize> = HashIndex::new();
-        let hashindex2: HashIndex<String, usize> = HashIndex::new();
-        assert_eq!(hashindex1, hashindex2);
-
-        assert!(hashindex1.insert_sync("Hi".to_string(), 1).is_ok());
-        assert_ne!(hashindex1, hashindex2);
-
-        assert!(hashindex2.insert_sync("Hello".to_string(), 2).is_ok());
-        assert_ne!(hashindex1, hashindex2);
-
-        assert!(hashindex1.insert_sync("Hello".to_string(), 2).is_ok());
-        assert_ne!(hashindex1, hashindex2);
-
-        assert!(hashindex2.insert_sync("Hi".to_string(), 1).is_ok());
-        assert_eq!(hashindex1, hashindex2);
-
-        assert!(hashindex1.remove_sync("Hi"));
-        assert_ne!(hashindex1, hashindex2);
-    }
-
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn clear_async() {
@@ -1812,7 +1776,7 @@ mod hashindex {
     }
 
     #[test]
-    fn from_iter() {
+    fn traits() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
 
         let workload_size = 256;
@@ -1821,16 +1785,9 @@ mod hashindex {
             .collect::<HashIndex<usize, R>>();
         assert_eq!(hashindex.len(), workload_size / 2);
         drop(hashindex);
-
         assert_eq!(INST_CNT.load(Relaxed), 0);
-    }
 
-    #[test]
-    fn clone() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
         let hashindex: HashIndex<usize, R> = HashIndex::with_capacity(1024);
-
-        let workload_size = 256;
 
         for k in 0..workload_size {
             assert!(hashindex.insert_sync(k, R::new(&INST_CNT)).is_ok());
@@ -1842,6 +1799,25 @@ mod hashindex {
         }
         drop(hashindex_clone);
         assert_eq!(INST_CNT.load(Relaxed), 0);
+
+        let hashindex1: HashIndex<String, usize> = HashIndex::new();
+        let hashindex2: HashIndex<String, usize> = HashIndex::new();
+        assert_eq!(hashindex1, hashindex2);
+
+        assert!(hashindex1.insert_sync("Hi".to_string(), 1).is_ok());
+        assert_ne!(hashindex1, hashindex2);
+
+        assert!(hashindex2.insert_sync("Hello".to_string(), 2).is_ok());
+        assert_ne!(hashindex1, hashindex2);
+
+        assert!(hashindex1.insert_sync("Hello".to_string(), 2).is_ok());
+        assert_ne!(hashindex1, hashindex2);
+
+        assert!(hashindex2.insert_sync("Hi".to_string(), 1).is_ok());
+        assert_eq!(hashindex1, hashindex2);
+
+        assert!(hashindex1.remove_sync("Hi"));
+        assert_ne!(hashindex1, hashindex2);
     }
 
     #[test]
@@ -2508,6 +2484,7 @@ mod hashset {
         future
     }
 
+    #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn async_wrappers() {
         let hashset = HashSet::<String>::default();
@@ -2585,16 +2562,13 @@ mod hashset {
     }
 
     #[test]
-    fn from_iter() {
+    fn traits() {
         let workload_size = 256;
         let hashset = (0..workload_size)
             .map(|k| k / 2)
             .collect::<HashSet<usize>>();
         assert_eq!(hashset.len(), workload_size / 2);
-    }
 
-    #[test]
-    fn compare() {
         let hashset1: HashSet<String> = HashSet::new();
         let hashset2: HashSet<String> = HashSet::new();
         assert_eq!(hashset1, hashset2);
@@ -3057,19 +3031,6 @@ mod treeindex {
     }
 
     #[test]
-    fn from_iter() {
-        let empty = std::iter::empty().collect::<TreeIndex<usize, usize>>();
-        assert!(empty.is_empty());
-
-        let treeindex = [(3, 30), (1, 10), (2, 20), (1, 11), (3, 31)]
-            .into_iter()
-            .collect::<TreeIndex<usize, usize>>();
-        assert_eq!(treeindex.len(), 3);
-        let guard = Guard::new();
-        assert!(treeindex.iter(&guard).eq([(&1, &10), (&2, &20), (&3, &30)]));
-    }
-
-    #[test]
     fn comparable() {
         let tree: TreeIndex<CmpTest, usize> = TreeIndex::default();
 
@@ -3290,82 +3251,63 @@ mod treeindex {
     }
 
     #[test]
-    fn clear() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-        let tree: TreeIndex<String, R> = TreeIndex::default();
-
-        let workload_size = if cfg!(miri) { 512 } else { 4096 };
-        for k in 0..workload_size {
-            assert!(tree.insert_sync(format!("{k}"), R::new(&INST_CNT)).is_ok());
-        }
-        assert!(INST_CNT.load(Relaxed) >= workload_size);
-        assert_eq!(tree.len(), workload_size);
-        tree.clear();
-        drop(tree);
-        assert_eq!(INST_CNT.load(Relaxed), 0);
-    }
-
-    #[test]
-    fn remove_all() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-        let tree: TreeIndex<String, R> = TreeIndex::default();
-
-        let workload_size = if cfg!(miri) { 256 } else { 4096 };
-        for k in 0..workload_size {
-            assert!(tree.insert_sync(format!("{k}"), R::new(&INST_CNT)).is_ok());
-        }
-        for k in 0..workload_size {
-            assert!(tree.remove_sync(&format!("{k}")));
-        }
-        assert_eq!(tree.len(), 0);
-        drop(tree);
-        assert_eq!(INST_CNT.load(Relaxed), 0);
-    }
-
-    #[test]
     fn reclaim() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-        struct R(usize);
-        impl R {
-            fn new() -> R {
-                R(INST_CNT.fetch_add(1, Relaxed))
-            }
-        }
-        impl Clone for R {
-            fn clone(&self) -> Self {
-                INST_CNT.fetch_add(1, Relaxed);
-                R(self.0)
-            }
-        }
-        impl Drop for R {
-            fn drop(&mut self) {
-                INST_CNT.fetch_sub(1, Relaxed);
-            }
-        }
 
         let data_size = if cfg!(miri) { 512 } else { 4096 };
+        let forward_size = if cfg!(miri) { 256 } else { 4096 };
+        for (size, reverse) in [(forward_size, false), (data_size, true)] {
+            let tree: TreeIndex<String, R> = TreeIndex::new();
+            for k in 0..size {
+                assert!(tree.insert_sync(format!("{k}"), R::new(&INST_CNT)).is_ok());
+            }
+            assert!(INST_CNT.load(Relaxed) >= size);
+            assert_eq!(tree.len(), size);
+            for k in 0..size {
+                let key = if reverse { size - k - 1 } else { k };
+                assert!(tree.remove_sync(&format!("{key}")));
+            }
+            assert!(tree.is_empty());
+            drop(tree);
+            assert_eq!(INST_CNT.load(Relaxed), 0);
+        }
+
         let tree: TreeIndex<String, R> = TreeIndex::new();
         for k in 0..data_size {
-            assert!(tree.insert_sync(format!("{k}"), R::new()).is_ok());
+            assert!(tree.insert_sync(format!("{k}"), R::new(&INST_CNT)).is_ok());
         }
-        for k in (0..data_size).rev() {
-            assert!(tree.remove_sync(&format!("{k}")));
-        }
+        assert!(INST_CNT.load(Relaxed) >= data_size);
+        assert_eq!(tree.len(), data_size);
+        tree.clear();
+        assert!(tree.is_empty());
         drop(tree);
         assert_eq!(INST_CNT.load(Relaxed), 0);
 
         let tree: TreeIndex<usize, R> = TreeIndex::new();
         for k in 0..(data_size / 16) {
-            assert!(tree.insert_sync(k, R::new()).is_ok());
+            assert!(tree.insert_sync(k, R::new(&INST_CNT)).is_ok());
         }
         tree.clear();
+        assert!(tree.is_empty());
         drop(tree);
         assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]
-    fn clone() {
+    fn traits() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+
+        let empty = std::iter::empty().collect::<TreeIndex<usize, usize>>();
+        assert!(empty.is_empty());
+        let treeindex = [(3, 30), (1, 10), (2, 20), (1, 11), (3, 31)]
+            .into_iter()
+            .collect::<TreeIndex<usize, usize>>();
+        assert_eq!(treeindex.len(), 3);
+        {
+            let guard = Guard::new();
+            assert!(treeindex.iter(&guard).eq([(&1, &10), (&2, &20), (&3, &30)]));
+        }
+
         let tree: TreeIndex<usize, R> = TreeIndex::default();
 
         let workload_size = 256;
@@ -3381,10 +3323,7 @@ mod treeindex {
         drop(tree);
         drop(tree_clone);
         assert_eq!(INST_CNT.load(Relaxed), 0);
-    }
 
-    #[test]
-    fn compare() {
         let tree1: TreeIndex<String, usize> = TreeIndex::new();
         let tree2: TreeIndex<String, usize> = TreeIndex::new();
         assert_eq!(tree1, tree2);
@@ -4597,18 +4536,25 @@ mod serde {
     }
 
     #[test]
-    fn hashmap() {
+    fn maps() {
+        let tokens = [
+            Token::Map { len: None },
+            Token::U64(2),
+            Token::I16(-6),
+            Token::MapEnd,
+        ];
         let hashmap: HashMap<u64, i16> = HashMap::new();
         assert!(hashmap.insert_sync(2, -6).is_ok());
-        assert_tokens(
-            &hashmap,
-            &[
-                Token::Map { len: None },
-                Token::U64(2),
-                Token::I16(-6),
-                Token::MapEnd,
-            ],
-        );
+        assert_tokens(&hashmap, &tokens);
+
+        let hashindex: HashIndex<u64, i16> = HashIndex::new();
+        assert!(hashindex.insert_sync(2, -6).is_ok());
+        assert_tokens(&hashindex, &tokens);
+
+        let hashcache: HashCache<u64, i16> = HashCache::with_capacity(0, 64);
+        assert_tokens(&hashcache, &[Token::Map { len: None }, Token::MapEnd]);
+        assert!(hashcache.put_sync(2, -6).is_ok());
+        assert_tokens(&hashcache, &tokens);
     }
 
     #[test]
@@ -4618,36 +4564,6 @@ mod serde {
         assert_tokens(
             &hashset,
             &[Token::Seq { len: None }, Token::U64(2), Token::SeqEnd],
-        );
-    }
-
-    #[test]
-    fn hashindex() {
-        let hashindex: HashIndex<u64, i16> = HashIndex::new();
-        assert!(hashindex.insert_sync(2, -6).is_ok());
-        assert_tokens(
-            &hashindex,
-            &[
-                Token::Map { len: None },
-                Token::U64(2),
-                Token::I16(-6),
-                Token::MapEnd,
-            ],
-        );
-    }
-
-    #[test]
-    fn hashcache() {
-        let hashcache: HashCache<u64, i16> = HashCache::with_capacity(0, 64);
-        assert!(hashcache.put_sync(2, -6).is_ok());
-        assert_tokens(
-            &hashcache,
-            &[
-                Token::Map { len: None },
-                Token::U64(2),
-                Token::I16(-6),
-                Token::MapEnd,
-            ],
         );
     }
 
@@ -4667,12 +4583,6 @@ mod serde {
         assert_eq!(*hashcache.capacity_range().start(), 0);
         assert!(*hashcache.capacity_range().end() >= 2048);
         assert!(hashcache.len() > 64);
-    }
-
-    #[test]
-    fn empty_hashcache() {
-        let hashcache: HashCache<u64, i16> = HashCache::with_capacity(0, 64);
-        assert_tokens(&hashcache, &[Token::Map { len: None }, Token::MapEnd]);
     }
 
     #[test]

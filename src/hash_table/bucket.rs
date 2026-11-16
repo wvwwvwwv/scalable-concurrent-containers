@@ -250,7 +250,11 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         // `array_len` counts buckets, not slots: 2..=4 -> 1, 8..=16 -> 3, 32..=256 -> 7, and >=512
         // -> 15.
-        let sampling_mask = array_len.trailing_zeros().next_power_of_two().clamp(2, 16) - 1;
+        let sampling_mask = array_len
+            .trailing_zeros()
+            .next_power_of_two()
+            .clamp(2, u32::try_from(BUCKET_LEN / 2).unwrap_or(16))
+            - 1;
         if u32::from(partial_hash) & sampling_mask == 0 {
             guard.set_has_garbage();
         }
