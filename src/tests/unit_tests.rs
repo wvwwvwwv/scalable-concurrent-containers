@@ -138,7 +138,7 @@ mod hashmap {
     use std::future::Future;
     use std::hash::{Hash, Hasher};
     use std::mem::size_of;
-    use std::panic::{RefUnwindSafe, UnwindSafe};
+    use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
     use std::rc::Rc;
     use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
     use std::sync::atomic::{AtomicU64, AtomicUsize};
@@ -715,6 +715,20 @@ mod hashmap {
         assert!(hashmap.capacity() < reserved_capacity);
         assert_eq!(hashmap.len(), 0);
         assert_eq!(INST_CNT.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn reserve_panic() {
+        let hashmap = HashMap::<u64, u64>::with_capacity(64);
+        let map_reservation = hashmap.reserve(1).unwrap();
+        assert!(hashmap.insert_sync(1, 1).is_ok());
+        let capacity = hashmap.capacity_range();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let _ = hashmap.reserve(1_usize << (usize::BITS - 3));
+        }));
+        assert!(result.is_err());
+        assert_eq!(hashmap.capacity_range(), capacity);
+        drop(map_reservation);
     }
 
     #[cfg_attr(miri, ignore)]
@@ -2618,6 +2632,9 @@ mod hashcache {
     #[test]
     fn set_maximum_capacity() {
         let hashcache: HashCache<usize, usize> = HashCache::with_capacity(128, 256);
+        for key in 4096..8192 {
+            assert!(hashcache.put_sync(key, key).is_ok());
+        }
         thread::scope(|scope| {
             for worker in 0..4 {
                 let hashcache = &hashcache;
@@ -2634,6 +2651,31 @@ mod hashcache {
         });
         assert_eq!(hashcache.set_maximum_capacity(512), 512);
         assert_eq!(hashcache.capacity_range(), 128..=512);
+    }
+
+    #[test]
+    fn maximum_capacity_shrink() {
+        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+
+        let hashcache = HashCache::<usize, R>::with_capacity(0, 512);
+        for key in 0..4096 {
+            assert!(hashcache.put_sync(key, R::new(&INST_CNT)).is_ok());
+        }
+        assert_eq!(hashcache.capacity(), 512);
+        assert_eq!(hashcache.len(), 512);
+        assert_eq!(INST_CNT.load(Relaxed), 512);
+
+        assert_eq!(hashcache.set_maximum_capacity(256), 256);
+        assert_eq!(hashcache.set_maximum_capacity(64), 64);
+        for key in 4096..8192 {
+            assert!(hashcache.put_sync(key, R::new(&INST_CNT)).is_ok());
+        }
+        assert_eq!(hashcache.capacity_range(), 0..=64);
+        assert_eq!(hashcache.capacity(), 64);
+        assert_eq!(hashcache.len(), 64);
+        assert_eq!(INST_CNT.load(Relaxed), 64);
+        drop(hashcache);
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]

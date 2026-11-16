@@ -124,12 +124,18 @@ where
                 Relaxed,
             ) {
                 Ok(_) => {
-                    let guard = Guard::new();
-                    if let Some(current_array) = self.array(&guard) {
-                        if !current_array.has_linked_array() {
-                            self.try_resize(current_array, &guard);
+                    let rollback = ExitGuard::new(additional_capacity, |additional| {
+                        self.minimum_capacity_var().fetch_sub(additional, Relaxed);
+                    });
+                    {
+                        let guard = Guard::new();
+                        if let Some(current_array) = self.array(&guard) {
+                            if !current_array.has_linked_array() {
+                                self.try_resize(current_array, &guard);
+                            }
                         }
                     }
+                    rollback.forget();
                     return additional_capacity;
                 }
                 Err(actual) => current_minimum_capacity = actual,
@@ -379,7 +385,9 @@ where
 
             let bucket_index = current_array.bucket_index(hash);
             let bucket = current_array.bucket(bucket_index);
-            if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
+            if TYPE == CACHE && current_array.num_slots() > self.maximum_capacity() {
+                self.try_resize(current_array, async_guard.guard());
+            } else if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
                 && bucket.len() >= BUCKET_LEN - 1
                 && current_array.initiate_sampling(hash)
             {
@@ -417,7 +425,9 @@ where
             }
 
             let bucket = current_array.bucket(bucket_index);
-            if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
+            if TYPE == CACHE && current_array.num_slots() > self.maximum_capacity() {
+                self.try_resize(current_array, &guard);
+            } else if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
                 && bucket.len() >= BUCKET_LEN - 1
                 && current_array.initiate_sampling(hash)
             {
@@ -512,7 +522,9 @@ where
         guard: &Guard,
     ) -> Option<LockedBucket<K, V, L, TYPE>> {
         if let Some(current_array) = self.array(guard) {
-            if current_array.has_linked_array() {
+            if current_array.has_linked_array()
+                || (TYPE == CACHE && current_array.num_slots() > self.maximum_capacity())
+            {
                 return None;
             }
             let bucket_index = current_array.bucket_index(hash);
@@ -815,7 +827,9 @@ where
             }
 
             let mut bucket = current_array.bucket(bucket_index);
-            if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
+            if TYPE == CACHE && current_array.num_slots() > self.maximum_capacity() {
+                self.try_resize(current_array, guard);
+            } else if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
                 && bucket.len() >= BUCKET_LEN - 1
                 && current_array.initiate_sampling(hash)
             {
@@ -1052,8 +1066,8 @@ where
     ) {
         // Need to pre-allocate slots if the container is shrinking or the old bucket overflows,
         // because incomplete relocation of entries may result in duplicate key problems.
-        let pre_allocate_slots =
-            old_array.len() > current_array.len() || old_writer.len() > BUCKET_LEN;
+        let pre_allocate_slots = TYPE != CACHE
+            && (old_array.len() > current_array.len() || old_writer.len() > BUCKET_LEN);
         let old_data_block = old_array.data_block(old_index);
         let mut entry_ptr = EntryPtr::null();
         let mut position = 0;
@@ -1395,9 +1409,12 @@ where
         );
         let capacity = current_array.num_slots();
 
-        let try_resize = BucketArray::<K, V, L, TYPE>::need_enlarge(capacity, estimation)
+        let try_resize = capacity < minimum_capacity
+            || capacity > maximum_capacity
+            || BucketArray::<K, V, L, TYPE>::need_enlarge(capacity, estimation)
             || BucketArray::<K, V, L, TYPE>::need_shrink(capacity, estimation);
-        let try_drop_table = estimation == 0 && minimum_capacity == 0;
+        let try_drop_table =
+            estimation == 0 && minimum_capacity == 0 && capacity <= maximum_capacity;
         if !try_resize && !try_drop_table {
             // Nothing to do.
             return;

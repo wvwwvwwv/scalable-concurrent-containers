@@ -357,12 +357,18 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     ) {
         debug_assert!(self.rw_lock.is_locked(Relaxed));
 
+        if TYPE == CACHE {
+            drop(self.evict_lru_head(data_block));
+        }
         let entry = if let Some(link) = link_ref(from_entry_ptr.link_ptr) {
             link.data_block.read(from_entry_ptr.pos as usize)
         } else {
             data_block_ref(from_data_block).read(from_entry_ptr.pos as usize)
         };
-        self.insert(data_block, hash, entry);
+        let inserted = self.insert(data_block, hash, entry);
+        if TYPE == CACHE {
+            self.update_lru_tail(&inserted);
+        }
 
         let mo = if TYPE == INDEX { Release } else { Relaxed };
         if let Some(link) = link_ref(from_entry_ptr.link_ptr) {

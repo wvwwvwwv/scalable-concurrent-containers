@@ -3,6 +3,11 @@
 
 ## Version 3
 
+## 3.9.1
+
+* Harden panic/OOM handling.
+* `HashCache` shrinks properly when the maximum capacity is set to a smaller value.
+
 ## 3.9.0
 
 * Add `HashCache::set_maximum_capacity`: [`#139`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/139).

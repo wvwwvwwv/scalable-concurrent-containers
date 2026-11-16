@@ -1145,7 +1145,7 @@ where
     ///
     /// The requested capacity is rounded up to a power of two and clamped to the fixed minimum
     /// capacity, the smallest supported table capacity, and the maximum supported capacity.
-    /// The minimum capacity is never changed.
+    /// The minimum capacity is never changed. Shrinking is incremental and may evict entries.
     ///
     /// # Examples
     ///
