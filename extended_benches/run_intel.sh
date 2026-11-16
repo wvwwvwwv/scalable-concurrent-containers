@@ -7,7 +7,7 @@ RUSTFLAGS='-C target_feature=+avx2' cargo build --release
 mkdir -p "$OUT"
 
 function bench {
-    ARGS="--operations 4 $2"
+    ARGS=$2
     date
 
     file="$OUT/$1.csv"
