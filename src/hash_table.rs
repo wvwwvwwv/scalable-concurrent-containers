@@ -10,7 +10,7 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
-use bucket::{BUCKET_LEN, CACHE, EntryPtr, INDEX, LruList, MAP, Reader, Writer};
+use bucket::{BUCKET_LEN, CACHE, EntryPtr, INDEX, LruList, Reader, RelocationState, Writer};
 use bucket_array::BucketArray;
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicUsize;
@@ -1062,17 +1062,34 @@ where
         old_writer: &Writer<K, V, L, TYPE>,
     ) {
         let end_target_index = target_index + (current_array.len() / old_array.len()).max(1);
+        let growing = current_array.len() >= old_array.len();
+
+        // Growth ranges are disjoint.
+        debug_assert!(
+            !growing
+                || (target_index..end_target_index)
+                    .map(|i| current_array.bucket(i).len())
+                    .sum::<usize>()
+                    == 0
+        );
+
+        let relocation_state = if TYPE == INDEX || growing {
+            RelocationState::empty()
+        } else {
+            current_array.bucket(target_index).begin_relocation()
+        };
         let rollback = ExitGuard::new(
-            (),
+            relocation_state,
             #[cold]
-            |()| {
-                Self::rollback_relocated_entries(
-                    current_array,
-                    target_index,
-                    end_target_index,
-                    old_array.data_block(old_index),
-                    old_writer,
-                );
+            |state| {
+                for index in target_index..end_target_index {
+                    let bucket = current_array.bucket(index);
+                    if TYPE == INDEX {
+                        bucket.discard_staged();
+                    } else {
+                        bucket.discard_relocated(&state);
+                    }
+                }
             },
         );
         let old_data_block = old_array.data_block(old_index);
@@ -1104,41 +1121,6 @@ where
             }
         }
         rollback.forget();
-    }
-
-    /// Rolls back relocated entries.
-    #[cold]
-    fn rollback_relocated_entries(
-        current_array: &BucketArray<K, V, L, TYPE>,
-        target_index: usize,
-        end_target_index: usize,
-        old_data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
-        old_writer: &Writer<K, V, L, TYPE>,
-    ) {
-        if TYPE == INDEX {
-            // Staged slots are their own journal; never drop their source-owned K,V.
-            for index in target_index..end_target_index {
-                current_array.bucket(index).discard_staged();
-            }
-            return;
-        }
-
-        debug_assert!(TYPE == MAP || TYPE == CACHE);
-        let mut source = EntryPtr::null();
-        while source.find_next(old_writer) {
-            let key = source.key(old_data_block);
-            let hash = u64::from(source.partial_hash(old_writer));
-            // *NEVER* invoke the hasher while unwinding.
-            for index in target_index..end_target_index {
-                let bucket = current_array.bucket(index);
-                let data_block = current_array.data_block(index);
-                let mut inserted = bucket.get_entry_ptr(data_block, key, hash);
-                if inserted.is_valid() {
-                    forget(bucket.remove(data_block, &mut inserted));
-                    break;
-                }
-            }
-        }
     }
 
     /// Starts incremental rehashing.

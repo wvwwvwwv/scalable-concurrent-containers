@@ -50,7 +50,7 @@ use super::{Equivalent, Guard};
 /// ## Unwind safety
 ///
 /// [`HashIndex`] is impervious to out-of-memory errors and panics in user-specified code under one
-/// condition: `H::Hasher::hash`, `K::drop` and `V::drop` must not panic.
+/// condition: `K::drop` and `V::drop` must not panic.
 pub struct HashIndex<K, V, H = RandomState>
 where
     H: BuildHasher,

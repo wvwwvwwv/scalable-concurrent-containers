@@ -3,9 +3,12 @@ mod common {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::thread::panicking;
 
+    use crate::exit_guard::ExitGuard;
     use crate::hash_table::HashTable;
     use crate::hash_table::bucket::{CACHE, DoublyLinkedList, Writer};
+    use crate::hash_table::bucket::{EntryPtr, MAP};
     use crate::hash_table::bucket_array::BucketArray;
     use crate::{Equivalent, HashCache, HashIndex, HashMap};
     use sdd::AtomicRaw;
@@ -15,8 +18,14 @@ mod common {
         static PANIC: AtomicBool = AtomicBool::new(false);
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
 
-        #[derive(Eq, PartialEq)]
         struct Key(usize);
+        impl PartialEq for Key {
+            fn eq(&self, other: &Self) -> bool {
+                assert!(!panicking(), "equality during rollback");
+                self.0 == other.0
+            }
+        }
+        impl Eq for Key {}
 
         impl Hash for Key {
             fn hash<H: Hasher>(&self, state: &mut H) {
@@ -67,8 +76,14 @@ mod common {
             }
             fn write(&mut self, _: &[u8]) {}
         }
-        #[derive(Eq, PartialEq)]
         struct Key(usize);
+        impl PartialEq for Key {
+            fn eq(&self, other: &Self) -> bool {
+                assert!(!panicking(), "equality during rollback");
+                self.0 == other.0
+            }
+        }
+        impl Eq for Key {}
         impl Hash for Key {
             fn hash<H: Hasher>(&self, state: &mut H) {
                 if PANIC.load(Relaxed) {
@@ -77,19 +92,13 @@ mod common {
                 0_usize.hash(state);
             }
         }
-
         let cache = HashCache::with_hasher(BuildHasherDefault::<ZeroHasher>::default());
         let old = BucketArray::<Key, R, DoublyLinkedList, CACHE>::alloc(64, AtomicRaw::null());
         let current = BucketArray::<Key, R, DoublyLinkedList, CACHE>::alloc(256, AtomicRaw::null());
         {
             let source = Writer::lock_sync(old.bucket(0)).unwrap();
-            let target = Writer::lock_sync(current.bucket(0)).unwrap();
             for key in 0..81 {
                 source.insert(old.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
-            }
-            for key in 100..116 {
-                let entry = target.insert(current.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
-                target.update_lru_tail(&entry);
             }
         }
         PANIC.store(true, Relaxed);
@@ -100,26 +109,14 @@ mod common {
         PANIC.store(false, Relaxed);
         assert!(result.is_err());
         assert_eq!(old.bucket(0).len(), 81);
-        assert_eq!(current.bucket(0).len(), 16);
-        assert_eq!(INST_CNT.load(Relaxed), 97);
-        {
-            // Rollback must restore the original LRU chain as well as occupied slots.
-            let target = Writer::lock_sync(current.bucket(0)).unwrap();
-            for key in 116..132 {
-                let entry = target.insert(current.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
-                target.update_lru_tail(&entry);
-            }
-            let evicted = target.evict_lru_head(current.data_block(0)).unwrap();
-            assert_eq!(evicted.0.0, 100);
-            drop(evicted);
-        }
+        assert_eq!(current.bucket(0).len(), 0);
+        assert_eq!(INST_CNT.load(Relaxed), 81);
         let source = Writer::lock_sync(old.bucket(0)).unwrap();
         assert!(cache.relocate_bucket_sync::<false>(&current, &old, 0, source));
-        assert_eq!(current.bucket(0).len(), 112);
-        assert_eq!(INST_CNT.load(Relaxed), 112);
+        assert_eq!(current.bucket(0).len(), 81);
         {
             let target = Writer::lock_sync(current.bucket(0)).unwrap();
-            for key in (0..81).chain(101..132) {
+            for key in 0..81 {
                 assert!(
                     target
                         .get_entry_ptr(current.data_block(0), &Key(key), 0)
@@ -132,6 +129,121 @@ mod common {
             old.drop_in_place();
         }
         assert_eq!(INST_CNT.load(Relaxed), 0);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn shrink_relocation_rollback() {
+        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+        struct Key(usize);
+        impl PartialEq for Key {
+            fn eq(&self, other: &Self) -> bool {
+                assert!(!panicking(), "equality during rollback");
+                self.0 == other.0
+            }
+        }
+        impl Eq for Key {}
+        impl Hash for Key {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                0_usize.hash(state);
+            }
+        }
+        macro_rules! check {
+            ($container:ident, $list:ty, $kind:ident) => {{
+                let table = $container::<Key, R>::new();
+                let old = BucketArray::<Key, R, $list, $kind>::alloc(256, AtomicRaw::null());
+                let current = BucketArray::<Key, R, $list, $kind>::alloc(64, AtomicRaw::null());
+                {
+                    let source = Writer::lock_sync(old.bucket(0)).unwrap();
+                    for key in 100..141 {
+                        source.insert(old.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
+                    }
+                }
+                let source = Writer::lock_sync(old.bucket(0)).unwrap();
+                assert!(table.relocate_bucket_sync::<false>(&current, &old, 0, source));
+                {
+                    let target = Writer::lock_sync(current.bucket(0)).unwrap();
+                    for key in 108..116 {
+                        let mut entry = target.get_entry_ptr(current.data_block(0), &Key(key), 0);
+                        drop(target.remove(current.data_block(0), &mut entry));
+                    }
+                    assert_eq!(target.len(), 33);
+                }
+                {
+                    let source = Writer::lock_sync(old.bucket(1)).unwrap();
+                    for key in 0..64 {
+                        source.insert(old.data_block(1), 0, (Key(key), R::new(&INST_CNT)));
+                    }
+                }
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    let source = Writer::lock_sync(old.bucket(1)).unwrap();
+                    let target = Writer::lock_sync(current.bucket(0)).unwrap();
+                    let _rollback = ExitGuard::new(target.begin_relocation(), |state| {
+                        target.discard_relocated(&state);
+                    });
+                    let mut entry = EntryPtr::null();
+                    for _ in 0..20 {
+                        assert!(entry.find_next(&source));
+                        target.insert_from(current.data_block(0), 0, old.data_block(1), &entry);
+                    }
+                    assert_eq!(target.len(), 53);
+                    // Inject failure at a between-entry boundary, without unwinding GlobalAlloc.
+                    panic!("second source migration failed");
+                }));
+                assert!(result.is_err());
+                assert_eq!(old.bucket(1).len(), 64);
+                assert_eq!(current.bucket(0).len(), 33);
+                assert_eq!(INST_CNT.load(Relaxed), 97);
+                if $kind == CACHE {
+                    let target = Writer::lock_sync(current.bucket(0)).unwrap();
+                    for key in 108..116 {
+                        let entry =
+                            target.insert(current.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
+                        target.update_lru_tail(&entry);
+                    }
+                    for key in (100..108).chain(116..132) {
+                        let entry = target.get_entry_ptr(current.data_block(0), &Key(key), 0);
+                        target.update_lru_tail(&entry);
+                    }
+                    let evicted = target.evict_lru_head(current.data_block(0)).unwrap();
+                    assert_eq!(evicted.0.0, 108);
+                    drop(evicted);
+                }
+                let source = Writer::lock_sync(old.bucket(1)).unwrap();
+                assert!(table.relocate_bucket_sync::<false>(&current, &old, 1, source));
+                assert_eq!(
+                    current.bucket(0).len(),
+                    if $kind == CACHE { 104 } else { 97 }
+                );
+                {
+                    let target = Writer::lock_sync(current.bucket(0)).unwrap();
+                    for key in 0..64 {
+                        assert!(
+                            target
+                                .get_entry_ptr(current.data_block(0), &Key(key), 0)
+                                .is_valid()
+                        );
+                    }
+                    for key in 100..141 {
+                        if (108..116).contains(&key) {
+                            continue;
+                        }
+                        assert!(
+                            target
+                                .get_entry_ptr(current.data_block(0), &Key(key), 0)
+                                .is_valid()
+                        );
+                    }
+                }
+                unsafe {
+                    current.drop_in_place();
+                    old.drop_in_place();
+                }
+                assert_eq!(INST_CNT.load(Relaxed), 0);
+            }};
+        }
+        check!(HashMap, (), MAP);
+        check!(HashCache, DoublyLinkedList, CACHE);
     }
 
     pub struct R(pub &'static AtomicUsize);
@@ -1514,7 +1626,6 @@ mod hashmap {
             let removed = Arc::new(AtomicU64::new(data_size));
             let removed_clone = removed.clone();
             let task = tokio::task::spawn(async move {
-                // test insert
                 barrier_clone.wait().await;
                 let mut iterated = 0;
                 let mut checker = BTreeSet::new();
@@ -1543,7 +1654,6 @@ mod hashmap {
                     assert!(checker.contains(&key));
                 }
 
-                // test remove
                 barrier_clone.wait().await;
                 iterated = 0;
                 max = removed_clone.load(Acquire);
@@ -1565,7 +1675,6 @@ mod hashmap {
                     .await;
             });
 
-            // insert
             barrier.wait().await;
             for i in 0..data_size {
                 if i == data_size / 2 {
@@ -1575,7 +1684,6 @@ mod hashmap {
                 inserted.store(i, Release);
             }
 
-            // remove
             barrier.wait().await;
             for i in (0..data_size).rev() {
                 if i == data_size / 2 {
@@ -2089,8 +2197,7 @@ mod hashindex {
                     for k in num_threads..workload_size {
                         assert!(hashindex.remove_sync(&k));
                     }
-                } else if !cfg!(miri) {
-                    // See notes about `Miri` in `peek*`.
+                } else {
                     for k in 0..num_threads {
                         if k % 2 == 0 {
                             assert!(hashindex.peek_with(&k, |_, _| ()).is_some());
@@ -2280,10 +2387,7 @@ mod hashindex {
                         assert!(result.is_ok());
                     }
                     for id in range.clone() {
-                        if !cfg!(miri) {
-                            // See notes about `Miri` in `peek*`.
-                            assert!(hashindex.peek_with(&id, |_, _| ()).is_some());
-                        }
+                        assert!(hashindex.peek_with(&id, |_, _| ()).is_some());
                     }
 
                     let mut in_range = 0;
@@ -2337,7 +2441,6 @@ mod hashindex {
             let removed = Arc::new(AtomicU64::new(data_size));
             let removed_clone = removed.clone();
             let task = tokio::task::spawn(async move {
-                // test insert
                 barrier_clone.wait().await;
                 let mut iterated = 0;
                 let mut checker = BTreeSet::new();
@@ -2366,7 +2469,6 @@ mod hashindex {
                     assert!(checker.contains(&key));
                 }
 
-                // test remove
                 barrier_clone.wait().await;
                 iterated = 0;
                 max = removed_clone.load(Acquire);
@@ -2388,7 +2490,6 @@ mod hashindex {
                     .await;
             });
 
-            // insert
             barrier.wait().await;
             for i in 0..data_size {
                 if i == data_size / 2 {
@@ -2398,7 +2499,6 @@ mod hashindex {
                 inserted.store(i, Release);
             }
 
-            // remove
             barrier.wait().await;
             for i in (0..data_size).rev() {
                 if i == data_size / 2 {
@@ -2478,19 +2578,13 @@ mod hashindex {
                         assert_eq!(*entry.get(), id);
                     }
                     for id in range.clone() {
-                        if !cfg!(miri) {
-                            // See notes about `Miri` in `peek*`.
-                            hashindex.peek_with(&id, |k, v| assert_eq!(k, v));
-                        }
+                        hashindex.peek_with(&id, |k, v| assert_eq!(k, v));
                         let mut entry = hashindex.get_sync(&id).unwrap();
                         assert_eq!(*entry.get(), id);
                         entry.update(usize::MAX);
                     }
                     for id in range.clone() {
-                        if !cfg!(miri) {
-                            // See notes about `Miri` in `peek*`.
-                            hashindex.peek_with(&id, |_, v| assert_eq!(*v, usize::MAX));
-                        }
+                        hashindex.peek_with(&id, |_, v| assert_eq!(*v, usize::MAX));
                         let entry = hashindex.get_sync(&id).unwrap();
                         assert_eq!(*entry.get(), usize::MAX);
                         entry.remove_entry();
@@ -4362,7 +4456,6 @@ mod treeindex {
                 let inserted = inserted.clone();
                 let removed = removed.clone();
                 let thread = thread::spawn(move || {
-                    // test insert
                     for _ in 0..2 {
                         barrier.wait();
                         let max = inserted.load(Acquire);
@@ -4380,7 +4473,6 @@ mod treeindex {
                         }
                         assert!(iterated >= max);
                     }
-                    // test remove
                     for _ in 0..2 {
                         barrier.wait();
                         let mut prev = 0;
@@ -4396,7 +4488,6 @@ mod treeindex {
                 });
                 threads.push(thread);
             }
-            // insert
             barrier.wait();
             for i in 0..data_size {
                 if i == data_size / 2 {
@@ -4405,7 +4496,6 @@ mod treeindex {
                 assert!(tree.insert_sync(i, 0).is_ok());
                 inserted.store(i, Release);
             }
-            // remove
             barrier.wait();
             for i in (0..data_size).rev() {
                 if i == data_size / 2 {
@@ -4537,7 +4627,6 @@ mod serde {
 
     use crate::{HashCache, HashIndex, HashMap, HashSet, TreeIndex};
 
-    // A length-framed serializer that mutates the container after its header is requested.
     struct MutatingSerializer<F>(F);
 
     struct CountingEntries {

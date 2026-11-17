@@ -58,6 +58,28 @@ pub struct EntryPtr<K, V, const TYPE: char> {
     pos: u8,
 }
 
+/// Original destination state for one MAP/CACHE source-bucket migration.
+///
+/// Migration only modifies primary slots, the original overflow head, and newly prepended nodes.
+/// This makes rollback independent of the size of the preexisting overflow chain.
+pub(crate) struct RelocationState<K, V> {
+    head: *const LinkedBucket<K, V>,
+    occupied: u32,
+    head_occupied: u32,
+}
+
+impl<K, V> RelocationState<K, V> {
+    /// Represents an empty growth destination.
+    #[inline]
+    pub(crate) const fn empty() -> Self {
+        Self {
+            head: ptr::null(),
+            occupied: 0,
+            head_occupied: 0,
+        }
+    }
+}
+
 /// Doubly-linked list interfaces to efficiently manage least-recently-used entries.
 pub trait LruList: Default {
     /// Evicts an entry.
@@ -77,6 +99,10 @@ pub trait LruList: Default {
     fn promote(&self, _tail: u32, _entry: u8) -> Option<u32> {
         None
     }
+
+    /// Resets the linked list.
+    #[inline]
+    fn reset(&self) {}
 }
 
 /// [`DoublyLinkedList`] is an array of `(u8, u8)` implementing [`LruList`].
@@ -436,8 +462,10 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             return;
         }
 
-        let mut link_ptr = self.metadata.load_link();
-        while let Some(link) = link_ref(link_ptr) {
+        // Only use the current head; older nodes may belong to previous migrations during
+        // shrinking.
+        let link_ptr = self.metadata.load_link();
+        if let Some(link) = link_ref(link_ptr) {
             let mut reserved = link.metadata.occupied_bitmap.load(Relaxed);
             if TYPE == INDEX {
                 reserved |= link.metadata.removed_bitmap.load(Relaxed);
@@ -454,7 +482,6 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                 );
                 return;
             }
-            link_ptr = link.metadata.load_link();
         }
 
         // Allocate before copying.
@@ -475,51 +502,55 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         self.metadata.link.store(link.into_raw(), Release);
     }
 
-    /// Copies into a prepared destination, publishing for MAP/CACHE and staging for INDEX.
+    /// Captures the pre-existing occupied slots and overflow boundary.
     #[inline]
-    fn insert_copied_entry<const LEN: usize>(
-        &self,
-        metadata: &Metadata<K, V, LEN>,
-        data_block: &DataBlock<K, V, LEN>,
-        pos: u8,
-        partial_hash: u8,
-        from_data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
-        from_entry_ptr: &EntryPtr<K, V, TYPE>,
-    ) {
-        let occupied = metadata.occupied_bitmap.load(Relaxed);
-        metadata.update_partial_hash::<TYPE>(pos, partial_hash);
+    pub(crate) fn begin_relocation(&self) -> RelocationState<K, V> {
+        debug_assert!(self.rw_lock.is_locked(Relaxed));
 
-        debug_assert!((pos as usize) < LEN);
-        debug_assert_eq!(occupied & (1_u32 << pos), 0);
-
-        if TYPE == INDEX {
-            // `occupied = unset && removed = set` means the entry is staged.
-            let removed = metadata.removed_bitmap.load(Relaxed);
-            debug_assert_eq!(removed & (1_u32 << pos), 0);
-
-            metadata
-                .removed_bitmap
-                .store(removed | (1_u32 << pos), Relaxed);
+        let head = self.metadata.load_link();
+        RelocationState {
+            head,
+            occupied: self.metadata.occupied_bitmap.load(Relaxed),
+            head_occupied: link_ref(head)
+                .map_or(0, |link| link.metadata.occupied_bitmap.load(Relaxed)),
         }
+    }
 
-        let entry = if let Some(link) = link_ref(from_entry_ptr.link_ptr) {
-            link.data_block.read(from_entry_ptr.pos as usize)
-        } else {
-            data_block_ref(from_data_block).read(from_entry_ptr.pos as usize)
-        };
-        data_block.write(pos as usize, entry.0, entry.1);
-        if TYPE != INDEX {
-            metadata
+    /// Discards relocated entries.
+    #[cold]
+    pub(crate) fn discard_relocated(&self, state: &RelocationState<K, V>) {
+        debug_assert_ne!(TYPE, INDEX);
+        debug_assert!(self.rw_lock.is_locked(Relaxed));
+
+        let added = self.metadata.occupied_bitmap.load(Relaxed) & !state.occupied;
+        let mut discarded = added.count_ones() as usize;
+        if TYPE == CACHE {
+            self.lru_list.reset();
+            self.metadata.removed_bitmap.store(0, Relaxed);
+        }
+        self.metadata.occupied_bitmap.store(state.occupied, Relaxed);
+
+        // No pre-existing nodes are unlinked.
+        let mut head = self.metadata.load_link();
+        while head != state.head {
+            let link = link_ref(head).unwrap();
+            discarded += link.metadata.occupied_bitmap.load(Relaxed).count_ones() as usize;
+            link.metadata.occupied_bitmap.store(0, Relaxed);
+            let mut entry = EntryPtr::<K, V, TYPE> {
+                link_ptr: head,
+                pos: INVALID,
+            };
+            entry.unlink(&self.metadata.link);
+            head = self.metadata.load_link();
+        }
+        if let Some(link) = link_ref(state.head) {
+            let occupied = link.metadata.occupied_bitmap.load(Relaxed);
+            discarded += (occupied & !state.head_occupied).count_ones() as usize;
+            link.metadata
                 .occupied_bitmap
-                .store(occupied | (1_u32 << pos), Relaxed);
-            self.len.store(self.len() + 1, Relaxed);
-            if TYPE == CACHE && LEN == BUCKET_LEN {
-                self.update_lru_tail(&EntryPtr {
-                    link_ptr: ptr::null(),
-                    pos,
-                });
-            }
+                .store(state.head_occupied, Relaxed);
         }
+        self.len.store(self.len() - discarded, Relaxed);
     }
 
     /// Publishes staged entries, without allocation, reclamation, or user code.
@@ -579,6 +610,53 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                 let pos = first_slot(occupied_bitmap);
                 data_block_ref(data_block).drop_in_place(pos as usize);
                 occupied_bitmap -= 1_u32 << pos;
+            }
+        }
+    }
+
+    /// Inserts the copied entry into a prepared slot.
+    #[inline]
+    fn insert_copied_entry<const LEN: usize>(
+        &self,
+        metadata: &Metadata<K, V, LEN>,
+        data_block: &DataBlock<K, V, LEN>,
+        pos: u8,
+        partial_hash: u8,
+        from_data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
+        from_entry_ptr: &EntryPtr<K, V, TYPE>,
+    ) {
+        let occupied = metadata.occupied_bitmap.load(Relaxed);
+        metadata.update_partial_hash::<TYPE>(pos, partial_hash);
+
+        debug_assert!((pos as usize) < LEN);
+        debug_assert_eq!(occupied & (1_u32 << pos), 0);
+
+        if TYPE == INDEX {
+            // `occupied = unset && removed = set` means the entry is staged.
+            let removed = metadata.removed_bitmap.load(Relaxed);
+            debug_assert_eq!(removed & (1_u32 << pos), 0);
+
+            metadata
+                .removed_bitmap
+                .store(removed | (1_u32 << pos), Relaxed);
+        }
+
+        let entry = if let Some(link) = link_ref(from_entry_ptr.link_ptr) {
+            link.data_block.read(from_entry_ptr.pos as usize)
+        } else {
+            data_block_ref(from_data_block).read(from_entry_ptr.pos as usize)
+        };
+        data_block.write(pos as usize, entry.0, entry.1);
+        if TYPE != INDEX {
+            metadata
+                .occupied_bitmap
+                .store(occupied | (1_u32 << pos), Relaxed);
+            self.len.store(self.len() + 1, Relaxed);
+            if TYPE == CACHE && LEN == BUCKET_LEN {
+                self.update_lru_tail(&EntryPtr {
+                    link_ptr: ptr::null(),
+                    pos,
+                });
             }
         }
     }
@@ -741,6 +819,49 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 }
 
 impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
+    /// Gets an [`EntryPtr`] pointing to the slot containing the key.
+    ///
+    /// Returns an invalid [`EntryPtr`] if the key is not present.
+    #[inline]
+    pub(crate) fn get_entry_ptr<Q>(
+        &self,
+        data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
+        key: &Q,
+        hash: u64,
+    ) -> EntryPtr<K, V, TYPE>
+    where
+        Q: Equivalent<K> + ?Sized,
+    {
+        if self.len() != 0 {
+            let partial_hash = partial_hash::<TYPE>(hash);
+            if let Some((_, pos)) = Self::search_data_block(
+                &self.metadata,
+                data_block_ref(data_block),
+                key,
+                partial_hash,
+            ) {
+                return EntryPtr {
+                    link_ptr: ptr::null(),
+                    pos,
+                };
+            }
+
+            let mut current_link_ptr = self.metadata.load_link();
+            while let Some(link) = link_ref(current_link_ptr) {
+                if let Some((_, pos)) =
+                    Self::search_data_block(&link.metadata, &link.data_block, key, partial_hash)
+                {
+                    return EntryPtr {
+                        link_ptr: current_link_ptr,
+                        pos,
+                    };
+                }
+                current_link_ptr = link.metadata.load_link();
+            }
+        }
+        EntryPtr::null()
+    }
+
     /// Searches for an entry containing the key.
     ///
     /// Returns `None` if the key is not present.
@@ -797,49 +918,6 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             link_ptr = link.metadata.load_link();
         }
         None
-    }
-
-    /// Gets an [`EntryPtr`] pointing to the slot containing the key.
-    ///
-    /// Returns an invalid [`EntryPtr`] if the key is not present.
-    #[inline]
-    pub(crate) fn get_entry_ptr<Q>(
-        &self,
-        data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
-        key: &Q,
-        hash: u64,
-    ) -> EntryPtr<K, V, TYPE>
-    where
-        Q: Equivalent<K> + ?Sized,
-    {
-        if self.len() != 0 {
-            let partial_hash = partial_hash::<TYPE>(hash);
-            if let Some((_, pos)) = Self::search_data_block(
-                &self.metadata,
-                data_block_ref(data_block),
-                key,
-                partial_hash,
-            ) {
-                return EntryPtr {
-                    link_ptr: ptr::null(),
-                    pos,
-                };
-            }
-
-            let mut current_link_ptr = self.metadata.load_link();
-            while let Some(link) = link_ref(current_link_ptr) {
-                if let Some((_, pos)) =
-                    Self::search_data_block(&link.metadata, &link.data_block, key, partial_hash)
-                {
-                    return EntryPtr {
-                        link_ptr: current_link_ptr,
-                        pos,
-                    };
-                }
-                current_link_ptr = link.metadata.load_link();
-            }
-        }
-        EntryPtr::null()
     }
 
     /// Searches the supplied data block for the entry containing the key.
@@ -1372,6 +1450,13 @@ impl LruList for DoublyLinkedList {
 
         // Update `head`.
         Some(u32::from(entry) + 1)
+    }
+
+    #[inline]
+    fn reset(&self) {
+        for entry in &self.0 {
+            unsafe { entry.get().write((0, 0)) };
+        }
     }
 }
 

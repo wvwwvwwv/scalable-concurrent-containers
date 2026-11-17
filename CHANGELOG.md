@@ -6,6 +6,7 @@
 ## 3.9.1
 
 * Fix a data race between `HashIndex::peek*` and `hash_index::OccupiedEntry::update`.
+* Fix a data race between `TreeIndex::fmt` and `TreeIndex::{insert*, upsert*}`.
 * Harden panic/OOM handling.
 * `HashCache` shrinks properly when the maximum capacity is set to a smaller value.
 
