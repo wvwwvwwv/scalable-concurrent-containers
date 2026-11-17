@@ -68,29 +68,49 @@ fn insert_cold_sync(c: &mut Criterion) {
 }
 
 fn insert_warmed_up_async(c: &mut Criterion) {
-    c.bench_function("HashMap: insert_warmed_up_async", |b| {
-        b.to_async(FuturesExecutor).iter_custom(async |iters| {
-            let hashmap: HashMap<u64, u64> = HashMap::with_capacity(iters as usize * 2);
-            let start = Instant::now();
-            for i in 0..iters {
-                assert!(hashmap.insert_async(i, i).await.is_ok());
-            }
-            start.elapsed()
-        })
+    let mut group = c.benchmark_group("HashMap: insert_warmed_up_async");
+    group.throughput(Throughput::Elements(KEYS));
+    group.bench_function("fixed batch", |b| {
+        b.to_async(FuturesExecutor).iter_batched(
+            || {
+                let hashmap = populated_map();
+                hashmap.clear_sync();
+                assert!(hashmap.is_empty());
+                hashmap
+            },
+            async |hashmap| {
+                for key in 0..KEYS {
+                    assert!(hashmap.insert_async(black_box(key), key).await.is_ok());
+                }
+                hashmap
+            },
+            BatchSize::PerIteration,
+        );
     });
+    group.finish();
 }
 
 fn insert_warmed_up_sync(c: &mut Criterion) {
-    c.bench_function("HashMap: insert_warmed_up_sync", |b| {
-        b.iter_custom(|iters| {
-            let hashmap: HashMap<u64, u64> = HashMap::with_capacity(iters as usize * 2);
-            let start = Instant::now();
-            for i in 0..iters {
-                assert!(hashmap.insert_sync(i, i).is_ok());
-            }
-            start.elapsed()
-        })
+    let mut group = c.benchmark_group("HashMap: insert_warmed_up_sync");
+    group.throughput(Throughput::Elements(KEYS));
+    group.bench_function("fixed batch", |b| {
+        b.iter_batched(
+            || {
+                let hashmap = populated_map();
+                hashmap.clear_sync();
+                assert!(hashmap.is_empty());
+                hashmap
+            },
+            |hashmap| {
+                for key in 0..KEYS {
+                    assert!(hashmap.insert_sync(black_box(key), key).is_ok());
+                }
+                hashmap
+            },
+            BatchSize::PerIteration,
+        );
     });
+    group.finish();
 }
 
 fn read_async(c: &mut Criterion) {
@@ -123,24 +143,44 @@ fn read_sync(c: &mut Criterion) {
 
 fn insert_instrumented_growth(c: &mut Criterion) {
     let mut group = c.benchmark_group("HashMap: insert, instrumented growth");
-    group.throughput(Throughput::Elements(KEYS));
+    let mut batch = 0_u64;
+    let mut percentile_sums = [0_u128; 3];
+    let mut max_latency = 0_u128;
+    let mut latencies = Vec::with_capacity(KEYS as usize);
     group.bench_function("bounded batch", |b| {
-        b.iter_batched(
-            HashMap::<u64, u64>::default,
-            |hashmap| {
-                let mut max_latency = Duration::ZERO;
+        b.iter_custom(|iters| {
+            let mut elapsed = Duration::ZERO;
+            for _ in 0..iters {
+                let hashmap = HashMap::<u64, u64>::default();
+                latencies.clear();
+                let start = Instant::now();
                 for key in 0..KEYS {
-                    let start = Instant::now();
+                    let operation_start = Instant::now();
                     assert!(hashmap.insert_sync(black_box(key), key).is_ok());
-                    max_latency = max_latency.max(start.elapsed());
+                    latencies.push(operation_start.elapsed());
                 }
-                black_box(max_latency);
-                hashmap
-            },
-            BatchSize::PerIteration,
-        );
+                elapsed += start.elapsed();
+                latencies.sort_unstable();
+                for (percentile, sum) in [50, 95, 99].into_iter().zip(&mut percentile_sums) {
+                    *sum += latencies[(latencies.len() - 1) * percentile / 100].as_nanos();
+                }
+                max_latency = max_latency.max(latencies.last().unwrap().as_nanos());
+                batch += 1;
+            }
+            elapsed
+        });
     });
     group.finish();
+    if batch != 0 {
+        println!(
+            "HashMap insertion latencies ({batch} batches, including warm-up): \
+             mean per-batch p50={} ns, p95={} ns, p99={} ns; max={} ns",
+            percentile_sums[0] / u128::from(batch),
+            percentile_sums[1] / u128::from(batch),
+            percentile_sums[2] / u128::from(batch),
+            max_latency,
+        );
+    }
 }
 
 fn throughput(c: &mut Criterion) {
@@ -200,25 +240,60 @@ fn throughput(c: &mut Criterion) {
 
     let mut read_write = c.benchmark_group("read_write_throughput");
     read_write.throughput(Throughput::Elements(num_ops));
-    read_write.bench_function("HashMap: read 0.9 write 0.1, throughput", |b| {
-        b.iter(|| {
-            let mut sum: u64 = 0;
-            for operation in 0..num_ops {
-                let k = black_box(operation % capacity as u64);
-                if operation % 10 == 0 {
-                    if let Some(v) = hashmap.update_sync(&k, |_, v| {
-                        *v = k.wrapping_add(k);
-                        *v
-                    }) {
-                        sum = sum.wrapping_add(v);
+    for (workload, key_count) in [("distributed", capacity as u64), ("hot keys", 64)] {
+        read_write.bench_function(
+            format!("HashMap: read 0.9 write 0.1, throughput/{workload}"),
+            |b| {
+                let phase = Barrier::new(num_threads + 1);
+                let iterations = AtomicU64::new(0);
+                let stop = AtomicBool::new(false);
+                thread::scope(|scope| {
+                    for thread_id in 0..num_threads {
+                        let (map, phase, iterations, stop) = (&hashmap, &phase, &iterations, &stop);
+                        scope.spawn(move || {
+                            loop {
+                                phase.wait();
+                                if stop.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let mut sum = 0_u64;
+                                for _ in 0..iterations.load(Ordering::Relaxed) {
+                                    for operation in 0..num_ops / num_threads as u64 {
+                                        let key = black_box(if workload == "hot keys" {
+                                            operation % key_count
+                                        } else {
+                                            (operation * num_threads as u64 + thread_id as u64)
+                                                % key_count
+                                        });
+                                        let value = if operation % 10 == 0 {
+                                            map.update_sync(&key, |_, v| {
+                                                *v = key.wrapping_add(key);
+                                                *v
+                                            })
+                                        } else {
+                                            map.read_sync(&key, |_, v| *v)
+                                        };
+                                        sum = sum.wrapping_add(value.unwrap());
+                                    }
+                                }
+                                black_box(sum);
+                                phase.wait();
+                            }
+                        });
                     }
-                } else if let Some(v) = hashmap.read_sync(&k, |_, v| *v) {
-                    sum = sum.wrapping_add(v);
-                }
-            }
-            black_box(sum)
-        });
-    });
+                    b.iter_custom(|iters| {
+                        iterations.store(iters, Ordering::Relaxed);
+                        let start = Instant::now();
+                        phase.wait();
+                        phase.wait();
+                        start.elapsed()
+                    });
+                    stop.store(true, Ordering::Relaxed);
+                    phase.wait();
+                });
+            },
+        );
+    }
     read_write.finish();
 
     let mut insert = c.benchmark_group("insert_throughput");

@@ -125,23 +125,74 @@ fn throughput(c: &mut Criterion) {
 
     let mut read_write = c.benchmark_group("read_write_throughput");
     read_write.throughput(Throughput::Elements(num_ops));
-    read_write.bench_function("HashIndex: read 0.9 write 0.1, throughput", |b| {
-        b.iter(|| {
-            let mut sum: u64 = 0;
-            for operation in 0..num_ops {
-                let k = black_box(operation % capacity as u64);
-                if operation % 10 == 0 {
-                    if let Some(mut v) = hashindex.get_sync(&k) {
-                        v.update(k.wrapping_add(k));
-                        sum = sum.wrapping_add(*v);
+    for (workload, key_count) in [("distributed", capacity as u64), ("hot keys", 64)] {
+        read_write.bench_function(
+            format!("HashIndex: read 0.9 write 0.1, throughput/{workload}"),
+            |b| {
+                let phase = Barrier::new(num_threads + 1);
+                let iterations = AtomicU64::new(0);
+                let stop = AtomicBool::new(false);
+                let missing_reads = AtomicU64::new(0);
+                let missing_updates = AtomicU64::new(0);
+                thread::scope(|scope| {
+                    for thread_id in 0..num_threads {
+                        let (index, phase, iterations, stop) =
+                            (&hashindex, &phase, &iterations, &stop);
+                        let (missing_reads, missing_updates) = (&missing_reads, &missing_updates);
+                        scope.spawn(move || {
+                            let (mut reads, mut updates) = (0_u64, 0_u64);
+                            loop {
+                                phase.wait();
+                                if stop.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let mut sum = 0_u64;
+                                for _ in 0..iterations.load(Ordering::Relaxed) {
+                                    for operation in 0..num_ops / num_threads as u64 {
+                                        let key = black_box(if workload == "hot keys" {
+                                            operation % key_count
+                                        } else {
+                                            (operation * num_threads as u64 + thread_id as u64)
+                                                % key_count
+                                        });
+                                        let value = if operation % 10 == 0 {
+                                            if let Some(mut entry) = index.get_sync(&key) {
+                                                entry.update(key.wrapping_add(key));
+                                                Some(*entry)
+                                            } else {
+                                                updates += 1;
+                                                None
+                                            }
+                                        } else {
+                                            let value = index.read_sync(&key, |_, v| *v);
+                                            reads += u64::from(value.is_none());
+                                            value
+                                        };
+                                        sum = sum.wrapping_add(value.unwrap_or(0));
+                                    }
+                                }
+                                black_box(sum);
+                                phase.wait();
+                            }
+                            missing_reads.fetch_add(reads, Ordering::Relaxed);
+                            missing_updates.fetch_add(updates, Ordering::Relaxed);
+                        });
                     }
-                } else if let Some(v) = hashindex.read_sync(&k, |_, v| *v) {
-                    sum = sum.wrapping_add(v);
-                }
-            }
-            black_box(sum)
-        });
-    });
+                    b.iter_custom(|iters| {
+                        iterations.store(iters, Ordering::Relaxed);
+                        let start = Instant::now();
+                        phase.wait();
+                        phase.wait();
+                        start.elapsed()
+                    });
+                    stop.store(true, Ordering::Relaxed);
+                    phase.wait();
+                });
+                assert_eq!(missing_reads.load(Ordering::Relaxed), 0);
+                assert_eq!(missing_updates.load(Ordering::Relaxed), 0);
+            },
+        );
+    }
     read_write.finish();
 
     let mut insert = c.benchmark_group("insert_throughput");

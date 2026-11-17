@@ -1073,7 +1073,7 @@ where
         let mut position = 0;
         let mut dist = [0_u32; 8];
         let mut extended_dist: Vec<u32> = Vec::new();
-        let mut hash_data = [0_u64; BUCKET_LEN];
+        let mut hash_data = [0_u64; BUCKET_LEN + BUCKET_LEN / 4];
 
         // Collect data for relocation.
         while entry_ptr.find_next(old_writer) {
@@ -1087,7 +1087,7 @@ where
             };
 
             if pre_allocate_slots {
-                if position != BUCKET_LEN {
+                if position != hash_data.len() {
                     hash_data[position] = hash;
                     position += 1;
                 }
@@ -1122,13 +1122,13 @@ where
             }
         }
 
-        // Relocate entries; it is infallible.
+        // Relocate entries; hashes beyond the cache are recalculated when growing.
         entry_ptr = EntryPtr::null();
         position = 0;
         while entry_ptr.find_next(old_writer) {
             let hash = if old_array.len() >= current_array.len() {
                 u64::from(entry_ptr.partial_hash(&**old_writer))
-            } else if position == BUCKET_LEN {
+            } else if position == hash_data.len() {
                 self.hash(unsafe { entry_ptr.key_ptr(old_data_block).as_ref() })
             } else {
                 position += 1;

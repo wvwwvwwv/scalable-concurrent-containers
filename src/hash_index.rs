@@ -1873,17 +1873,14 @@ where
     #[inline]
     pub fn update(&mut self, val: V) {
         let key = self.key().clone();
-        let partial_hash = self.entry_ptr.partial_hash(&self.locked_bucket.writer);
         let guard = Guard::new();
-        let entry_ptr = self
-            .locked_bucket
-            .insert(u64::from(partial_hash), (key, val));
-        self.locked_bucket.writer.mark_removed(
+        self.locked_bucket.writer.update(
+            self.locked_bucket.data_block,
             &mut self.entry_ptr,
+            (key, val),
             self.locked_bucket.array().len(),
             &guard,
         );
-        self.entry_ptr = entry_ptr;
     }
 }
 

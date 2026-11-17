@@ -1717,6 +1717,7 @@ mod hashmap {
 
 mod hashindex {
     use std::collections::BTreeSet;
+    use std::hash::{BuildHasherDefault, Hasher};
     use std::hint::black_box;
     use std::panic::UnwindSafe;
     use std::rc::Rc;
@@ -1858,6 +1859,48 @@ mod hashindex {
     }
 
     #[test]
+    fn peek_update() {
+        #[derive(Default)]
+        struct CollidingHasher;
+        impl Hasher for CollidingHasher {
+            fn finish(&self) -> u64 {
+                0
+            }
+            fn write(&mut self, _: &[u8]) {}
+        }
+
+        let num_iter = if cfg!(miri) { 2 } else { 16 };
+        let num_threads = if cfg!(miri) { 2 } else { 4 };
+        for _ in 0..num_iter {
+            let index = HashIndex::<u64, u64, BuildHasherDefault<CollidingHasher>>::default();
+            index.insert_sync(0, 0).unwrap();
+            let barrier = Barrier::new(num_threads);
+            let missing = thread::scope(|scope| {
+                let workers = (0..num_threads)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            let mut missing = 0;
+                            for value in 0..num_iter * num_iter {
+                                index.get_sync(&0).unwrap().update(value);
+                                let guard = Guard::new();
+                                missing += usize::from(index.peek(&0, &guard).is_none());
+                            }
+                            missing
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                workers
+                    .into_iter()
+                    .map(|worker| worker.join().unwrap())
+                    .sum::<usize>()
+            });
+            assert!(index.peek_with(&0, |_, _| ()).is_some());
+            assert_eq!(missing, 0);
+        }
+    }
+
+    #[test]
     fn string_key() {
         let num_iter = if cfg!(miri) { 4 } else { 4096 };
         let hashindex1: HashIndex<String, u32> = HashIndex::default();
@@ -1872,10 +1915,7 @@ mod hashindex {
                 checker1.insert((str_val.clone(), i));
             }
             let str_borrowed = str_val.as_str();
-            if !cfg!(miri) {
-                // `Miri` complains about concurrent access to `partial_hash`.
-                assert!(hashindex1.peek_with(str_borrowed, |_, _| ()).is_some());
-            }
+            assert!(hashindex1.peek_with(str_borrowed, |_, _| ()).is_some());
 
             if hashindex2.insert_sync(i, str_val.clone()).is_ok() {
                 checker2.insert((i, str_val.clone()));
