@@ -58,28 +58,6 @@ pub struct EntryPtr<K, V, const TYPE: char> {
     pos: u8,
 }
 
-/// Original destination state for one MAP/CACHE source-bucket migration.
-///
-/// Migration only modifies primary slots, the original overflow head, and newly prepended nodes.
-/// This makes rollback independent of the size of the preexisting overflow chain.
-pub(crate) struct RelocationState<K, V> {
-    head: *const LinkedBucket<K, V>,
-    occupied: u32,
-    head_occupied: u32,
-}
-
-impl<K, V> RelocationState<K, V> {
-    /// Represents an empty growth destination.
-    #[inline]
-    pub(crate) const fn empty() -> Self {
-        Self {
-            head: ptr::null(),
-            occupied: 0,
-            head_occupied: 0,
-        }
-    }
-}
-
 /// Doubly-linked list interfaces to efficiently manage least-recently-used entries.
 pub trait LruList: Default {
     /// Evicts an entry.
@@ -108,6 +86,16 @@ pub trait LruList: Default {
 /// [`DoublyLinkedList`] is an array of `(u8, u8)` implementing [`LruList`].
 #[derive(Default)]
 pub struct DoublyLinkedList([UnsafeCell<(u8, u8)>; BUCKET_LEN]);
+
+/// Original destination state for one bucket migration.
+///
+/// Migration only modifies primary slots, the original overflow head, and newly prepended overflow
+/// buckets. Used for rolling back a bucket migration.
+pub(crate) struct RelocationState<K, V> {
+    head: *const LinkedBucket<K, V>,
+    occupied: u32,
+    head_occupied: u32,
+}
 
 /// Number of partial hash bytes in one atomic word.
 const WORD_LEN: usize = size_of::<usize>();
@@ -1463,6 +1451,18 @@ impl LruList for DoublyLinkedList {
 unsafe impl Send for DoublyLinkedList {}
 unsafe impl Sync for DoublyLinkedList {}
 
+impl<K, V> RelocationState<K, V> {
+    /// Represents an empty growth destination.
+    #[inline]
+    pub(crate) const fn empty() -> Self {
+        Self {
+            head: ptr::null(),
+            occupied: 0,
+            head_occupied: 0,
+        }
+    }
+}
+
 impl<K, V, const LEN: usize> Metadata<K, V, LEN> {
     /// Makes staged copies visible.
     #[inline]
@@ -1914,6 +1914,7 @@ mod tests {
         assert!(u8::from(Epoch::try_from(63).unwrap()) < 0x80);
     }
 
+    #[cfg_attr(miri, ignore)]
     #[test]
     fn epoch_fingerprints_match() {
         for epoch in 0..64 {

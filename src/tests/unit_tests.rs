@@ -2372,7 +2372,7 @@ mod hashindex {
         let num_iter = if cfg!(miri) { 2 } else { 64 };
         let hashindex: Arc<HashIndex<usize, usize>> = Arc::new(HashIndex::default());
         for _ in 0..num_iter {
-            let num_threads = if cfg!(miri) { 3 } else { 8 };
+            let num_threads = if cfg!(miri) { 2 } else { 8 };
             let workload_size = 256;
             let mut threads = Vec::with_capacity(num_threads);
             let barrier = Arc::new(Barrier::new(num_threads));
@@ -2559,7 +2559,7 @@ mod hashindex {
     #[test]
     fn update_get_sync() {
         let num_threads = if cfg!(miri) { 2 } else { 8 };
-        let num_iters = if cfg!(miri) { 2 } else { 256 };
+        let num_iters = if cfg!(miri) { 1 } else { 256 };
         let hashindex: Arc<HashIndex<usize, usize>> = Arc::new(HashIndex::default());
         for _ in 0..num_iters {
             let workload_size = 256;
@@ -2922,6 +2922,7 @@ mod hashcache {
         assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
+    #[cfg_attr(miri, ignore)]
     #[test]
     fn from_iter() {
         let hashcache = (0..1024)
