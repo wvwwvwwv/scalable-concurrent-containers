@@ -1,88 +1,138 @@
-mod future_mapping {
-    use std::cell::Cell;
-    use std::future::Future;
-    use std::marker::PhantomPinned;
-    use std::pin::Pin;
-    use std::ptr;
-    use std::task::{Context, Poll};
+mod common {
+    use std::hash::{BuildHasherDefault, Hash, Hasher};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
-    use futures::task::noop_waker_ref;
+    use crate::hash_table::HashTable;
+    use crate::hash_table::bucket::{CACHE, DoublyLinkedList, Writer};
+    use crate::hash_table::bucket_array::BucketArray;
+    use crate::{Equivalent, HashCache, HashIndex, HashMap};
+    use sdd::AtomicRaw;
 
-    use crate::utils::map_future;
+    #[test]
+    fn relocation_panic() {
+        static PANIC: AtomicBool = AtomicBool::new(false);
+        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
 
-    struct DropTracker<'a>(&'a Cell<usize>);
+        #[derive(Eq, PartialEq)]
+        struct Key(usize);
 
-    impl Drop for DropTracker<'_> {
-        fn drop(&mut self) {
-            self.0.set(self.0.get() + 1);
-        }
-    }
-
-    struct PinnedFuture<'a> {
-        address: Cell<*const ()>,
-        _tracker: DropTracker<'a>,
-        _pin: PhantomPinned,
-    }
-
-    impl Future for PinnedFuture<'_> {
-        type Output = usize;
-
-        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<usize> {
-            let this = self.as_ref().get_ref();
-            let address = ptr::from_ref(this).cast();
-            if this.address.get().is_null() {
-                this.address.set(address);
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            } else {
-                assert_eq!(this.address.get(), address);
-                Poll::Ready(7)
+        impl Hash for Key {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                if PANIC.load(Relaxed) {
+                    assert_ne!(self.0, 40, "hash panic during relocation");
+                }
+                0_usize.hash(state);
             }
         }
+
+        macro_rules! check {
+            ($container:ident) => {{
+                let table = $container::<Key, R>::with_capacity(8192);
+                for key in 0..81 {
+                    assert!(table.insert_sync(Key(key), R::new(&INST_CNT)).is_ok());
+                }
+                let reservation = table.reserve(table.capacity()).unwrap();
+                PANIC.store(true, Relaxed);
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    table.read_sync(&Key(0), |_, _| ());
+                }));
+                PANIC.store(false, Relaxed);
+                assert!(result.is_err());
+                assert_eq!(INST_CNT.load(Relaxed), 81);
+                for key in 0..81 {
+                    assert!(table.read_sync(&Key(key), |_, _| ()).is_some());
+                }
+                assert_eq!(table.len(), 81);
+                drop(reservation);
+                drop(table);
+                assert_eq!(INST_CNT.load(Relaxed), 0);
+            }};
+        }
+
+        check!(HashMap);
+        check!(HashIndex);
     }
 
     #[test]
-    fn pinning_and_cancellation() {
-        let inner_drops = Cell::new(0);
-        let mapper_drops = Cell::new(0);
-        let called = Cell::new(false);
-        let mut context = Context::from_waker(noop_waker_ref());
-        for cancel in [false, true] {
-            let tracker = DropTracker(&mapper_drops);
-            let called = &called;
-            let mut future = Box::pin(map_future(
-                PinnedFuture {
-                    address: Cell::new(ptr::null()),
-                    _tracker: DropTracker(&inner_drops),
-                    _pin: PhantomPinned,
-                },
-                move |output| {
-                    called.set(true);
-                    drop(tracker);
-                    output + 1
-                },
-            ));
-            called.set(false);
-            assert!(future.as_mut().poll(&mut context).is_pending());
-            assert!(!called.get());
-            if !cancel {
-                assert_eq!(future.as_mut().poll(&mut context), Poll::Ready(8));
-                assert!(called.get());
+    fn cache_relocation_panic() {
+        static PANIC: AtomicBool = AtomicBool::new(false);
+        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+        #[derive(Default)]
+        struct ZeroHasher;
+        impl Hasher for ZeroHasher {
+            fn finish(&self) -> u64 {
+                0
             }
-            drop(future);
-            assert_eq!(inner_drops.get(), if cancel { 2 } else { 1 });
-            assert_eq!(mapper_drops.get(), inner_drops.get());
-            assert_eq!(called.get(), !cancel);
+            fn write(&mut self, _: &[u8]) {}
         }
+        #[derive(Eq, PartialEq)]
+        struct Key(usize);
+        impl Hash for Key {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                if PANIC.load(Relaxed) {
+                    assert_ne!(self.0, 40, "cache relocation panic");
+                }
+                0_usize.hash(state);
+            }
+        }
+
+        let cache = HashCache::with_hasher(BuildHasherDefault::<ZeroHasher>::default());
+        let old = BucketArray::<Key, R, DoublyLinkedList, CACHE>::alloc(64, AtomicRaw::null());
+        let current = BucketArray::<Key, R, DoublyLinkedList, CACHE>::alloc(256, AtomicRaw::null());
+        {
+            let source = Writer::lock_sync(old.bucket(0)).unwrap();
+            let target = Writer::lock_sync(current.bucket(0)).unwrap();
+            for key in 0..81 {
+                source.insert(old.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
+            }
+            for key in 100..116 {
+                let entry = target.insert(current.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
+                target.update_lru_tail(&entry);
+            }
+        }
+        PANIC.store(true, Relaxed);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let source = Writer::lock_sync(old.bucket(0)).unwrap();
+            cache.relocate_bucket_sync::<false>(&current, &old, 0, source);
+        }));
+        PANIC.store(false, Relaxed);
+        assert!(result.is_err());
+        assert_eq!(old.bucket(0).len(), 81);
+        assert_eq!(current.bucket(0).len(), 16);
+        assert_eq!(INST_CNT.load(Relaxed), 97);
+        {
+            // Rollback must restore the original LRU chain as well as occupied slots.
+            let target = Writer::lock_sync(current.bucket(0)).unwrap();
+            for key in 116..132 {
+                let entry = target.insert(current.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
+                target.update_lru_tail(&entry);
+            }
+            let evicted = target.evict_lru_head(current.data_block(0)).unwrap();
+            assert_eq!(evicted.0.0, 100);
+            drop(evicted);
+        }
+        let source = Writer::lock_sync(old.bucket(0)).unwrap();
+        assert!(cache.relocate_bucket_sync::<false>(&current, &old, 0, source));
+        assert_eq!(current.bucket(0).len(), 112);
+        assert_eq!(INST_CNT.load(Relaxed), 112);
+        {
+            let target = Writer::lock_sync(current.bucket(0)).unwrap();
+            for key in (0..81).chain(101..132) {
+                assert!(
+                    target
+                        .get_entry_ptr(current.data_block(0), &Key(key), 0)
+                        .is_valid()
+                );
+            }
+        }
+        unsafe {
+            current.drop_in_place();
+            old.drop_in_place();
+        }
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
-}
-
-mod common {
-    use std::hash::{Hash, Hasher};
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering::Relaxed;
-
-    use crate::Equivalent;
 
     pub struct R(pub &'static AtomicUsize);
     impl R {
@@ -2694,6 +2744,64 @@ mod hashcache {
     }
 
     #[test]
+    fn automatic_shrink_preserves_entries() {
+        use std::hash::{BuildHasherDefault, Hasher};
+
+        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+        #[derive(Default)]
+        struct IdentityHasher(u64);
+        impl Hasher for IdentityHasher {
+            fn finish(&self) -> u64 {
+                self.0
+            }
+            fn write(&mut self, _: &[u8]) {
+                unreachable!()
+            }
+            fn write_u64(&mut self, key: u64) {
+                self.0 = key;
+            }
+        }
+        let cache = HashCache::with_capacity_and_hasher(
+            256,
+            1024,
+            BuildHasherDefault::<IdentityHasher>::default(),
+        );
+        let key = |bucket: u64, slot: u64| (bucket << 59) | (slot << 8);
+        for slot in 0..25 {
+            for bucket in 0..32 {
+                assert!(matches!(
+                    cache.put_sync(key(bucket, slot), R::new(&INST_CNT)),
+                    Ok(None)
+                ));
+            }
+        }
+        assert_eq!(cache.capacity(), 1024);
+        assert_eq!(cache.len(), 800);
+        let mut removed = 0;
+        for bucket in 0..32 {
+            if (8..12).contains(&bucket) {
+                continue;
+            }
+            for slot in 0..25 {
+                if cache.remove_sync(&key(bucket, slot)).is_some() {
+                    removed += 1;
+                }
+            }
+        }
+        assert_eq!(cache.capacity(), 256);
+        assert_eq!(removed, 700);
+        assert_eq!(cache.len(), 100);
+        assert_eq!(INST_CNT.load(Relaxed), 100);
+        for bucket in 8..12 {
+            for slot in 0..25 {
+                assert!(cache.remove_sync(&key(bucket, slot)).is_some());
+            }
+        }
+        assert!(cache.is_empty());
+        assert_eq!(INST_CNT.load(Relaxed), 0);
+    }
+
+    #[test]
     fn maximum_capacity_shrink() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -2712,8 +2820,8 @@ mod hashcache {
         }
         assert_eq!(hashcache.capacity_range(), 0..=64);
         assert_eq!(hashcache.capacity(), 64);
-        assert_eq!(hashcache.len(), 64);
-        assert_eq!(INST_CNT.load(Relaxed), 64);
+        assert_eq!(hashcache.len(), 512);
+        assert_eq!(INST_CNT.load(Relaxed), 512);
         drop(hashcache);
         assert_eq!(INST_CNT.load(Relaxed), 0);
     }

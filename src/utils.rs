@@ -46,8 +46,6 @@ impl<F: Future, M: FnOnce(F::Output) -> R, R> Future for MapFuture<F, M> {
 
     #[inline]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
-        // SAFETY: `future` is structurally pinned: it is never moved or exposed unpinned.
-        // `mapper` is not structurally pinned and is taken only after `future` completes.
         let this = unsafe { self.get_unchecked_mut() };
         let future = unsafe { Pin::new_unchecked(&mut this.future) };
         match future.poll(cx) {
@@ -339,6 +337,86 @@ impl LockPager for () {
 #[cfg(test)]
 mod tests {
     use super::is_primitive;
+
+    #[cfg(not(feature = "loom"))]
+    mod future_mapping {
+        use std::cell::Cell;
+        use std::future::Future;
+        use std::marker::PhantomPinned;
+        use std::pin::Pin;
+        use std::ptr;
+        use std::task::{Context, Poll};
+
+        use futures::task::noop_waker_ref;
+
+        use crate::utils::map_future;
+
+        struct DropTracker<'a>(&'a Cell<usize>);
+
+        impl Drop for DropTracker<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        struct PinnedFuture<'a> {
+            address: Cell<*const ()>,
+            _tracker: DropTracker<'a>,
+            _pin: PhantomPinned,
+        }
+
+        impl Future for PinnedFuture<'_> {
+            type Output = usize;
+
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<usize> {
+                let this = self.as_ref().get_ref();
+                let address = ptr::from_ref(this).cast();
+                if this.address.get().is_null() {
+                    this.address.set(address);
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    assert_eq!(this.address.get(), address);
+                    Poll::Ready(7)
+                }
+            }
+        }
+
+        #[test]
+        fn pinning_and_cancellation() {
+            let inner_drops = Cell::new(0);
+            let mapper_drops = Cell::new(0);
+            let called = Cell::new(false);
+            let mut context = Context::from_waker(noop_waker_ref());
+            for cancel in [false, true] {
+                let tracker = DropTracker(&mapper_drops);
+                let called = &called;
+                let mut future = Box::pin(map_future(
+                    PinnedFuture {
+                        address: Cell::new(ptr::null()),
+                        _tracker: DropTracker(&inner_drops),
+                        _pin: PhantomPinned,
+                    },
+                    move |output| {
+                        called.set(true);
+                        drop(tracker);
+                        output + 1
+                    },
+                ));
+                called.set(false);
+                assert!(future.as_mut().poll(&mut context).is_pending());
+                assert!(!called.get());
+                if !cancel {
+                    assert_eq!(future.as_mut().poll(&mut context), Poll::Ready(8));
+                    assert!(called.get());
+                }
+                drop(future);
+                assert_eq!(inner_drops.get(), if cancel { 2 } else { 1 });
+                assert_eq!(mapper_drops.get(), inner_drops.get());
+                assert_eq!(called.get(), !cancel);
+            }
+        }
+    }
 
     #[test]
     fn primitive_checker() {

@@ -1,5 +1,6 @@
-use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use scc::{Guard, HashIndex};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::hint::black_box;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -66,6 +67,47 @@ fn peek_with(c: &mut Criterion) {
             start.elapsed()
         });
     });
+}
+
+fn relocate_overflow(c: &mut Criterion) {
+    #[derive(Default)]
+    struct CollidingHasher;
+    impl Hasher for CollidingHasher {
+        fn finish(&self) -> u64 {
+            0
+        }
+        fn write(&mut self, _: &[u8]) {}
+    }
+
+    let mut group = c.benchmark_group("HashIndex: relocate overflow");
+    for entries in [81_u64, 256] {
+        group.throughput(Throughput::Elements(entries));
+        group.bench_function(entries.to_string(), |b| {
+            b.iter_batched(
+                || {
+                    let index = HashIndex::with_capacity_and_hasher(
+                        8192,
+                        BuildHasherDefault::<CollidingHasher>::default(),
+                    );
+                    for key in 0..entries {
+                        assert!(index.insert_sync(key, key).is_ok());
+                    }
+                    let capacity = index.capacity();
+                    drop(index.reserve(capacity).unwrap());
+                    assert!(index.capacity() > capacity);
+                    index
+                },
+                |index| {
+                    let entry = index.get_sync(&black_box(0)).unwrap();
+                    black_box(*entry);
+                    drop(entry);
+                    index
+                },
+                BatchSize::PerIteration,
+            );
+        });
+    }
+    group.finish();
 }
 
 fn throughput(c: &mut Criterion) {
@@ -209,5 +251,12 @@ fn throughput(c: &mut Criterion) {
     insert.finish();
 }
 
-criterion_group!(hash_index, iter_with, peek, peek_with, throughput);
+criterion_group!(
+    hash_index,
+    iter_with,
+    peek,
+    peek_with,
+    relocate_overflow,
+    throughput
+);
 criterion_main!(hash_index);

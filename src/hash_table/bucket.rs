@@ -407,89 +407,154 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         }
     }
 
-    /// Reserves memory for additional entries.
+    /// Inserts a source-owned copy while both buckets are exclusively locked.
     #[inline]
-    pub(crate) fn reserve_slots(&self, additional: usize) {
+    pub(crate) fn insert_from(
+        &self,
+        data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
+        hash: u64,
+        from_data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
+        from_entry_ptr: &EntryPtr<K, V, TYPE>,
+    ) {
         debug_assert!(self.rw_lock.is_locked(Relaxed));
 
-        let required = additional + self.len();
-        let mut capacity = BUCKET_LEN;
-        if capacity >= required {
+        let partial_hash = partial_hash::<TYPE>(hash);
+        let mut reserved = self.metadata.occupied_bitmap.load(Relaxed);
+        if TYPE == INDEX {
+            reserved |= self.metadata.removed_bitmap.load(Relaxed);
+        }
+        let free_pos = free_slot(reserved);
+        if (free_pos as usize) < BUCKET_LEN {
+            self.insert_copied_entry(
+                &self.metadata,
+                data_block_ref(data_block),
+                free_pos,
+                partial_hash,
+                from_data_block,
+                from_entry_ptr,
+            );
             return;
         }
 
         let mut link_ptr = self.metadata.load_link();
         while let Some(link) = link_ref(link_ptr) {
-            capacity += LINKED_BUCKET_LEN;
-            if capacity >= required {
+            let mut reserved = link.metadata.occupied_bitmap.load(Relaxed);
+            if TYPE == INDEX {
+                reserved |= link.metadata.removed_bitmap.load(Relaxed);
+            }
+            let free_pos = free_slot(reserved);
+            if (free_pos as usize) < LINKED_BUCKET_LEN {
+                self.insert_copied_entry(
+                    &link.metadata,
+                    &link.data_block,
+                    free_pos,
+                    partial_hash,
+                    from_data_block,
+                    from_entry_ptr,
+                );
                 return;
             }
-            let new_link_ptr = link.metadata.load_link();
-            if new_link_ptr.is_null() {
-                break;
-            }
-            link_ptr = new_link_ptr;
+            link_ptr = link.metadata.load_link();
         }
 
-        // Allocate additional overflow buckets.
-        for _ in 0..(required - capacity).div_ceil(LINKED_BUCKET_LEN) {
-            let new_link = LinkedBucket::new();
-            let new_link_ptr = new_link.as_ptr();
-            if let Some(link) = link_ref(link_ptr) {
-                new_link.prev_link.store(link_ptr.cast_mut(), Relaxed);
-                link.metadata.link.store(new_link.into_raw(), Release);
-            } else {
-                self.metadata.link.store(new_link.into_raw(), Release);
-            }
-            link_ptr = new_link_ptr;
+        // Allocate before copying.
+        let link = LinkedBucket::new();
+        self.insert_copied_entry(
+            &link.metadata,
+            &link.data_block,
+            0,
+            partial_hash,
+            from_data_block,
+            from_entry_ptr,
+        );
+        let head_ptr = self.metadata.link.load(Relaxed, fake_ref(self));
+        link.metadata.link.store(head_ptr, Relaxed);
+        if let Some(head) = deref_unchecked(head_ptr) {
+            head.prev_link.store(link.as_ptr().cast_mut(), Relaxed);
         }
+        self.metadata.link.store(link.into_raw(), Release);
     }
 
-    /// Extracts an entry from the given bucket and inserts the entry into itself.
+    /// Copies into a prepared destination, publishing for MAP/CACHE and staging for INDEX.
     #[inline]
-    pub(crate) fn extract_from(
+    fn insert_copied_entry<const LEN: usize>(
         &self,
-        data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
-        hash: u64,
-        from_writer: &Writer<K, V, L, TYPE>,
+        metadata: &Metadata<K, V, LEN>,
+        data_block: &DataBlock<K, V, LEN>,
+        pos: u8,
+        partial_hash: u8,
         from_data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
-        from_entry_ptr: &mut EntryPtr<K, V, TYPE>,
+        from_entry_ptr: &EntryPtr<K, V, TYPE>,
     ) {
-        debug_assert!(self.rw_lock.is_locked(Relaxed));
+        let occupied = metadata.occupied_bitmap.load(Relaxed);
+        metadata.update_partial_hash::<TYPE>(pos, partial_hash);
 
-        if TYPE == CACHE {
-            drop(self.evict_lru_head(data_block));
+        debug_assert!((pos as usize) < LEN);
+        debug_assert_eq!(occupied & (1_u32 << pos), 0);
+
+        if TYPE == INDEX {
+            // `occupied = unset && removed = set` means the entry is staged.
+            let removed = metadata.removed_bitmap.load(Relaxed);
+            debug_assert_eq!(removed & (1_u32 << pos), 0);
+
+            metadata
+                .removed_bitmap
+                .store(removed | (1_u32 << pos), Relaxed);
         }
+
         let entry = if let Some(link) = link_ref(from_entry_ptr.link_ptr) {
             link.data_block.read(from_entry_ptr.pos as usize)
         } else {
             data_block_ref(from_data_block).read(from_entry_ptr.pos as usize)
         };
-        let inserted = self.insert(data_block, hash, entry);
-        if TYPE == CACHE {
-            self.update_lru_tail(&inserted);
-        }
-
-        let mo = if TYPE == INDEX { Release } else { Relaxed };
-        if let Some(link) = link_ref(from_entry_ptr.link_ptr) {
-            let occupied_bitmap = link.metadata.occupied_bitmap.load(Relaxed);
-            debug_assert_ne!(occupied_bitmap & (1_u32 << from_entry_ptr.pos), 0);
-
-            link.metadata
+        data_block.write(pos as usize, entry.0, entry.1);
+        if TYPE != INDEX {
+            metadata
                 .occupied_bitmap
-                .store(occupied_bitmap & !(1_u32 << from_entry_ptr.pos), mo);
-        } else {
-            let occupied_bitmap = from_writer.metadata.occupied_bitmap.load(Relaxed);
-            debug_assert_ne!(occupied_bitmap & (1_u32 << from_entry_ptr.pos), 0);
-
-            from_writer
-                .metadata
-                .occupied_bitmap
-                .store(occupied_bitmap & !(1_u32 << from_entry_ptr.pos), mo);
+                .store(occupied | (1_u32 << pos), Relaxed);
+            self.len.store(self.len() + 1, Relaxed);
+            if TYPE == CACHE && LEN == BUCKET_LEN {
+                self.update_lru_tail(&EntryPtr {
+                    link_ptr: ptr::null(),
+                    pos,
+                });
+            }
         }
+    }
 
-        let from_len = from_writer.len.load(Relaxed);
-        from_writer.len.store(from_len - 1, Relaxed);
+    /// Publishes staged entries, without allocation, reclamation, or user code.
+    #[inline]
+    pub(crate) fn publish_staged(&self) {
+        debug_assert_eq!(TYPE, INDEX);
+
+        let mut additional = self.metadata.publish_staged();
+        let mut link_ptr = self.metadata.load_link();
+        while let Some(link) = link_ref(link_ptr) {
+            additional += link.metadata.publish_staged();
+            link_ptr = link.metadata.load_link();
+        }
+        self.len.store(self.len() + additional, Relaxed);
+    }
+
+    /// Discards unpublished copies without dropping them.
+    #[cold]
+    pub(crate) fn discard_staged(&self) {
+        debug_assert_eq!(TYPE, INDEX);
+
+        self.metadata.discard_staged();
+        let mut link_ptr = self.metadata.load_link();
+        while let Some(link) = link_ref(link_ptr) {
+            link.metadata.discard_staged();
+            let next_link_ptr = link.metadata.load_link();
+            if link.metadata.occupied_bitmap.load(Relaxed) == 0 {
+                EntryPtr::<K, V, TYPE> {
+                    link_ptr,
+                    pos: INVALID,
+                }
+                .unlink(&self.metadata.link);
+            }
+            link_ptr = next_link_ptr;
+        }
     }
 
     /// Drops entries in the [`DataBlock`] when the bucket array is being dropped.
@@ -862,16 +927,21 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
         }
     }
 
-    /// Marks the [`Bucket`] killed by poisoning the lock.
+    /// Marks the [`Bucket`] killed, giving up ownership of entries relocated to target buckets.
+    ///
+    /// All live entries must already have been transferred, or the bucket must be empty.
+    /// Preexisting INDEX tombstones retain their ownership for eventual destruction.
     #[inline]
     pub(super) fn kill(self) {
-        debug_assert_eq!(self.len(), 0);
         debug_assert!(self.rw_lock.is_locked(Relaxed));
-        debug_assert!(
-            TYPE != INDEX
-                || self.metadata.removed_bitmap.load(Relaxed)
-                    == self.metadata.occupied_bitmap.load(Relaxed)
-        );
+
+        self.metadata.clear_relocated::<TYPE>();
+        let mut link_ptr = self.metadata.load_link();
+        while let Some(link) = link_ref(link_ptr) {
+            link.metadata.clear_relocated::<TYPE>();
+            link_ptr = link.metadata.load_link();
+        }
+        self.len.store(0, Relaxed);
 
         let poisoned = self.rw_lock.poison_lock();
         debug_assert!(poisoned);
@@ -1309,6 +1379,41 @@ unsafe impl Send for DoublyLinkedList {}
 unsafe impl Sync for DoublyLinkedList {}
 
 impl<K, V, const LEN: usize> Metadata<K, V, LEN> {
+    /// Makes staged copies visible.
+    #[inline]
+    fn publish_staged(&self) -> usize {
+        let occupied = self.occupied_bitmap.load(Relaxed);
+        let removed = self.removed_bitmap.load(Relaxed);
+        let staged = removed & !occupied;
+        if staged == 0 {
+            return 0;
+        }
+        self.occupied_bitmap.store(occupied | staged, Release);
+        self.removed_bitmap.store(removed & !staged, Release);
+        staged.count_ones() as usize
+    }
+
+    /// Discards staged copies.
+    #[inline]
+    fn discard_staged(&self) {
+        self.removed_bitmap.store(
+            self.removed_bitmap.load(Relaxed) & self.occupied_bitmap.load(Relaxed),
+            Release,
+        );
+    }
+
+    /// Gives up ownership of relocated live entries.
+    #[inline]
+    fn clear_relocated<const TYPE: char>(&self) {
+        let occupied = if TYPE == INDEX {
+            self.occupied_bitmap.load(Relaxed) & self.removed_bitmap.load(Relaxed)
+        } else {
+            0
+        };
+        self.occupied_bitmap
+            .store(occupied, if TYPE == INDEX { Release } else { Relaxed });
+    }
+
     /// Returns the partial hash at the given position.
     #[inline]
     fn read_partial_hash<const TYPE: char>(&self, pos: u8) -> u8 {
@@ -1628,6 +1733,55 @@ mod tests {
     static_assertions::assert_eq_size!(Metadata<String, String, LINKED_BUCKET_LEN>, [u8; LINKED_BUCKET_LEN + 8 + size_of::<usize>()]);
     #[cfg(not(miri))]
     static_assertions::assert_eq_size!(Bucket<String, String, DoublyLinkedList, CACHE>, [u8; BUCKET_LEN * 4]);
+
+    #[test]
+    fn discard_staged_unlinks_empty_buckets() {
+        let source: Bucket<usize, String, (), INDEX> = Bucket::new();
+        let target: Bucket<usize, String, (), INDEX> = Bucket::new();
+        let source_data = DataBlock::new();
+        let target_data = DataBlock::new();
+        {
+            let source_writer = Writer::lock_sync(&source).unwrap();
+            let target_writer = Writer::lock_sync(&target).unwrap();
+            for key in 0..64 {
+                source_writer.insert(into_non_null(&source_data), 0, (key, key.to_string()));
+            }
+            for key in 100..141 {
+                target_writer.insert(into_non_null(&target_data), 0, (key, key.to_string()));
+            }
+            let mut entry = EntryPtr::null();
+            while entry.find_next(&source_writer) {
+                target_writer.insert_from(
+                    into_non_null(&target_data),
+                    0,
+                    into_non_null(&source_data),
+                    &entry,
+                );
+            }
+            target_writer.discard_staged();
+            assert_eq!(target_writer.len(), 41);
+            let mut links = 0;
+            let mut prev = ptr::null();
+            let mut link_ptr = target.metadata.load_link();
+            while let Some(link) = link_ref(link_ptr) {
+                assert_ne!(link.metadata.occupied_bitmap.load(Relaxed), 0);
+                assert_eq!(link.prev_link.load(Relaxed).cast_const(), prev);
+                prev = link_ptr;
+                link_ptr = link.metadata.load_link();
+                links += 1;
+            }
+            assert_eq!(links, 2);
+            for key in 100..141 {
+                assert!(
+                    target_writer
+                        .get_entry_ptr(into_non_null(&target_data), &key, 0)
+                        .is_valid()
+                );
+            }
+        }
+        source.drop_entries(into_non_null(&source_data));
+        target.drop_entries(into_non_null(&target_data));
+    }
 
     #[test]
     fn garbage_sampling() {

@@ -10,7 +10,7 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
-use bucket::{BUCKET_LEN, CACHE, EntryPtr, INDEX, LruList, Reader, Writer};
+use bucket::{BUCKET_LEN, CACHE, EntryPtr, INDEX, LruList, MAP, Reader, Writer};
 use bucket_array::BucketArray;
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicUsize;
@@ -985,13 +985,11 @@ where
             return;
         };
 
+        // The reload above instantiated a guard. Keep it and all target locks through the
+        // allocation-free ownership commit; there is no suspension point after staging starts.
         self.relocate_bucket(unlock.0, unlock.1, old_array, old_index, &old_writer);
-        drop(unlock);
-
-        // Instantiate a guard while the lock is held to ensure that the bucket arrays are not
-        // dropped.
-        async_guard.guard();
         old_writer.kill();
+        drop(unlock);
     }
 
     /// Relocates the bucket to the current bucket array.
@@ -1046,9 +1044,8 @@ where
             old_index,
             &old_writer,
         );
-        drop(unlock);
-
         old_writer.kill();
+        drop(unlock);
         true
     }
 
@@ -1064,88 +1061,83 @@ where
         old_index: usize,
         old_writer: &Writer<K, V, L, TYPE>,
     ) {
-        // Need to pre-allocate slots if the container is shrinking or the old bucket overflows,
-        // because incomplete relocation of entries may result in duplicate key problems.
-        let pre_allocate_slots = TYPE != CACHE
-            && (old_array.len() > current_array.len() || old_writer.len() > BUCKET_LEN);
+        let end_target_index = target_index + (current_array.len() / old_array.len()).max(1);
+        let rollback = ExitGuard::new(
+            (),
+            #[cold]
+            |()| {
+                Self::rollback_relocated_entries(
+                    current_array,
+                    target_index,
+                    end_target_index,
+                    old_array.data_block(old_index),
+                    old_writer,
+                );
+            },
+        );
         let old_data_block = old_array.data_block(old_index);
         let mut entry_ptr = EntryPtr::null();
-        let mut position = 0;
-        let mut dist = [0_u32; 8];
-        let mut extended_dist: Vec<u32> = Vec::new();
-        let mut hash_data = [0_u64; BUCKET_LEN + BUCKET_LEN / 4];
-
-        // Collect data for relocation.
         while entry_ptr.find_next(old_writer) {
-            let (offset, hash) = if old_array.len() >= current_array.len() {
-                (0, u64::from(entry_ptr.partial_hash(&**old_writer)))
+            let (index, hash) = if old_array.len() >= current_array.len() {
+                (
+                    target_index,
+                    u64::from(entry_ptr.partial_hash(&**old_writer)),
+                )
             } else {
                 let hash = self.hash(unsafe { entry_ptr.key_ptr(old_data_block).as_ref() });
-                let new_index = current_array.bucket_index(hash);
-                debug_assert!(new_index - target_index < (current_array.len() / old_array.len()));
-                (new_index - target_index, hash)
+                let index = current_array.bucket_index(hash);
+                debug_assert!(index >= target_index && index < end_target_index);
+                (index, hash)
             };
-
-            if pre_allocate_slots {
-                if position != hash_data.len() {
-                    hash_data[position] = hash;
-                    position += 1;
-                }
-                if offset < 8 {
-                    dist[offset] += 1;
-                } else {
-                    if extended_dist.len() < offset - 7 {
-                        extended_dist.resize(offset - 7, 0);
-                    }
-                    extended_dist[offset - 8] += 1;
-                }
-            } else {
-                current_array.bucket(target_index + offset).extract_from(
-                    current_array.data_block(target_index + offset),
-                    hash,
-                    old_writer,
-                    old_data_block,
-                    &mut entry_ptr,
-                );
-            }
+            let bucket = current_array.bucket(index);
+            bucket.insert_from(
+                current_array.data_block(index),
+                hash,
+                old_data_block,
+                &entry_ptr,
+            );
         }
 
-        if !pre_allocate_slots {
+        if TYPE == INDEX {
+            for index in target_index..end_target_index {
+                current_array.bucket(index).publish_staged();
+            }
+        }
+        rollback.forget();
+    }
+
+    /// Rolls back relocated entries.
+    #[cold]
+    fn rollback_relocated_entries(
+        current_array: &BucketArray<K, V, L, TYPE>,
+        target_index: usize,
+        end_target_index: usize,
+        old_data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
+        old_writer: &Writer<K, V, L, TYPE>,
+    ) {
+        if TYPE == INDEX {
+            // Staged slots are their own journal; never drop their source-owned K,V.
+            for index in target_index..end_target_index {
+                current_array.bucket(index).discard_staged();
+            }
             return;
         }
 
-        // Allocate memory.
-        for (i, d) in dist.iter().chain(extended_dist.iter()).enumerate() {
-            if *d != 0 {
-                let bucket = current_array.bucket(target_index + i);
-                bucket.reserve_slots((*d) as usize);
+        debug_assert!(TYPE == MAP || TYPE == CACHE);
+        let mut source = EntryPtr::null();
+        while source.find_next(old_writer) {
+            let key = source.key(old_data_block);
+            let hash = u64::from(source.partial_hash(old_writer));
+            // *NEVER* invoke the hasher while unwinding.
+            for index in target_index..end_target_index {
+                let bucket = current_array.bucket(index);
+                let data_block = current_array.data_block(index);
+                let mut inserted = bucket.get_entry_ptr(data_block, key, hash);
+                if inserted.is_valid() {
+                    forget(bucket.remove(data_block, &mut inserted));
+                    break;
+                }
             }
-        }
-
-        // Relocate entries; hashes beyond the cache are recalculated when growing.
-        entry_ptr = EntryPtr::null();
-        position = 0;
-        while entry_ptr.find_next(old_writer) {
-            let hash = if old_array.len() >= current_array.len() {
-                u64::from(entry_ptr.partial_hash(&**old_writer))
-            } else if position == hash_data.len() {
-                self.hash(unsafe { entry_ptr.key_ptr(old_data_block).as_ref() })
-            } else {
-                position += 1;
-                hash_data[position - 1]
-            };
-            let index = if old_array.len() >= current_array.len() {
-                target_index
-            } else {
-                current_array.bucket_index(hash)
-            };
-            current_array.bucket(index).extract_from(
-                current_array.data_block(index),
-                hash,
-                old_writer,
-                old_data_block,
-                &mut entry_ptr,
-            );
         }
     }
 

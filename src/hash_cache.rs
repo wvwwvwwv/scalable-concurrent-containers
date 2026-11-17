@@ -35,12 +35,15 @@ use super::{Equivalent, Guard};
 /// [`HashCache`] and [`HashMap`](super::HashMap) share the same runtime characteristics, except
 /// that each entry in a [`HashCache`] additionally uses 2 bytes of space for a doubly linked list
 /// and a [`HashCache`] starts evicting least recently used entries if the bucket is full instead of
-/// allocating a linked list of entries.
+/// allocating a linked list of entries during ordinary insertion.
+///
+/// Resizing preserves existing entries in overflow buckets instead of evicting them. Therefore,
+/// the number of entries can exceed the capacity of the primary bucket array after shrinking.
 ///
 /// ## Unwind safety
 ///
 /// [`HashCache`] is impervious to out-of-memory errors and panics in user-specified code under one
-/// condition: `H::Hasher::hash`, `K::drop` and `V::drop` must not panic.
+/// condition: `K::drop` and `V::drop` must not panic.
 pub struct HashCache<K, V, H = RandomState>
 where
     H: BuildHasher,
@@ -1145,7 +1148,8 @@ where
     ///
     /// The requested capacity is rounded up to a power of two and clamped to the fixed minimum
     /// capacity, the smallest supported table capacity, and the maximum supported capacity.
-    /// The minimum capacity is never changed. Shrinking is incremental and may evict entries.
+    /// The minimum capacity is never changed. Shrinking is incremental and preserves existing
+    /// entries in overflow buckets when they do not fit in the primary bucket array.
     ///
     /// # Examples
     ///

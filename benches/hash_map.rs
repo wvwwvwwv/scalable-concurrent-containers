@@ -1,6 +1,7 @@
 use criterion::async_executor::FuturesExecutor;
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use scc::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::hint::black_box;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -183,6 +184,47 @@ fn insert_instrumented_growth(c: &mut Criterion) {
     }
 }
 
+fn relocate_overflow(c: &mut Criterion) {
+    #[derive(Default)]
+    struct CollidingHasher;
+    impl Hasher for CollidingHasher {
+        fn finish(&self) -> u64 {
+            0
+        }
+        fn write(&mut self, _: &[u8]) {}
+    }
+
+    let mut group = c.benchmark_group("HashMap: relocate overflow");
+    for entries in [81_u64, 256] {
+        group.throughput(Throughput::Elements(entries));
+        group.bench_function(entries.to_string(), |b| {
+            b.iter_batched(
+                || {
+                    let map = HashMap::with_capacity_and_hasher(
+                        8192,
+                        BuildHasherDefault::<CollidingHasher>::default(),
+                    );
+                    for key in 0..entries {
+                        assert!(map.insert_sync(key, key).is_ok());
+                    }
+                    let capacity = map.capacity();
+                    drop(map.reserve(capacity).unwrap());
+                    assert!(map.capacity() > capacity);
+                    map
+                },
+                |map| {
+                    let entry = map.get_sync(&black_box(0)).unwrap();
+                    black_box(*entry);
+                    drop(entry);
+                    map
+                },
+                BatchSize::PerIteration,
+            );
+        });
+    }
+    group.finish();
+}
+
 fn throughput(c: &mut Criterion) {
     let capacity = KEYS as usize;
     let num_ops: u64 = 65536;
@@ -321,6 +363,7 @@ criterion_group!(
     insert_instrumented_growth,
     read_async,
     read_sync,
+    relocate_overflow,
     throughput
 );
 criterion_main!(hash_map);
