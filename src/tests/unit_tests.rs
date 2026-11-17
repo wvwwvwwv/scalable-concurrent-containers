@@ -2719,6 +2719,7 @@ mod hashcache {
     static_assertions::assert_impl_all!(hash_cache::VacantEntry<String, String>: Send, Sync);
     static_assertions::assert_not_impl_any!(hash_cache::VacantEntry<String, *const String>: Send, Sync, UnwindSafe);
 
+    #[cfg_attr(miri, ignore)]
     #[test]
     fn set_maximum_capacity() {
         let hashcache: HashCache<usize, usize> = HashCache::with_capacity(128, 256);
@@ -2801,6 +2802,7 @@ mod hashcache {
         assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
+    #[cfg_attr(miri, ignore)]
     #[test]
     fn maximum_capacity_shrink() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);

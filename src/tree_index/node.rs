@@ -1,5 +1,4 @@
 use std::convert::AsRef;
-use std::fmt;
 use std::ops::RangeBounds;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
@@ -362,16 +361,3 @@ where
     }
 }
 
-impl<K, V> fmt::Debug for Node<K, V>
-where
-    K: Clone + fmt::Debug + Ord,
-    V: fmt::Debug,
-{
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Internal(internal_node) => internal_node.fmt(f),
-            Self::Leaf(leaf_node) => leaf_node.fmt(f),
-        }
-    }
-}

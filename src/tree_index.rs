@@ -1179,12 +1179,7 @@ where
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let guard = Guard::new();
-        f.write_str("TreeIndex { ")?;
-        if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
-            f.write_str(" root: ")?;
-            root.fmt(f)?;
-        }
-        f.write_str(" }")
+        f.debug_map().entries(self.iter(&guard)).finish()
     }
 }
 

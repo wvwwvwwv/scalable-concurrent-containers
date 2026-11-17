@@ -290,23 +290,6 @@ impl<K, V> Leaf<K, V> {
     }
 }
 
-impl<K, V> fmt::Debug for Leaf<K, V>
-where
-    K: Clone + fmt::Debug + Ord,
-    V: fmt::Debug,
-{
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Leaf { ")?;
-        let ptr: *const Self = ptr::addr_of!(*self);
-        write!(f, "addr: {ptr:?}")?;
-        write!(f, ", array: {:?}", self.array)?;
-        write!(f, ", prev: {:?}", self.prev.load(Relaxed))?;
-        write!(f, ", next: {:?}", self.next.load(Relaxed))?;
-        f.write_str(" }")
-    }
-}
-
 impl<K, V> Deref for Leaf<K, V> {
     type Target = Array<K, V>;
 
@@ -591,44 +574,6 @@ impl<K, V> Array<K, V> {
                 mutable_metadata >>= DIMENSION.bits;
             }
         }
-    }
-
-    /// Iterates over initialized entries, including unreachable ones.
-    #[inline]
-    pub(crate) fn for_each_all<
-        E,
-        P: FnOnce(bool, bool) -> bool,
-        F: FnMut(u8, u8, Option<(&K, &V)>, bool) -> Result<(), E>,
-    >(
-        &self,
-        p: P,
-        mut f: F,
-    ) -> Result<(), E> {
-        let metadata = self.metadata.load(Acquire);
-        if p(
-            Dimension::is_frozen(metadata),
-            Dimension::is_retired(metadata),
-        ) {
-            let mut bitmap = self.bitmap.load(Relaxed);
-            let mut bitmap_pos = 0;
-            while bitmap != 0 {
-                let pos = DIMENSION.slot_pos(bitmap_pos);
-                let rank = DIMENSION.rank_at(metadata, pos);
-                if (bitmap & 1) == 0 {
-                    f(pos, rank, None, false)?;
-                } else {
-                    let entry = (self.key(pos), self.val(pos));
-                    if rank == 0 {
-                        f(pos, rank, Some(entry), true)?;
-                    } else {
-                        f(pos, rank, Some(entry), false)?;
-                    }
-                }
-                bitmap_pos += 1;
-                bitmap >>= 1;
-            }
-        }
-        Ok(())
     }
 
     /// Returns the recommended number of entries that the left-side array should store when an
@@ -1004,35 +949,6 @@ where
             mutable_metadata >>= DIMENSION.bits;
         }
         None
-    }
-}
-
-impl<K, V> fmt::Debug for Array<K, V>
-where
-    K: Clone + fmt::Debug + Ord,
-    V: fmt::Debug,
-{
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Array { ")?;
-        let mut state = (false, false);
-        self.for_each_all(
-            |frozen, retired| {
-                state = (frozen, retired);
-                true
-            },
-            |i, rank, entry, removed| {
-                if let Some(entry) = entry {
-                    write!(f, "{i}: ({rank}, removed: {removed}, {entry:?}), ")?;
-                } else {
-                    write!(f, "{i}: (none), ")?;
-                }
-                Ok(())
-            },
-        )?;
-        write!(f, "frozen: {}, ", state.0)?;
-        write!(f, "retired: {}", state.1)?;
-        f.write_str(" }")
     }
 }
 
@@ -1873,30 +1789,6 @@ mod tests {
         assert!(matches!(leaf.insert::<false>(3, 7), InsertResult::Success));
 
         assert_eq!(leaf.remove_if(&1, &mut |_| true), RemoveResult::Success);
-
-        let mut invalid = 0;
-        let mut valid = 0;
-        assert!(
-            leaf.for_each_all(
-                |frozen, retired| {
-                    assert!(!frozen && !retired);
-                    true
-                },
-                |_, _, entry, removed| -> Result<(), ()> {
-                    if removed {
-                        assert_eq!(*entry.unwrap().0, 1);
-                        invalid += 1;
-                    } else if entry.is_some() {
-                        valid += 1;
-                    }
-                    Ok(())
-                }
-            )
-            .is_ok()
-        );
-        assert_eq!(invalid, 1);
-        assert_eq!(valid, 6);
-
         assert_eq!(leaf.remove_if(&0, &mut |_| true), RemoveResult::Success);
         assert_eq!(leaf.remove_if(&3, &mut |_| true), RemoveResult::Success);
         assert_eq!(leaf.remove_if(&11, &mut |_| true), RemoveResult::Success);

@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 use std::mem::{ManuallyDrop, forget};
 use std::ops::RangeBounds;
+use std::ptr;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::{fmt, ptr};
 
 use saa::Lock;
 use sdd::{AtomicRaw, PrivateCollector, RawPtr};
@@ -912,43 +912,6 @@ where
         } else {
             (Some(lock), RemoveResult::Success)
         }
-    }
-}
-
-impl<K, V> fmt::Debug for InternalNode<K, V>
-where
-    K: Clone + fmt::Debug + Ord,
-    V: fmt::Debug,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let guard = Guard::new();
-        f.write_str("InternalNode { ")?;
-        let mut state = (false, false);
-        self.children.for_each_all(
-            |frozen, retired| {
-                state.0 = frozen;
-                state.1 = retired;
-                true
-            },
-            |i, rank, entry, removed| {
-                if let Some((k, l)) = entry {
-                    if let Some(l) = deref_unchecked(l.load(Acquire, &guard)) {
-                        write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, {l:?}), ")?;
-                    } else {
-                        write!(f, "{i}: ({k:?}, {rank}, removed: {removed}, null), ")?;
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, &guard)) {
-            write!(f, "unbounded: {unbounded:?}, ")?;
-        } else {
-            write!(f, "unbounded: null, ")?;
-        }
-        write!(f, "frozen: {}, ", state.0)?;
-        write!(f, "retired: {}", state.1)?;
-        f.write_str(" }")
     }
 }
 
