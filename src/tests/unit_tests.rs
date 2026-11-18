@@ -2883,7 +2883,7 @@ mod hashcache {
                 }
             }
         }
-        assert_eq!(cache.capacity(), 256);
+        assert_eq!(cache.capacity(), 512);
         assert_eq!(removed, 700);
         assert_eq!(cache.len(), 100);
         assert_eq!(INST_CNT.load(Relaxed), 100);

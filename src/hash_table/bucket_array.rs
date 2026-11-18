@@ -168,7 +168,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 new_capacity
             }
         } else if Self::need_shrink(capacity, num_entries) {
-            let mut new_capacity = num_entries * 2;
+            let mut new_capacity = num_entries * 4;
             new_capacity = if minimum_capacity < new_capacity {
                 new_capacity
             } else {
