@@ -824,7 +824,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     {
         if self.len() != 0 {
             let partial_hash = partial_hash::<TYPE>(hash);
-            if let Some((_, pos)) = Self::search_data_block(
+            if let Some((_, pos)) = Self::search_data_block::<Q, BUCKET_LEN, true>(
                 &self.metadata,
                 data_block_ref(data_block),
                 key,
@@ -838,9 +838,12 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
             let mut current_link_ptr = self.metadata.load_link();
             while let Some(link) = link_ref(current_link_ptr) {
-                if let Some((_, pos)) =
-                    Self::search_data_block(&link.metadata, &link.data_block, key, partial_hash)
-                {
+                if let Some((_, pos)) = Self::search_data_block::<Q, LINKED_BUCKET_LEN, true>(
+                    &link.metadata,
+                    &link.data_block,
+                    key,
+                    partial_hash,
+                ) {
                     return EntryPtr {
                         link_ptr: current_link_ptr,
                         pos,
@@ -868,7 +871,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         if self.len() != 0 {
             // `peek_entry` cannot rely on `self.len()` since the length field is not properly
             // synchronized.
-            return self.peek_entry(data_block, key, hash);
+            return self.find_entry::<Q, true>(data_block, key, hash);
         }
         None
     }
@@ -886,8 +889,22 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     where
         Q: Equivalent<K> + ?Sized,
     {
+        self.find_entry::<Q, false>(data_block, key, hash)
+    }
+
+    /// Searches an entry containing the key.
+    #[inline]
+    fn find_entry<'g, Q, const LOCKED: bool>(
+        &self,
+        data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
+        key: &Q,
+        hash: u64,
+    ) -> Option<(&'g K, &'g V)>
+    where
+        Q: Equivalent<K> + ?Sized,
+    {
         let partial_hash = partial_hash::<TYPE>(hash);
-        if let Some((k, pos)) = Self::search_data_block(
+        if let Some((k, pos)) = Self::search_data_block::<Q, BUCKET_LEN, LOCKED>(
             &self.metadata,
             data_block_ref(data_block),
             key,
@@ -899,9 +916,12 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         let mut link_ptr = self.metadata.load_link();
         while let Some(link) = link_ref(link_ptr) {
-            if let Some((k, pos)) =
-                Self::search_data_block(&link.metadata, &link.data_block, key, partial_hash)
-            {
+            if let Some((k, pos)) = Self::search_data_block::<Q, LINKED_BUCKET_LEN, LOCKED>(
+                &link.metadata,
+                &link.data_block,
+                key,
+                partial_hash,
+            ) {
                 let v = unsafe { &*link.data_block.val_ptr(pos as usize) };
                 return Some((k, v));
             }
@@ -913,7 +933,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     /// Searches the supplied data block for the entry containing the key.
     #[allow(clippy::inline_always)] // It is a performance-critical function.
     #[inline(always)]
-    fn search_data_block<'g, Q, const LEN: usize>(
+    fn search_data_block<'g, Q, const LEN: usize, const LOCKED: bool>(
         metadata: &Metadata<K, V, LEN>,
         data_block: &'g DataBlock<K, V, LEN>,
         key: &Q,
@@ -924,8 +944,8 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     {
         let mut bitmap = metadata.bitmap::<TYPE>();
 
-        if TYPE == INDEX {
-            // Use atomic loads.
+        if TYPE == INDEX && !LOCKED {
+            // Lock-free readers must use atomic loads.
             let partial_hash_array = metadata.partial_hash_snapshot();
             bitmap &= match_partial_hash::<LEN, TYPE>(&partial_hash_array, partial_hash);
         } else {
@@ -1630,7 +1650,7 @@ impl<const LEN: usize> PartialHashArray<LEN> {
         self.1.get()
     }
 
-    /// All concurrent accesses to an [`INDEX`] fingerprint use whole atomic words.
+    /// All concurrent accesses to an [`INDEX`] partial hash use whole atomic words.
     #[inline]
     const fn word(&self, index: usize) -> &AtomicUsize {
         debug_assert!(index < LEN / WORD_LEN);
@@ -1676,6 +1696,7 @@ const fn first_slot(bitmap: u32) -> u8 {
 const fn link_ref<'l, K, V>(ptr: *const LinkedBucket<K, V>) -> Option<&'l LinkedBucket<K, V>> {
     unsafe { ptr.as_ref() }
 }
+
 /// Returns matching partial hash bits, also accepting epoch bytes for [`INDEX`].
 #[allow(clippy::inline_always)] // It is a performance-critical function.
 #[inline]
@@ -1944,18 +1965,18 @@ mod tests {
 
     #[cfg_attr(miri, ignore)]
     #[test]
-    fn epoch_fingerprints_match() {
+    fn epoch_match() {
         for epoch in 0..64 {
             let epoch = u8::from(Epoch::try_from(epoch).unwrap());
             for hash in 0..=u64::from(u8::MAX) {
-                let fingerprint = partial_hash::<INDEX>(hash);
-                let mut array = [fingerprint; BUCKET_LEN];
+                let h = partial_hash::<INDEX>(hash);
+                let mut array = [h; BUCKET_LEN];
                 // Cover both SIMD halves while retaining the old candidate bitmap.
                 array[0] = epoch;
                 array[31] = epoch;
                 let candidates = (1_u32 << 0) | (1_u32 << 31);
                 assert_eq!(
-                    candidates & match_partial_hash::<BUCKET_LEN, INDEX>(&array, fingerprint),
+                    candidates & match_partial_hash::<BUCKET_LEN, INDEX>(&array, h),
                     candidates,
                 );
             }

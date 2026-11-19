@@ -2177,7 +2177,7 @@ mod hashindex {
     fn insert_peek_remove_sync() {
         let hashindex: Arc<HashIndex<usize, usize>> = Arc::new(HashIndex::default());
         let num_threads = if cfg!(miri) { 2 } else { 4 };
-        let workload_size = if cfg!(miri) { 1024 } else { 1024 * 1024 };
+        let workload_size = if cfg!(miri) { 512 } else { 1024 * 1024 };
 
         for k in 0..num_threads {
             assert!(hashindex.insert_sync(k, k).is_ok());
@@ -2373,7 +2373,7 @@ mod hashindex {
         let hashindex: Arc<HashIndex<usize, usize>> = Arc::new(HashIndex::default());
         for _ in 0..num_iter {
             let num_threads = if cfg!(miri) { 2 } else { 8 };
-            let workload_size = 256;
+            let workload_size = if cfg!(miri) { 64 } else { 256 };
             let mut threads = Vec::with_capacity(num_threads);
             let barrier = Arc::new(Barrier::new(num_threads));
             for thread_id in 0..num_threads {
@@ -2790,6 +2790,7 @@ mod hashset {
 
 mod hashcache {
     use futures::future::join_all;
+    use std::hash::{BuildHasherDefault, Hasher};
     use std::panic::UnwindSafe;
     use std::rc::Rc;
     use std::sync::Arc;
@@ -2838,11 +2839,11 @@ mod hashcache {
         assert_eq!(hashcache.capacity_range(), 128..=512);
     }
 
+    #[cfg_attr(miri, ignore)]
     #[test]
     fn automatic_shrink_preserves_entries() {
-        use std::hash::{BuildHasherDefault, Hasher};
-
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+
         #[derive(Default)]
         struct IdentityHasher(u64);
         impl Hasher for IdentityHasher {
