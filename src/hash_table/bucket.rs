@@ -597,7 +597,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             while occupied_bitmap != 0 {
                 let pos = first_slot(occupied_bitmap);
                 data_block_ref(data_block).drop_in_place(pos as usize);
-                occupied_bitmap -= 1_u32 << pos;
+                occupied_bitmap &= occupied_bitmap - 1;
             }
         }
     }
@@ -760,8 +760,10 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         let mut dropped_bitmap = metadata.removed_bitmap.load(Relaxed);
 
         let current_epoch = guard.epoch();
-        #[allow(clippy::cast_possible_truncation)]
-        for pos in 0..LEN as u8 {
+        let mut remaining = dropped_bitmap;
+        while remaining != 0 {
+            let pos = first_slot(remaining);
+            remaining &= remaining - 1;
             if Epoch::try_from(metadata.read_partial_hash::<TYPE>(pos))
                 .is_ok_and(|e| e.in_same_generation(current_epoch))
             {
@@ -782,7 +784,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             while dropped_bitmap != 0 {
                 let pos = first_slot(dropped_bitmap);
                 data_block.drop_in_place(pos as usize);
-                dropped_bitmap -= 1_u32 << pos;
+                dropped_bitmap &= dropped_bitmap - 1;
             }
         }
 
@@ -937,7 +939,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             if key.equivalent(k) {
                 return Some((k, pos));
             }
-            bitmap -= 1_u32 << pos;
+            bitmap &= bitmap - 1;
             pos = first_slot(bitmap);
         }
 
@@ -1066,6 +1068,20 @@ unsafe impl<K: Send + Sync, V: Send + Sync, L: LruList, const TYPE: char> Sync
 }
 
 impl<'g, K, V, L: LruList, const TYPE: char> Reader<K, V, L, TYPE> {
+    /// Tries to acquire a shared lock without suspending the task.
+    #[inline]
+    pub(crate) fn try_lock(
+        bucket: &Bucket<K, V, L, TYPE>,
+    ) -> Result<Option<Reader<K, V, L, TYPE>>, ()> {
+        match bucket.rw_lock.try_share() {
+            Ok(()) => Ok(Some(Reader {
+                bucket_ptr: into_non_null(bucket),
+            })),
+            Err(TryLockError::Poisoned) => Ok(None),
+            Err(TryLockError::WouldBlock) => Err(()),
+        }
+    }
+
     /// Locks the [`Bucket`] asynchronously.
     #[inline]
     pub(crate) async fn lock_async(
@@ -1602,7 +1618,7 @@ impl<K, V> Drop for LinkedBucket<K, V> {
             while occupied_bitmap != 0 {
                 let pos = first_slot(occupied_bitmap);
                 self.data_block.drop_in_place(pos as usize);
-                occupied_bitmap -= 1_u32 << pos;
+                occupied_bitmap &= occupied_bitmap - 1;
             }
         }
     }
@@ -1731,19 +1747,31 @@ fn match_partial_hash_neon<const TYPE: char>(ptr: *const u8, partial_hash: u8) -
             ]);
         let wl = std::arch::aarch64::vandq_u8(eq_lo, weights);
         let wh = std::arch::aarch64::vandq_u8(eq_hi, weights);
-        let b0 = u32::from(std::arch::aarch64::vaddv_u8(
-            std::arch::aarch64::vget_low_u8(wl),
-        ));
-        let b1 = u32::from(std::arch::aarch64::vaddv_u8(
-            std::arch::aarch64::vget_high_u8(wl),
-        ));
-        let b2 = u32::from(std::arch::aarch64::vaddv_u8(
-            std::arch::aarch64::vget_low_u8(wh),
-        ));
-        let b3 = u32::from(std::arch::aarch64::vaddv_u8(
-            std::arch::aarch64::vget_high_u8(wh),
-        ));
-        b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        #[cfg(target_endian = "little")]
+        {
+            let pairs = std::arch::aarch64::vpaddq_u8(wl, wh);
+            let quads = std::arch::aarch64::vpaddq_u8(pairs, pairs);
+            let octets = std::arch::aarch64::vpaddq_u8(quads, quads);
+            std::arch::aarch64::vgetq_lane_u32::<0>(std::arch::aarch64::vreinterpretq_u32_u8(
+                octets,
+            ))
+        }
+        #[cfg(target_endian = "big")]
+        {
+            let b0 = u32::from(std::arch::aarch64::vaddv_u8(
+                std::arch::aarch64::vget_low_u8(wl),
+            ));
+            let b1 = u32::from(std::arch::aarch64::vaddv_u8(
+                std::arch::aarch64::vget_high_u8(wl),
+            ));
+            let b2 = u32::from(std::arch::aarch64::vaddv_u8(
+                std::arch::aarch64::vget_low_u8(wh),
+            ));
+            let b3 = u32::from(std::arch::aarch64::vaddv_u8(
+                std::arch::aarch64::vget_high_u8(wh),
+            ));
+            b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        }
     }
 }
 
@@ -1801,8 +1829,8 @@ mod tests {
     use super::*;
 
     use std::sync::Arc;
-    use std::sync::atomic::AtomicPtr;
     use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::{AtomicPtr, AtomicUsize};
     use std::thread;
 
     use proptest::prelude::*;
@@ -2195,5 +2223,74 @@ mod tests {
 
         assert_eq!(bucket.len(), 0);
         assert!(bucket.rw_lock.is_poisoned(Acquire));
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn reclaim_removed_slots() {
+        check_reclamation::<BUCKET_LEN>();
+        check_reclamation::<LINKED_BUCKET_LEN>();
+    }
+
+    fn check_reclamation<const LEN: usize>() {
+        struct Value<'a>(&'a AtomicUsize);
+        impl Drop for Value<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Relaxed);
+            }
+        }
+        let valid = u32::MAX >> (32 - LEN);
+        let guard = Guard::new();
+        for raw in [0_u8, 1, 3, 63, 64, 127, 128, 255] {
+            for removed in [0, 1, valid, valid / 3, 1 << (LEN - 1), 0xDEAD_BEEF & valid] {
+                let drops = AtomicUsize::new(0);
+                let metadata = Metadata::<usize, Value<'_>, LEN> {
+                    occupied_bitmap: AtomicU32::default(),
+                    removed_bitmap: AtomicU32::default(),
+                    partial_hash_array: PartialHashArray([], UnsafeCell::new([0; LEN])),
+                    link: AtomicRaw::null(),
+                };
+                let data = DataBlock::<usize, Value<'_>, LEN>::new();
+                let mut expected = removed;
+                let epoch_before = guard.epoch();
+                for pos in 0..LEN {
+                    data.write(pos, pos, Value(&drops));
+                    let pos = u8::try_from(pos).unwrap();
+                    metadata.update_partial_hash::<INDEX>(pos, raw.wrapping_add(pos));
+                    if Epoch::try_from(raw.wrapping_add(pos))
+                        .is_ok_and(|e| e.in_same_generation(epoch_before))
+                    {
+                        expected &= !(1 << pos);
+                    }
+                }
+                metadata.occupied_bitmap.store(valid, Relaxed);
+                metadata.removed_bitmap.store(removed, Relaxed);
+                let occupied = Bucket::<usize, Value<'_>, (), INDEX>::drop_unreachable_entries(
+                    &metadata, &data, &guard,
+                );
+                let epoch_after = guard.epoch();
+                let expected_after = (0..LEN).fold(removed, |bits, pos| {
+                    let pos = u8::try_from(pos).unwrap();
+                    if Epoch::try_from(raw.wrapping_add(pos))
+                        .is_ok_and(|e| e.in_same_generation(epoch_after))
+                    {
+                        bits & !(1 << pos)
+                    } else {
+                        bits
+                    }
+                });
+                let dropped = valid & !occupied;
+                assert!(dropped == expected || dropped == expected_after);
+                expected = dropped;
+                assert_eq!(metadata.removed_bitmap.load(Relaxed), removed & !expected);
+                assert_eq!(drops.load(Relaxed), expected.count_ones() as usize);
+                for pos in 0..LEN {
+                    if occupied & (1 << pos) != 0 {
+                        data.drop_in_place(pos);
+                    }
+                }
+                assert_eq!(drops.load(Relaxed), LEN);
+            }
+        }
     }
 }

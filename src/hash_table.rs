@@ -272,6 +272,32 @@ where
         None
     }
 
+    /// Tries to read an entry.
+    #[inline]
+    fn try_reader<Q, R, F: FnOnce(&K, &V) -> R>(
+        &self,
+        key: &Q,
+        hash: u64,
+        f: F,
+    ) -> Result<Option<R>, F>
+    where
+        Q: Equivalent<K> + Hash + ?Sized,
+    {
+        let guard = Guard::new();
+        let Some(current_array) = self.array(&guard) else {
+            return Ok(None);
+        };
+        if !current_array.has_linked_array() {
+            let index = current_array.bucket_index(hash);
+            if let Ok(Some(reader)) = Reader::try_lock(current_array.bucket(index)) {
+                return Ok(reader
+                    .search_entry(current_array.data_block(index), key, hash)
+                    .map(|entry| f(entry.0, entry.1)));
+            }
+        }
+        Err(f)
+    }
+
     /// Reads an entry asynchronously from the [`HashTable`] with a shared lock acquired on the
     /// bucket.
     #[inline]
@@ -280,6 +306,10 @@ where
         Q: Equivalent<K> + Hash + ?Sized,
     {
         let hash = self.hash(key);
+        let f = match self.try_reader(key, hash, f) {
+            Ok(result) => return result,
+            Err(f) => f,
+        };
         let async_guard = AsyncGuard::default();
         while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
             if current_array.has_linked_array()
@@ -1751,6 +1781,7 @@ const fn from_index_to_range(from_len: usize, to_len: usize, from_index: usize) 
 mod tests {
     use std::hash::BuildHasher;
     use std::sync::atomic::Ordering::Relaxed;
+    use std::task::Poll;
 
     use super::{HashTable, MAXIMUM_CAPACITY_LIMIT};
     use crate::hash_table::bucket::{CACHE, DoublyLinkedList, INDEX, LruList, MAP, Writer};
@@ -1821,5 +1852,41 @@ mod tests {
         table.minimum_capacity_var().store(0, Relaxed);
         table.try_resize(array, usize::MAX, &guard);
         assert_eq!(table.num_slots(&guard), 0);
+    }
+
+    #[test]
+    fn async_reader_slow_path_and_cancellation() {
+        futures::executor::block_on(async {
+            let map = HashMap::<usize, usize>::with_capacity(64);
+            assert!(map.insert_sync(0, 7).is_ok());
+            check_reader_slow::<_, _, (), MAP>(&map).await;
+            let index = HashIndex::<usize, usize>::with_capacity(64);
+            assert!(index.insert_sync(0, 7).is_ok());
+            check_reader_slow::<_, _, (), INDEX>(&index).await;
+            let cache = HashCache::<usize, usize>::with_capacity(64, 64);
+            assert!(cache.put_sync(0, 7).is_ok());
+            check_reader_slow::<_, _, DoublyLinkedList, CACHE>(&cache).await;
+        });
+    }
+
+    async fn check_reader_slow<T, H, L: LruList, const TYPE: char>(table: &T)
+    where
+        T: HashTable<usize, usize, H, L, TYPE>,
+        H: BuildHasher,
+    {
+        let guard = Guard::new();
+        let array = table.get_or_create_array(&guard);
+        let bucket = array.bucket(array.bucket_index(table.hash(&0_usize)));
+        let writer = Writer::lock_sync(bucket).unwrap();
+        let mut cancelled = Box::pin(table.reader_async(&0, |_, v| *v));
+        assert!(matches!(futures::poll!(&mut cancelled), Poll::Pending));
+        drop(cancelled);
+        let mut waiting = Box::pin(table.reader_async(&0, |_, v| *v));
+        assert!(matches!(futures::poll!(&mut waiting), Poll::Pending));
+        drop(writer);
+        assert_eq!(waiting.await, Some(7));
+        let writer = Writer::try_lock(bucket).unwrap().unwrap();
+        drop(writer);
+        assert_eq!(table.reader_async(&0, |_, v| *v).await, Some(7));
     }
 }
