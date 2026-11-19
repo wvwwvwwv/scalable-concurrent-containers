@@ -396,6 +396,7 @@ mod tests {
         BUCKET_LEN, Bucket, CACHE, DoublyLinkedList, INDEX, MAP, Writer,
     };
 
+    #[cfg_attr(miri, ignore)]
     #[test]
     fn mixed_zone_sampling() {
         check_sampling::<(), MAP>();
