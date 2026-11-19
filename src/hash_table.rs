@@ -131,7 +131,7 @@ where
                         let guard = Guard::new();
                         if let Some(current_array) = self.array(&guard) {
                             if !current_array.has_linked_array() {
-                                self.try_resize(current_array, &guard);
+                                self.try_resize(current_array, 0, &guard);
                             }
                         }
                     }
@@ -202,7 +202,7 @@ where
                 num_entries = num_entries.saturating_add(current_array.bucket(i).len());
             }
             if num_entries == 0 && self.minimum_capacity() == 0 {
-                self.try_resize(current_array, guard);
+                self.try_resize(current_array, 0, guard);
             }
         }
         num_entries
@@ -225,24 +225,10 @@ where
                 }
             }
             if self.minimum_capacity() == 0 {
-                self.try_resize(current_array, guard);
+                self.try_resize(current_array, 0, guard);
             }
         }
         false
-    }
-
-    /// Estimates the number of entries by sampling buckets at the end of the bucket array.
-    #[inline]
-    fn sample(
-        current_array: &BucketArray<K, V, L, TYPE>,
-        start_index: usize,
-        sample_size: usize,
-    ) -> usize {
-        let mut num_entries = 0;
-        for i in start_index..start_index + sample_size {
-            num_entries += current_array.bucket(i).len();
-        }
-        num_entries * (current_array.len() / sample_size)
     }
 
     /// Peeks an entry from the [`HashTable`].
@@ -386,7 +372,7 @@ where
             let bucket_index = current_array.bucket_index(hash);
             let bucket = current_array.bucket(bucket_index);
             if TYPE == CACHE && current_array.num_slots() > self.maximum_capacity() {
-                self.try_resize(current_array, async_guard.guard());
+                self.try_resize(current_array, bucket_index, async_guard.guard());
             } else if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
                 && bucket.len() >= BUCKET_LEN - 1
                 && current_array.initiate_sampling(hash)
@@ -426,7 +412,7 @@ where
 
             let bucket = current_array.bucket(bucket_index);
             if TYPE == CACHE && current_array.num_slots() > self.maximum_capacity() {
-                self.try_resize(current_array, &guard);
+                self.try_resize(current_array, bucket_index, &guard);
             } else if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
                 && bucket.len() >= BUCKET_LEN - 1
                 && current_array.initiate_sampling(hash)
@@ -828,7 +814,7 @@ where
 
             let mut bucket = current_array.bucket(bucket_index);
             if TYPE == CACHE && current_array.num_slots() > self.maximum_capacity() {
-                self.try_resize(current_array, guard);
+                self.try_resize(current_array, bucket_index, guard);
             } else if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
                 && bucket.len() >= BUCKET_LEN - 1
                 && current_array.initiate_sampling(hash)
@@ -1323,11 +1309,11 @@ where
             let sample_size = current_array.small_sample_size();
             let sample_capacity = sample_size * BUCKET_LEN;
             let mut num_entries = 0;
-            let start_index = index & (sample_size - 1);
+            let start_index = index & !(sample_size - 1);
             for i in start_index..start_index + sample_size {
                 num_entries += current_array.bucket(i).len();
                 if BucketArray::<K, V, L, TYPE>::need_enlarge(sample_capacity, num_entries) {
-                    self.try_resize(current_array, guard);
+                    self.try_resize(current_array, index, guard);
                     break;
                 }
             }
@@ -1341,26 +1327,25 @@ where
             let sample_size = current_array.small_sample_size();
             let sample_capacity = sample_size * BUCKET_LEN;
             let mut num_entries = 0;
-            let start_index = index & (sample_size - 1);
+            let start_index = index & !(sample_size - 1);
             for i in start_index..start_index + sample_size {
                 num_entries += current_array.bucket(i).len();
                 if !BucketArray::<K, V, L, TYPE>::need_shrink(sample_capacity, num_entries) {
                     return;
                 }
             }
-            self.try_resize(current_array, guard);
+            self.try_resize(current_array, index, guard);
         }
     }
 
     /// Tries to resize the array.
     ///
-    /// The table is resized after three rounds of sampling and all three samples indicate that the
-    /// array should be resized. The first sampling is done with a very small sample size in
-    /// `try_enlarge` and `try_shrink`. The second sampling is done with a large sample size in the
-    /// first half of this method, before acquiring the resize lock. The last sampling is done after
-    /// acquiring the resize lock with a very large sample size.
+    /// Preliminary checks in `try_enlarge` and `try_shrink` sample a small consecutive block. A
+    /// larger consecutive sample is taken before acquiring the resize lock. Mixed-zone sampling
+    /// then confirms sizing under the lock and rechecks in case of shrinking after allocation.
+    #[allow(clippy::too_many_lines)] // Keep the pre-lock estimate inline with the resize logic.
     #[allow(deprecated)] // `try_update` is not available in `Rust 1.85`.
-    fn try_resize(&self, sampled_array: &BucketArray<K, V, L, TYPE>, guard: &Guard) {
+    fn try_resize(&self, sampled_array: &BucketArray<K, V, L, TYPE>, seed: usize, guard: &Guard) {
         let current_array_ptr = self.array_var().load(Acquire, guard);
         let Some(current_array) = deref_unchecked(current_array_ptr) else {
             // The hash table is empty.
@@ -1376,11 +1361,13 @@ where
 
         let minimum_capacity = self.minimum_capacity();
         let maximum_capacity = self.maximum_capacity();
-        let estimation = Self::sample(
-            current_array,
-            current_array.len() - current_array.large_sample_size(),
-            current_array.large_sample_size(),
-        );
+        let sample_size = current_array.large_sample_size();
+        let start_index = seed & (current_array.len() - sample_size);
+        let estimation = (start_index..start_index + sample_size)
+            .fold(0_usize, |sum, i| {
+                sum.saturating_add(current_array.bucket(i).len())
+            })
+            .saturating_mul(current_array.len() / sample_size);
         let capacity = current_array.num_slots();
 
         let try_resize = capacity < minimum_capacity
@@ -1424,17 +1411,18 @@ where
                 }
             });
 
-            if (0..current_array.len()).all(|i| {
-                if let Ok(Some(writer)) = Writer::try_lock(current_array.bucket(i)) {
-                    if writer.len() == 0 {
-                        // The bucket will be unlocked later.
-                        writer_guard.0 = i + 1;
-                        forget(writer);
-                        return true;
-                    }
+            for i in 0..current_array.len() {
+                let Ok(Some(writer)) = Writer::try_lock(current_array.bucket(i)) else {
+                    return;
+                };
+                if writer.len() != 0 {
+                    break;
                 }
-                false
-            }) {
+                // The bucket will be unlocked later.
+                writer_guard.0 = i + 1;
+                forget(writer);
+            }
+            if writer_guard.0 == current_array.len() {
                 // All the buckets are empty and locked.
                 writer_guard.1 = true;
                 if let Some(array) =
@@ -1442,15 +1430,12 @@ where
                 {
                     self.defer_reclaim(array, guard);
                 }
+                return;
             }
-        } else if try_resize {
+        }
+        if try_resize {
             // Recheck the sampling result before allocating a new bucket array.
-            //
-            // By sampling buckets at the end of the bucket array, the effect of mutable iterators
-            // on sampling is minimized.
-            let sample_size = current_array.full_sample_size();
-            let start_index = (current_array.len() - sample_size) / 2;
-            let estimation = Self::sample(current_array, start_index, sample_size);
+            let estimation = current_array.estimate(seed, current_array.full_sample_size());
             let new_capacity = BucketArray::<K, V, L, TYPE>::optimal_capacity(
                 capacity,
                 estimation,
@@ -1468,7 +1453,8 @@ where
                     && new_capacity
                         < BucketArray::<K, V, L, TYPE>::optimal_capacity(
                             capacity,
-                            Self::sample(current_array, 0, current_array.large_sample_size()),
+                            current_array
+                                .estimate(seed.wrapping_add(1), current_array.large_sample_size()),
                             minimum_capacity,
                             maximum_capacity,
                         )
@@ -1762,9 +1748,77 @@ const fn from_index_to_range(from_len: usize, to_len: usize, from_index: usize) 
 
 #[cfg(test)]
 mod tests {
+    use std::hash::BuildHasher;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use super::{HashTable, MAXIMUM_CAPACITY_LIMIT};
+    use crate::hash_table::bucket::{CACHE, DoublyLinkedList, INDEX, LruList, MAP, Writer};
+    use crate::{Guard, HashCache, HashIndex, HashMap};
     use static_assertions::const_assert_eq;
 
-    use super::MAXIMUM_CAPACITY_LIMIT;
-
     const_assert_eq!(MAXIMUM_CAPACITY_LIMIT, 1_usize << (usize::BITS - 1));
+
+    #[test]
+    fn sparse_tail_shrink() {
+        check_sparse_tail::<_, _, (), MAP>(&HashMap::<usize, usize>::with_capacity(8192));
+        check_sparse_tail::<_, _, (), INDEX>(&HashIndex::<usize, usize>::with_capacity(8192));
+        check_sparse_tail::<_, _, DoublyLinkedList, CACHE>(
+            &HashCache::<usize, usize>::with_capacity(16384, 16384),
+        );
+    }
+
+    fn check_sparse_tail<T, H, L: LruList, const TYPE: char>(table: &T)
+    where
+        T: HashTable<usize, usize, H, L, TYPE>,
+        H: BuildHasher,
+    {
+        let guard = Guard::new();
+        let array = table.get_or_create_array(&guard);
+        assert_eq!(array.len(), 512);
+        let key = (0..1_000_000_usize)
+            .find(|key| array.bucket_index(table.hash(key)) == 500)
+            .unwrap();
+        let hash = table.hash(&key);
+        let writer = Writer::lock_sync(array.bucket(500)).unwrap();
+        writer.insert(array.data_block(500), hash, (key, 2));
+        drop(writer);
+        assert!((0..array.large_sample_size()).all(|i| array.bucket(i).len() == 0));
+        assert_eq!(array.estimate(0, array.full_sample_size()), 2);
+        table.minimum_capacity_var().store(0, Relaxed);
+
+        let writer = Writer::lock_sync(array.bucket(100)).unwrap();
+        table.try_resize(array, 0, &guard);
+        assert_eq!(table.num_slots(&guard), 16384);
+        drop(writer);
+        assert!(Writer::try_lock(array.bucket(0)).unwrap().is_some());
+
+        table.try_resize(array, 0, &guard);
+        assert_eq!(table.num_slots(&guard), 64);
+        assert_eq!(table.num_entries(&guard), 1);
+        assert!(table.has_entry(&guard));
+        let current = table.array(&guard).unwrap();
+        let index = current.bucket_index(hash);
+        if let Some(old) = current.linked_array(&guard) {
+            assert!(table.dedup_bucket_sync::<true>(current, old, index));
+        }
+        let writer = Writer::lock_sync(current.bucket(index)).unwrap();
+        assert_eq!(
+            writer.search_entry(current.data_block(index), &key, hash),
+            Some((&key, &2)),
+        );
+        drop(writer);
+        for i in 0..current.len() {
+            assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn empty_sample_drop() {
+        let table = HashMap::<usize, usize>::with_capacity(16384);
+        let guard = Guard::new();
+        let array = table.get_or_create_array(&guard);
+        table.minimum_capacity_var().store(0, Relaxed);
+        table.try_resize(array, usize::MAX, &guard);
+        assert_eq!(table.num_slots(&guard), 0);
+    }
 }

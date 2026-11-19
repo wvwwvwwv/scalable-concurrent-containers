@@ -1173,7 +1173,7 @@ where
         if maximum_capacity < previous {
             let guard = Guard::new();
             if let Some(array) = self.array(&guard) {
-                self.try_resize(array, &guard);
+                self.try_resize(array, 0, &guard);
             }
         }
         maximum_capacity

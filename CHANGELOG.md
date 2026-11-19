@@ -9,6 +9,8 @@
 * Fix a data race between `TreeIndex::fmt` and `TreeIndex::{insert*, upsert*}`.
 * Harden panic/OOM handling.
 * `HashCache` shrinks properly when the maximum capacity is set to a smaller value.
+* Improve `Hash*` resize estimates with mixed-zone sampling.
+* Allow sparse `Hash*` tables to shrink when a sampled-zero empty-table drop encounters a live entry.
 
 ## 3.9.0
 

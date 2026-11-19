@@ -20,6 +20,7 @@ pub struct BucketArray<K, V, L: LruList, const TYPE: char> {
     data_blocks: NonNull<DataBlock<K, V, BUCKET_LEN>>,
     array_len: usize,
     hash_offset: u8,
+    /// Trigger frequency is independent of the large and full estimation budgets.
     sample_size: u8,
     bucket_ptr_offset: u16,
     linked_array: AtomicRaw<BucketArray<K, V, L, TYPE>>,
@@ -201,30 +202,48 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
     /// Returns the recommended sampling size for preliminary estimation.
     #[inline]
     pub(crate) const fn small_sample_size(&self) -> usize {
-        // `Log2(Log2(len))` Expected error of size estimation is `~5%`.
+        // `Log2(Log2(len))`: a cheap preliminary resize check.
         //
         // `2 -> 1`, `4-> 2`, `8 -> 4`, `1024 -> 8`, `1048576 -> 8`, and `2^58 -> 8`.
         (1 + self.sample_size.trailing_zeros()).next_power_of_two() as usize
     }
 
-    /// Returns the recommended sampling size for more accurate estimation.
+    /// Returns a power-of-two sample count capped at the number of buckets.
     #[inline]
     pub(crate) const fn large_sample_size(&self) -> usize {
-        // `Log2(len)`: if `len` is sufficiently large, expected error of size estimation is `~3%`.
-        //
-        // `2 -> 1`, `4 -> 2`, `8 -> 4`, `1024 -> 16`, `1048576 -> 32`, and `2^58 -> 64`.
-        self.sample_size as usize
-    }
-
-    /// Returns the recommended sampling size for full estimation.
-    #[inline]
-    pub(crate) const fn full_sample_size(&self) -> usize {
-        // `Max(len, 128)`: expected error of size estimation is `~1%`.
-        if self.array_len < 128 {
+        if self.array_len < 64 {
             self.array_len
         } else {
-            128
+            64
         }
+    }
+
+    /// Returns a power-of-two sample count capped at the number of buckets.
+    #[inline]
+    pub(crate) const fn full_sample_size(&self) -> usize {
+        if self.array_len < 256 {
+            self.array_len
+        } else {
+            256
+        }
+    }
+
+    /// Estimates the entry count using mixed, aligned blocks in dynamically sized zones.
+    ///
+    /// Sampling is deterministic; sparse or clustered populations can yield inaccurate estimates.
+    pub(crate) fn estimate(&self, seed: usize, sample_size: usize) -> usize {
+        debug_assert!(sample_size >= 2 && sample_size <= self.array_len);
+        debug_assert!(sample_size.is_power_of_two());
+        let multiplier = self.array_len / sample_size;
+        let num_entries = if multiplier == 1 {
+            // Exhaustive scans need neither zoning nor seed mixing.
+            (0..self.array_len).fold(0_usize, |sum, i| sum.saturating_add(self.bucket(i).len()))
+        } else if multiplier >= 4 && sample_size >= 4 {
+            self.sample_zones::<4>(seed, sample_size)
+        } else {
+            self.sample_zones::<2>(seed, sample_size)
+        };
+        num_entries.saturating_mul(multiplier)
     }
 
     /// Returns a reference to a [`Bucket`] at the given position.
@@ -265,6 +284,30 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 .into_ptr()
                 .as_ref_unchecked()
         }
+    }
+
+    /// Samples one aligned block per zone; mixed offsets avoid lockstep zone positions.
+    #[allow(clippy::cast_possible_truncation)] // Only the masked low bits are used.
+    fn sample_zones<const BLOCK_SIZE: usize>(&self, seed: usize, sample_size: usize) -> usize {
+        let zone_count = sample_size / BLOCK_SIZE;
+        let zone_size = self.array_len / zone_count;
+        let offset_mask = (zone_size - 1) & !(BLOCK_SIZE - 1);
+        // Fold high seed bits once, outside the zone loop.
+        let seed = ((seed as u64) ^ ((seed as u64) >> 32)) as usize;
+        let mut num_entries = 0_usize;
+        for zone in 0..zone_count {
+            let mut mixed_seed = (seed.wrapping_add(zone).wrapping_add(1) as u64)
+                .wrapping_mul(0x9E37_79B1_85EB_CA87);
+            mixed_seed ^= mixed_seed >> 32;
+            let start_index = zone * zone_size + (mixed_seed as usize & offset_mask);
+            num_entries = num_entries.saturating_add(self.bucket(start_index).len());
+            num_entries = num_entries.saturating_add(self.bucket(start_index + 1).len());
+            if BLOCK_SIZE == 4 {
+                num_entries = num_entries.saturating_add(self.bucket(start_index + 2).len());
+                num_entries = num_entries.saturating_add(self.bucket(start_index + 3).len());
+            }
+        }
+        num_entries
     }
 
     /// Calculates the layout of the memory block for an array of `T`.
@@ -349,10 +392,90 @@ mod tests {
     use std::panic::catch_unwind;
 
     use super::*;
-    use crate::hash_table::bucket::{BUCKET_LEN, Bucket, MAP};
+    use crate::hash_table::bucket::{
+        BUCKET_LEN, Bucket, CACHE, DoublyLinkedList, INDEX, MAP, Writer,
+    };
 
     #[test]
-    fn valid_layouts() {
+    fn mixed_zone_sampling() {
+        check_sampling::<(), MAP>();
+        check_sampling::<(), INDEX>();
+        check_sampling::<DoublyLinkedList, CACHE>();
+    }
+
+    fn check_sampling<L: LruList, const TYPE: char>() {
+        for exponent in 1..=11 {
+            let len = 1_usize << exponent;
+            let array =
+                BucketArray::<usize, usize, L, TYPE>::alloc(len * BUCKET_LEN, AtomicRaw::null());
+            assert_eq!(array.large_sample_size(), len.min(64));
+            assert_eq!(array.full_sample_size(), len.min(256));
+            for i in 0..len {
+                let writer = Writer::lock_sync(array.bucket(i)).unwrap();
+                for j in 0..(i * 17 % 47) {
+                    writer.insert(array.data_block(i), 0, (i, j));
+                }
+            }
+            for sample_exponent in 1..=exponent {
+                let sample_size = 1_usize << sample_exponent;
+                for seed in [
+                    0,
+                    1,
+                    37,
+                    len - 1,
+                    (u32::MAX as usize).saturating_sub(1),
+                    u32::MAX as usize,
+                    usize::try_from(1_u64 << 40).unwrap_or(usize::MAX),
+                    usize::MAX,
+                    usize::MAX / 2,
+                ] {
+                    let block_size = if len == sample_size {
+                        1
+                    } else if len / sample_size >= 4 && sample_size >= 4 {
+                        4
+                    } else {
+                        2
+                    };
+                    let zones = sample_size / block_size;
+                    let width = len / zones;
+                    let folded_seed =
+                        usize::try_from((seed as u64) ^ ((seed as u64) >> 32)).unwrap();
+                    let mut selected = vec![false; len];
+                    let mut sum = 0_usize;
+                    for zone in 0..zones {
+                        let offset = if block_size == 1 {
+                            0
+                        } else {
+                            let product = (folded_seed.wrapping_add(zone).wrapping_add(1) as u64)
+                                .wrapping_mul(0x9E37_79B1_85EB_CA87);
+                            usize::try_from(
+                                (product ^ (product >> 32)) & ((width - block_size) as u64),
+                            )
+                            .unwrap()
+                        };
+                        for (i, chosen) in selected
+                            .iter_mut()
+                            .enumerate()
+                            .skip(zone * width + offset)
+                            .take(block_size)
+                        {
+                            assert!(!*chosen);
+                            *chosen = true;
+                            sum += i * 17 % 47;
+                        }
+                    }
+                    assert_eq!(
+                        selected.iter().filter(|&&chosen| chosen).count(),
+                        sample_size
+                    );
+                    assert_eq!(array.estimate(seed, sample_size), sum * (len / sample_size));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn layout() {
         for len in [0, 1, 2, 16] {
             let buckets = BucketArray::<u64, u64, (), MAP>::bucket_array_layout(len);
             assert_eq!(
@@ -376,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn overflow_is_rejected() {
+    fn reject_overflow() {
         let max_bytes = usize::try_from(isize::MAX).unwrap();
         let bucket_size = size_of::<Bucket<u64, u64, (), MAP>>();
         let bucket_limit = max_bytes / bucket_size - 1;
