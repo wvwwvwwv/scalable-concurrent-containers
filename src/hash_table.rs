@@ -1746,6 +1746,7 @@ const fn from_index_to_range(from_len: usize, to_len: usize, from_index: usize) 
     }
 }
 
+#[cfg(not(feature = "loom"))]
 #[cfg(test)]
 mod tests {
     use std::hash::BuildHasher;

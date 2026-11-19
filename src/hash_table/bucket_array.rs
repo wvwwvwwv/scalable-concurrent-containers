@@ -385,7 +385,7 @@ impl<K: UnwindSafe, V: UnwindSafe, L: LruList, const TYPE: char> UnwindSafe
 {
 }
 
-//#[cfg(not(feature = "loom"))]
+#[cfg(not(feature = "loom"))]
 #[cfg(test)]
 mod tests {
     use std::mem::{align_of, size_of};
