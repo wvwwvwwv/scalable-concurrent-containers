@@ -14,13 +14,13 @@ use std::any::type_name;
 
 use crate::Guard;
 
-/// [`AsyncGuard`] is used when an asynchronous task needs to be suspended without invalidating any
-/// references.
+/// [`AsyncGuard`] is used when an asynchronous task needs to be suspended without holding epoch
+/// protection.
 ///
-/// The validity of those references must be checked and verified by the user.
+/// The validity of references must be checked and verified by the user after suspension.
 #[derive(Default)]
 pub(crate) struct AsyncGuard {
-    /// [`Guard`] that can be dropped without invalidating any references.
+    /// [`Guard`] that can be dropped before the task is suspended.
     guard: UnsafeCell<Option<Guard>>,
 }
 

@@ -1500,14 +1500,18 @@ where
     }
 }
 
-/// Hard limit of the maximum capacity of [`HashTable`] containers.
+/// Hard limit of the capacity encoded by [`HashTable`] rehashing metadata.
 ///
+/// Individual allocation sizes are also checked against [`std::alloc::Layout`] limits.
 /// The value is determined as follows.
 ///
 /// * UM = Maximum power of two that `usize` can represent: `1_usize << (usize::BITS - 1)`.
-/// * RU = Maximum rehashing units: `UM / REHASHING_CONCURRENCY` (64-bit: `2^52`, 32-bit: `2^20`).
+/// * RU = Maximum power-of-two rehashing-unit count: `UM / (1 << REF_COUNT_BITS)`
+///   (64-bit: `2^52`, 32-bit: `2^20`).
 /// * MB = Maximum bucket capacity: `RU * REHASHING_UNIT_LEN` (64-bit: `2^58`, 32-bit: `2^26`).
 /// * M = Maximum capacity: `MB * BUCKET_LEN` (64-bit: `2^63`, 32-bit: `2^31`).
+///
+/// The completed unit count shifted by `REF_COUNT_BITS` must still fit in `usize`.
 pub(super) const MAXIMUM_CAPACITY_LIMIT: usize =
     (1_usize << (usize::BITS - REF_COUNT_BITS - 1)) * REHASHING_UNIT_LEN * BUCKET_LEN;
 
@@ -1748,9 +1752,10 @@ pub(super) fn num_entries_from_hint(size_hint: (usize, Option<usize>)) -> usize 
 #[inline]
 pub(super) fn table_capacity_from_num_entries(num_entries: usize) -> usize {
     // A resize can be triggered when the load factor reaches ~80%.
-    ((num_entries.min(1_usize << (usize::BITS - 2)) / 4) * 5)
+    // Clamp the scaled capacity before rounding to avoid overflow at the limit.
+    ((num_entries.min(MAXIMUM_CAPACITY_LIMIT) / 4) * 5)
+        .min(MAXIMUM_CAPACITY_LIMIT)
         .next_power_of_two()
-        .min(1_usize << (usize::BITS - 2))
 }
 
 /// Returns `true` at the end of each group of twice the bucket length.

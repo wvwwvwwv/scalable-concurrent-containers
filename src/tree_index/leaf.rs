@@ -1054,7 +1054,7 @@ impl Dimension {
 /// * `U`: `usize::BITS`.
 /// * `Eq1 = M + 1 <= 2^B`: `B` bits represent at least `M + 1` states.
 /// * `Eq2 = B * M + 2 <= U`: `M entries + 2` special states.
-/// * `Eq3 = Ceil(Log2(M + 2)) * M + 2 <= U`: derived from `Eq1` and `Eq2`.
+/// * `Eq3 = Ceil(Log2(M + 1)) * M + 2 <= U`: derived from `Eq1` and `Eq2`.
 ///
 /// Therefore, when `U = 64 => M = 15 / B = 4`, and `U = 32 => M = 7 / B = 3`.
 pub const DIMENSION: Dimension = match usize::BITS / 8 {

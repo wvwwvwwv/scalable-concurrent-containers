@@ -31,11 +31,13 @@ use super::{Equivalent, Guard};
 ///
 /// [`HashIndex`] is an asynchronous/concurrent hash map data structure optimized for parallel read
 /// operations. The key characteristics of [`HashIndex`] are similar to those of
-/// [`HashMap`](super::HashMap) except its read operations are lock-free.
+/// [`HashMap`](super::HashMap) except its [`peek`](Self::peek), [`peek_with`](Self::peek_with), and
+/// scan operations are lock-free.
 ///
 /// ## The key differences between [`HashIndex`] and [`HashMap`](crate::HashMap).
 ///
-/// * Lock-free read: read and scan operations are never blocked and do not modify shared data.
+/// * Lock-free read: [`peek`](Self::peek), [`peek_with`](Self::peek_with), and scan operations are
+///   never blocked and do not modify shared data.
 /// * Immutability: the data in the container is immutable until it becomes unreachable.
 /// * Linearizability: linearizability of read operations relies on the CPU architecture.
 ///
@@ -667,8 +669,9 @@ where
 
     /// Gets an [`OccupiedEntry`] corresponding to the key for in-place modification.
     ///
-    /// [`OccupiedEntry`] exclusively owns the entry, preventing others from gaining access to it:
-    /// use [`peek`](Self::peek) if read-only access is sufficient.
+    /// [`OccupiedEntry`] exclusively locks the bucket, preventing other locked accesses to it:
+    /// lock-free readers can still access the entry. Use [`peek`](Self::peek) if read-only access
+    /// is sufficient.
     ///
     /// Returns `None` if the key does not exist.
     ///
@@ -701,8 +704,9 @@ where
 
     /// Gets an [`OccupiedEntry`] corresponding to the key for in-place modification.
     ///
-    /// [`OccupiedEntry`] exclusively owns the entry, preventing others from gaining access to it:
-    /// use [`peek`](Self::peek) if read-only access is sufficient.
+    /// [`OccupiedEntry`] exclusively locks the bucket, preventing other locked accesses to it:
+    /// lock-free readers can still access the entry. Use [`peek`](Self::peek) if read-only access
+    /// is sufficient.
     ///
     /// Returns `None` if the key does not exist.
     ///
@@ -809,7 +813,7 @@ where
     ///
     /// # Note
     ///
-    /// This method acquires a shared lock on the key if the key or value type is non-scalar or not
+    /// This method acquires a shared lock on the bucket if the key or value type is non-scalar or not
     /// a primitive, ensuring observation of any side effects resulting from operations under interior
     /// mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`HashIndex::peek`] and
@@ -844,7 +848,7 @@ where
     ///
     /// # Note
     ///
-    /// This method acquires a shared lock on the key if the key or value type is non-scalar or not
+    /// This method acquires a shared lock on the bucket if the key or value type is non-scalar or not
     /// a primitive, ensuring observation of any side effects resulting from operations under interior
     /// mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`HashIndex::peek`] and

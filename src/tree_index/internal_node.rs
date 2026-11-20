@@ -874,8 +874,8 @@ where
                 debug_assert_ne!(result, RemoveResult::Fail);
                 node.store(RawPtr::null(), Release);
 
-                // Once the key is removed, it is safe to deallocate the node as the validation
-                // loop ensures the absence of readers.
+                // Once the key is removed, it is safe to retire the node; epoch-based reclamation
+                // protects readers that still hold references to it.
                 retire::<K, _>(node_ptr, private_collector, guard);
             } else {
                 max_key_entry.replace((node, pos));

@@ -26,8 +26,8 @@ use super::{Equivalent, Guard};
 ///
 /// [`HashMap`] is an asynchronous/concurrent hash map data structure optimized for highly
 /// concurrent workloads. [`HashMap`] has a dynamically sized array of buckets where a bucket is a
-/// fixed-size hash table with linear probing that can be expanded by allocating a linked list of
-/// smaller buckets when it is full.
+/// fixed-size hash table with bitmap-based lookup that can be expanded by allocating a linked list
+/// of smaller buckets when it is full.
 ///
 /// ## The key features of [`HashMap`]
 ///

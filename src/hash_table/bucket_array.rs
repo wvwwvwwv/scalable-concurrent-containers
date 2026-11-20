@@ -11,10 +11,10 @@ use super::bucket::{BUCKET_LEN, Bucket, INDEX, LruList};
 use crate::Guard;
 use crate::data_block::DataBlock;
 use crate::exit_guard::ExitGuard;
-use crate::hash_table::{REF_COUNT_BITS, REHASHING_UNIT_LEN};
+use crate::hash_table::{MAXIMUM_CAPACITY_LIMIT, REF_COUNT_BITS, REHASHING_UNIT_LEN};
 use crate::utils::{fake_ref, get_owned};
 
-/// [`BucketArray`] is a special purpose array to manage [`Bucket`] and [`DataBlock`].
+/// [`BucketArray`] is a special-purpose array to manage [`Bucket`] and [`DataBlock`].
 pub struct BucketArray<K, V, L: LruList, const TYPE: char> {
     buckets: NonNull<Bucket<K, V, L, TYPE>>,
     data_blocks: NonNull<DataBlock<K, V, BUCKET_LEN>>,
@@ -36,7 +36,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         linked_array: AtomicRaw<BucketArray<K, V, L, TYPE>>,
     ) -> Owned<Self> {
         let adjusted_capacity = capacity
-            .min(1_usize << (usize::BITS - 2))
+            .min(MAXIMUM_CAPACITY_LIMIT)
             .next_power_of_two()
             .max(Self::minimum_capacity());
         let array_len = adjusted_capacity / BUCKET_LEN;
@@ -202,7 +202,8 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
     /// Returns the recommended sampling size for preliminary estimation.
     #[inline]
     pub(crate) const fn small_sample_size(&self) -> usize {
-        // `Log2(Log2(len))`: a cheap preliminary resize check.
+        // `1 + Log2(next_power_of_two(Log2(len)))`, rounded up to a power of two:
+        // a cheap preliminary resize check.
         //
         // `2 -> 1`, `4-> 2`, `8 -> 4`, `1024 -> 8`, `1048576 -> 8`, and `2^58 -> 8`.
         (1 + self.sample_size.trailing_zeros()).next_power_of_two() as usize
@@ -310,7 +311,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         num_entries
     }
 
-    /// Calculates the layout of the memory block for an array of `T`.
+    /// Calculates the layout of the memory block for an array of [`Bucket`] instances.
     #[inline]
     fn bucket_array_layout(array_len: usize) -> Layout {
         let allocation_size = array_len
@@ -395,6 +396,7 @@ mod tests {
     use crate::hash_table::bucket::{
         BUCKET_LEN, Bucket, CACHE, DoublyLinkedList, INDEX, MAP, Writer,
     };
+    use crate::hash_table::table_capacity_from_num_entries;
 
     #[cfg_attr(miri, ignore)]
     #[test]
@@ -501,6 +503,46 @@ mod tests {
 
     #[test]
     fn reject_overflow() {
+        for (entries, capacity) in [(0, 1), (3, 1), (4, 8), (31, 64), (64, 128), (800, 1024)] {
+            assert_eq!(table_capacity_from_num_entries(entries), capacity);
+        }
+        for entries in [
+            MAXIMUM_CAPACITY_LIMIT / 2,
+            MAXIMUM_CAPACITY_LIMIT - 1,
+            MAXIMUM_CAPACITY_LIMIT,
+            MAXIMUM_CAPACITY_LIMIT + 1,
+            usize::MAX,
+        ] {
+            assert_eq!(
+                table_capacity_from_num_entries(entries),
+                MAXIMUM_CAPACITY_LIMIT
+            );
+            assert!(
+                catch_unwind(|| {
+                    BucketArray::<u64, u64, (), MAP>::alloc(entries, AtomicRaw::null())
+                })
+                .is_err()
+            );
+        }
+
+        let units = MAXIMUM_CAPACITY_LIMIT / BUCKET_LEN / REHASHING_UNIT_LEN;
+        let count_range = 1_usize << REF_COUNT_BITS;
+        let last_claim = (units - 1) * count_range + (count_range - 2);
+        let completed = last_claim.checked_add(count_range + 1).unwrap();
+        assert_eq!(completed >> REF_COUNT_BITS, units);
+        assert_eq!(completed & (count_range - 1), count_range - 1);
+        assert_eq!(
+            (completed >> REF_COUNT_BITS) * REHASHING_UNIT_LEN,
+            MAXIMUM_CAPACITY_LIMIT / BUCKET_LEN
+        );
+        assert!(
+            units
+                .checked_mul(2)
+                .unwrap()
+                .checked_mul(count_range)
+                .is_none()
+        );
+
         let max_bytes = usize::try_from(isize::MAX).unwrap();
         let bucket_size = size_of::<Bucket<u64, u64, (), MAP>>();
         let bucket_limit = max_bytes / bucket_size - 1;

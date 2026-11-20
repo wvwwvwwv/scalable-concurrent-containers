@@ -3,10 +3,10 @@ use std::mem::{forget, needs_drop, replace, size_of};
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 use saa::{Lock, TryLockError};
-use sdd::{AtomicRaw, Epoch, Owned, RawPtr};
+use sdd::{AtomicRaw, Owned, RawPtr, Tag};
 
 use crate::data_block::DataBlock;
 use crate::utils::{AsyncGuard, deref_unchecked, fake_ref, get_owned, into_non_null, likely};
@@ -28,7 +28,7 @@ pub struct Bucket<K, V, L: LruList, const TYPE: char> {
     lru_list: L,
 }
 
-/// The type of [`Bucket`] that only allows sequential access to it.
+/// The type of [`Bucket`] that requires lock-protected access.
 pub const MAP: char = 'S';
 
 /// The type of [`Bucket`] that allows lock-free read access.
@@ -113,10 +113,9 @@ struct Metadata<K, V, const LEN: usize> {
     /// Removed slot bitmap, or the 1-based index of the most recently used entry where `0`
     /// represents `nil` if `TYPE = CACHE`.
     removed_bitmap: AtomicU32,
-    /// Partial hash array for fast hash lookup, or the epoch when the corresponding entry was
-    /// removed if `TYPE = INDEX`.
+    /// Partial hash array for fast hash lookup.
     partial_hash_array: PartialHashArray<LEN>,
-    /// Linked list of entries.
+    /// Linked list of entries; tag bits record the latest INDEX removal epoch modulo four.
     link: AtomicRaw<LinkedBucket<K, V>>,
 }
 
@@ -168,7 +167,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         hash: u64,
         entry: (K, V),
     ) -> EntryPtr<K, V, TYPE> {
-        let partial_hash = partial_hash::<TYPE>(hash);
+        let partial_hash = partial_hash(hash);
         let mut occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
         let mut free_pos = free_slot(occupied_bitmap);
         if free_pos as usize == BUCKET_LEN {
@@ -208,7 +207,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     ) {
         debug_assert_eq!(TYPE, INDEX);
 
-        let partial_hash = partial_hash::<TYPE>(u64::from(entry_ptr.partial_hash(self)));
+        let partial_hash = partial_hash(u64::from(entry_ptr.partial_hash(self)));
         let mut link_ptr = entry_ptr.link_ptr;
         let replacement = 'insert: {
             if link_ptr.is_null() {
@@ -275,9 +274,9 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             link.prev_link.store(prev_link_ptr.cast_mut(), Relaxed);
             link_ptr = link.as_ptr();
             if let Some(prev) = link_ref(prev_link_ptr) {
-                prev.metadata.link.store(link.into_raw(), Release);
+                prev.metadata.store_link::<TYPE>(link.into_raw(), Release);
             } else {
-                self.metadata.link.store(link.into_raw(), Release);
+                self.metadata.store_link::<TYPE>(link.into_raw(), Release);
             }
             EntryPtr { link_ptr, pos: 0 }
         };
@@ -308,7 +307,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                 .store(occupied_bitmap, Relaxed);
             let removed = link.data_block.read(entry_ptr.pos as usize);
             if occupied_bitmap == 0 && (TYPE != INDEX || !needs_drop::<(K, V)>()) {
-                entry_ptr.unlink(&self.metadata.link);
+                entry_ptr.unlink(&self.metadata);
             }
             removed
         } else {
@@ -341,25 +340,9 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         self.len.store(self.len.load(Relaxed) - 1, Relaxed);
 
         let partial_hash = if let Some(link) = link_ref(entry_ptr.link_ptr) {
-            let partial_hash = link
-                .metadata
-                .update_partial_hash::<TYPE>(entry_ptr.pos, u8::from(guard.epoch()));
-            let mut removed_bitmap = link.metadata.removed_bitmap.load(Relaxed);
-            debug_assert_eq!(removed_bitmap & (1_u32 << entry_ptr.pos), 0);
-
-            removed_bitmap |= 1_u32 << entry_ptr.pos;
-            link.metadata.removed_bitmap.store(removed_bitmap, Release);
-            partial_hash
+            link.metadata.mark_removed::<TYPE>(entry_ptr.pos, guard)
         } else {
-            let partial_hash = self
-                .metadata
-                .update_partial_hash::<TYPE>(entry_ptr.pos, u8::from(guard.epoch()));
-            let mut removed_bitmap = self.metadata.removed_bitmap.load(Relaxed);
-            debug_assert_eq!(removed_bitmap & (1_u32 << entry_ptr.pos), 0);
-
-            removed_bitmap |= 1_u32 << entry_ptr.pos;
-            self.metadata.removed_bitmap.store(removed_bitmap, Release);
-            partial_hash
+            self.metadata.mark_removed::<TYPE>(entry_ptr.pos, guard)
         };
 
         // `array_len` counts buckets, not slots: 2..=4 -> 1, 8..=16 -> 3, 32..=256 -> 7, and >=512
@@ -432,7 +415,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     ) {
         debug_assert!(self.rw_lock.is_locked(Relaxed));
 
-        let partial_hash = partial_hash::<TYPE>(hash);
+        let partial_hash = partial_hash(hash);
         let mut reserved = self.metadata.occupied_bitmap.load(Relaxed);
         if TYPE == INDEX {
             reserved |= self.metadata.removed_bitmap.load(Relaxed);
@@ -483,11 +466,11 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             from_entry_ptr,
         );
         let head_ptr = self.metadata.link.load(Relaxed, fake_ref(self));
-        link.metadata.link.store(head_ptr, Relaxed);
-        if let Some(head) = deref_unchecked(head_ptr) {
+        link.metadata.store_link::<TYPE>(head_ptr, Relaxed);
+        if let Some(head) = deref_unchecked(head_ptr.without_tag()) {
             head.prev_link.store(link.as_ptr().cast_mut(), Relaxed);
         }
-        self.metadata.link.store(link.into_raw(), Release);
+        self.metadata.store_link::<TYPE>(link.into_raw(), Release);
     }
 
     /// Captures the pre-existing occupied slots and overflow boundary.
@@ -528,7 +511,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                 link_ptr: head,
                 pos: INVALID,
             };
-            entry.unlink(&self.metadata.link);
+            entry.unlink(&self.metadata);
             head = self.metadata.load_link();
         }
         if let Some(link) = link_ref(state.head) {
@@ -570,7 +553,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                     link_ptr,
                     pos: INVALID,
                 }
-                .unlink(&self.metadata.link);
+                .unlink(&self.metadata);
             }
             link_ptr = next_link_ptr;
         }
@@ -582,7 +565,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     pub(super) fn drop_entries(&self, data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>) {
         if !self.metadata.link.is_null(Relaxed) {
             let mut link_ptr = self.metadata.link.load(Acquire, fake_ref(self));
-            while let Some(current) = deref_unchecked(link_ptr) {
+            while let Some(current) = deref_unchecked(link_ptr.without_tag()) {
                 let next_link_ptr = current.metadata.link.load(Acquire, fake_ref(self));
                 if let Some(link) = get_owned(link_ptr) {
                     unsafe {
@@ -676,13 +659,13 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         // Insert a new `LinkedBucket` at the linked list head.
         let link = LinkedBucket::new();
         let head_ptr = self.metadata.link.load(Relaxed, fake_ref(self));
-        link.metadata.link.store(head_ptr, Relaxed);
+        link.metadata.store_link::<TYPE>(head_ptr, Relaxed);
         self.insert_entry(&link.metadata, &link.data_block, 0, partial_hash, 1, entry);
-        if let Some(head) = deref_unchecked(head_ptr) {
+        if let Some(head) = deref_unchecked(head_ptr.without_tag()) {
             head.prev_link.store(link.as_ptr().cast_mut(), Relaxed);
         }
         link_ptr = link.as_ptr();
-        self.metadata.link.store(link.into_raw(), Release);
+        self.metadata.store_link::<TYPE>(link.into_raw(), Release);
 
         EntryPtr { link_ptr, pos: 0 }
     }
@@ -728,11 +711,11 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                         debug_assert!(link.metadata.link.is_null(Relaxed));
                         let unlinked = if let Some(prev) = link_ref(prev_link_ptr) {
                             let unlinked = prev.metadata.link.load(Acquire, fake_ref(self));
-                            prev.metadata.link.store(RawPtr::null(), Release);
+                            prev.metadata.store_link::<TYPE>(RawPtr::null(), Release);
                             unlinked
                         } else {
                             let unlinked = self.metadata.link.load(Acquire, fake_ref(self));
-                            self.metadata.link.store(RawPtr::null(), Release);
+                            self.metadata.store_link::<TYPE>(RawPtr::null(), Release);
                             unlinked
                         };
                         drop(get_owned(unlinked));
@@ -758,27 +741,22 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         debug_assert_eq!(TYPE, INDEX);
 
         let mut dropped_bitmap = metadata.removed_bitmap.load(Relaxed);
+        let occupied_bitmap = metadata.occupied_bitmap.load(Relaxed);
+        if dropped_bitmap == 0 {
+            return occupied_bitmap;
+        }
 
-        let current_epoch = guard.epoch();
-        let mut remaining = dropped_bitmap;
-        while remaining != 0 {
-            let pos = first_slot(remaining);
-            remaining &= remaining - 1;
-            if Epoch::try_from(metadata.read_partial_hash::<TYPE>(pos))
-                .is_ok_and(|e| e.in_same_generation(current_epoch))
-            {
-                dropped_bitmap &= !(1_u32 << pos);
-            }
+        // The latest removal must be at least three epoch advances old.
+        let removed_epoch = u8::from(metadata.link.tag(Relaxed));
+        if u8::from(guard.epoch()) & 3 != removed_epoch.wrapping_sub(1) & 3 {
+            guard.set_has_garbage();
+            return occupied_bitmap;
         }
 
         // Store order: `occupied_bitmap` -> `release` -> `removed_bitmap`.
-        let occupied_bitmap = metadata.occupied_bitmap.load(Relaxed) & !dropped_bitmap;
+        let occupied_bitmap = occupied_bitmap & !dropped_bitmap;
         metadata.occupied_bitmap.store(occupied_bitmap, Release);
-        let removed_bitmap = metadata.removed_bitmap.load(Relaxed) & !dropped_bitmap;
-        metadata.removed_bitmap.store(removed_bitmap, Release);
-        if removed_bitmap != 0 {
-            guard.set_has_garbage();
-        }
+        metadata.removed_bitmap.store(0, Release);
 
         if needs_drop::<(K, V)>() {
             while dropped_bitmap != 0 {
@@ -823,7 +801,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         Q: Equivalent<K> + ?Sized,
     {
         if self.len() != 0 {
-            let partial_hash = partial_hash::<TYPE>(hash);
+            let partial_hash = partial_hash(hash);
             if let Some((_, pos)) = Self::search_data_block::<Q, BUCKET_LEN, true>(
                 &self.metadata,
                 data_block_ref(data_block),
@@ -903,7 +881,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     where
         Q: Equivalent<K> + ?Sized,
     {
-        let partial_hash = partial_hash::<TYPE>(hash);
+        let partial_hash = partial_hash(hash);
         if let Some((k, pos)) = Self::search_data_block::<Q, BUCKET_LEN, LOCKED>(
             &self.metadata,
             data_block_ref(data_block),
@@ -947,10 +925,10 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         if TYPE == INDEX && !LOCKED {
             // Lock-free readers must use atomic loads.
             let partial_hash_array = metadata.partial_hash_snapshot();
-            bitmap &= match_partial_hash::<LEN, TYPE>(&partial_hash_array, partial_hash);
+            bitmap &= match_partial_hash::<LEN>(&partial_hash_array, partial_hash);
         } else {
             let partial_hash_array = unsafe { &*metadata.partial_hash_array.get() };
-            bitmap &= match_partial_hash::<LEN, TYPE>(partial_hash_array, partial_hash);
+            bitmap &= match_partial_hash::<LEN>(partial_hash_array, partial_hash);
         }
 
         let mut pos = first_slot(bitmap);
@@ -1039,8 +1017,8 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
             // `drop_entries` to make sure that they are dropped before the container is dropped;
             // they should never be passed to the garbage collector.
             let mut link_ptr = self.metadata.link.load(Acquire, fake_ref(&self));
-            self.metadata.link.store(RawPtr::null(), Release);
-            while let Some(link) = deref_unchecked(link_ptr) {
+            self.metadata.store_link::<TYPE>(RawPtr::null(), Release);
+            while let Some(link) = deref_unchecked(link_ptr.without_tag()) {
                 let next_link_ptr = link.metadata.link.load(Acquire, fake_ref(&self));
                 if let Some(link) = get_owned(link_ptr) {
                     if TYPE != INDEX {
@@ -1270,7 +1248,7 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
     /// Unlinks the [`LinkedBucket`] currently pointed to by this [`EntryPtr`] from the linked list.
     ///
     /// The associated [`Bucket`] must be locked.
-    fn unlink(&mut self, link_head: &AtomicRaw<LinkedBucket<K, V>>) {
+    fn unlink(&mut self, link_head: &Metadata<K, V, BUCKET_LEN>) {
         let prev_link_ptr =
             link_ref(self.link_ptr).map_or(ptr::null_mut(), |link| link.prev_link.load(Acquire));
         let next_link = link_ref(self.link_ptr)
@@ -1290,11 +1268,11 @@ impl<K, V, const TYPE: char> EntryPtr<K, V, TYPE> {
 
         let unlinked = if let Some(prev) = link_ref(prev_link_ptr) {
             let unlinked = prev.metadata.link.load(Acquire, fake_ref(self));
-            prev.metadata.link.store(next_link_ptr, Release);
+            prev.metadata.store_link::<TYPE>(next_link_ptr, Release);
             unlinked
         } else {
-            let unlinked = link_head.load(Acquire, fake_ref(self));
-            link_head.store(next_link_ptr, Release);
+            let unlinked = link_head.link.load(Acquire, fake_ref(self));
+            link_head.store_link::<TYPE>(next_link_ptr, Release);
             unlinked
         };
         drop(get_owned(unlinked));
@@ -1500,6 +1478,33 @@ impl<K, V> RelocationState<K, V> {
 }
 
 impl<K, V, const LEN: usize> Metadata<K, V, LEN> {
+    /// Marks the entry removed.
+    #[inline]
+    fn mark_removed<const TYPE: char>(&self, pos: u8, guard: &Guard) -> u8 {
+        debug_assert_eq!(TYPE, INDEX);
+
+        let partial_hash = self.read_partial_hash::<INDEX>(pos);
+        let removed = self.removed_bitmap.load(Relaxed);
+        debug_assert_eq!(removed & (1_u32 << pos), 0);
+
+        let epoch_tag = Tag::try_from(u8::from(guard.epoch()) & 3).unwrap();
+        let link = self.link.load(Relaxed, guard).with_tag(epoch_tag);
+        self.link.store(link, Release);
+        self.removed_bitmap.store(removed | (1_u32 << pos), Release);
+        partial_hash
+    }
+
+    /// Updates the next pointer without resetting the epoch tag.
+    #[inline]
+    fn store_link<const TYPE: char>(&self, link: RawPtr<'_, LinkedBucket<K, V>>, order: Ordering) {
+        let link = if TYPE == INDEX {
+            link.with_tag(self.link.tag(Relaxed))
+        } else {
+            link
+        };
+        self.link.store(link, order);
+    }
+
     /// Makes staged copies visible.
     #[inline]
     fn publish_staged(&self) -> usize {
@@ -1599,12 +1604,7 @@ impl<K, V, const LEN: usize> Metadata<K, V, LEN> {
     /// Loads the linked bucket pointer.
     #[inline]
     fn load_link(&self) -> *const LinkedBucket<K, V> {
-        unsafe {
-            self.link
-                .load(Acquire, fake_ref(&self))
-                .into_ptr()
-                .as_ptr_unchecked()
-        }
+        unsafe { self.link.load(Acquire, fake_ref(&self)).into_ptr().as_ptr() }
     }
 }
 
@@ -1650,7 +1650,7 @@ impl<const LEN: usize> PartialHashArray<LEN> {
         self.1.get()
     }
 
-    /// All concurrent accesses to an [`INDEX`] partial hash use whole atomic words.
+    /// Lock-free [`INDEX`] readers and partial hash updates use whole atomic words.
     #[inline]
     const fn word(&self, index: usize) -> &AtomicUsize {
         debug_assert!(index < LEN / WORD_LEN);
@@ -1661,12 +1661,8 @@ impl<const LEN: usize> PartialHashArray<LEN> {
 /// Returns the partial hash value of the given hash.
 #[allow(clippy::cast_possible_truncation)]
 #[inline]
-const fn partial_hash<const TYPE: char>(hash: u64) -> u8 {
-    if TYPE == INDEX {
-        0x80 | hash as u8
-    } else {
-        hash as u8
-    }
+const fn partial_hash(hash: u64) -> u8 {
+    hash as u8
 }
 
 /// Returns a reference to the data block.
@@ -1697,22 +1693,19 @@ const fn link_ref<'l, K, V>(ptr: *const LinkedBucket<K, V>) -> Option<&'l Linked
     unsafe { ptr.as_ref() }
 }
 
-/// Returns matching partial hash bits, also accepting epoch bytes for [`INDEX`].
+/// Returns matching partial hash bits.
 #[allow(clippy::inline_always)] // It is a performance-critical function.
 #[inline]
-fn match_partial_hash<const LEN: usize, const TYPE: char>(
-    partial_hash_array: &[u8; LEN],
-    partial_hash: u8,
-) -> u32 {
+fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_hash: u8) -> u32 {
     #[cfg(not(miri))]
     if LEN == BUCKET_LEN {
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         {
-            return match_partial_hash_neon::<TYPE>(partial_hash_array.as_ptr(), partial_hash);
+            return match_partial_hash_neon(partial_hash_array.as_ptr(), partial_hash);
         }
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
         {
-            return match_partial_hash_avx2::<TYPE>(partial_hash_array.as_ptr(), partial_hash);
+            return match_partial_hash_avx2(partial_hash_array.as_ptr(), partial_hash);
         }
         #[cfg(all(
             target_arch = "x86_64",
@@ -1720,7 +1713,7 @@ fn match_partial_hash<const LEN: usize, const TYPE: char>(
             not(target_feature = "avx2")
         ))]
         {
-            return match_partial_hash_sse2::<TYPE>(partial_hash_array.as_ptr(), partial_hash);
+            return match_partial_hash_sse2(partial_hash_array.as_ptr(), partial_hash);
         }
     }
 
@@ -1729,8 +1722,7 @@ fn match_partial_hash<const LEN: usize, const TYPE: char>(
     // The loop is expected to be vectorized by the compiler (https://godbolt.org/z/bcWYsaPbY).
     let mut bitmap = 0_u32;
     (0..LEN).for_each(|i| {
-        if partial_hash_array[i] == partial_hash || (TYPE == INDEX && partial_hash_array[i] < 0x80)
-        {
+        if partial_hash_array[i] == partial_hash {
             bitmap |= 1_u32 << i;
         }
     });
@@ -1740,25 +1732,14 @@ fn match_partial_hash<const LEN: usize, const TYPE: char>(
 /// NEON implementation of [`match_partial_hash`].
 #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
 #[inline]
-fn match_partial_hash_neon<const TYPE: char>(ptr: *const u8, partial_hash: u8) -> u32 {
+fn match_partial_hash_neon(ptr: *const u8, partial_hash: u8) -> u32 {
     unsafe {
         // Compare 16 bytes at a time, producing `0xFF` for matching lanes.
         let partial_hash = std::arch::aarch64::vdupq_n_u8(partial_hash);
         let bytes_lo = std::arch::aarch64::vld1q_u8(ptr);
         let bytes_hi = std::arch::aarch64::vld1q_u8(ptr.add(16));
-        let mut eq_lo = std::arch::aarch64::vceqq_u8(bytes_lo, partial_hash);
-        let mut eq_hi = std::arch::aarch64::vceqq_u8(bytes_hi, partial_hash);
-        if TYPE == INDEX {
-            let live_bit = std::arch::aarch64::vdupq_n_u8(0x80);
-            eq_lo = std::arch::aarch64::vorrq_u8(
-                eq_lo,
-                std::arch::aarch64::vcltq_u8(bytes_lo, live_bit),
-            );
-            eq_hi = std::arch::aarch64::vorrq_u8(
-                eq_hi,
-                std::arch::aarch64::vcltq_u8(bytes_hi, live_bit),
-            );
-        }
+        let eq_lo = std::arch::aarch64::vceqq_u8(bytes_lo, partial_hash);
+        let eq_hi = std::arch::aarch64::vceqq_u8(bytes_hi, partial_hash);
 
         // NEON has no direct `movemask`, so weight each lane by its bit position and horizontally
         // add each 8-lane half to gather one byte of the result mask at a time.
@@ -1805,24 +1786,16 @@ fn match_partial_hash_neon<const TYPE: char>(ptr: *const u8, partial_hash: u8) -
     not(miri)
 ))]
 #[inline]
-fn match_partial_hash_sse2<const TYPE: char>(ptr: *const u8, partial_hash: u8) -> u32 {
+fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
     unsafe {
         let partial_hash = std::arch::x86_64::_mm_set1_epi8(partial_hash as i8);
         let bytes_lo = std::arch::x86_64::_mm_loadu_si128(ptr.cast());
         let bytes_hi = std::arch::x86_64::_mm_loadu_si128(ptr.add(16).cast());
         let eq_lo = std::arch::x86_64::_mm_cmpeq_epi8(bytes_lo, partial_hash);
         let eq_hi = std::arch::x86_64::_mm_cmpeq_epi8(bytes_hi, partial_hash);
-        // Combine the 16-bit halves before complementing the live-bit mask.
         let lo = std::arch::x86_64::_mm_movemask_epi8(eq_lo) as u32;
         let hi = std::arch::x86_64::_mm_movemask_epi8(eq_hi) as u32;
-        let matches = lo | (hi << 16);
-        if TYPE == INDEX {
-            let live_lo = std::arch::x86_64::_mm_movemask_epi8(bytes_lo) as u32;
-            let live_hi = std::arch::x86_64::_mm_movemask_epi8(bytes_hi) as u32;
-            matches | !(live_lo | (live_hi << 16))
-        } else {
-            matches
-        }
+        lo | (hi << 16)
     }
 }
 
@@ -1830,17 +1803,12 @@ fn match_partial_hash_sse2<const TYPE: char>(ptr: *const u8, partial_hash: u8) -
 #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(miri)))]
 #[inline]
-fn match_partial_hash_avx2<const TYPE: char>(ptr: *const u8, partial_hash: u8) -> u32 {
+fn match_partial_hash_avx2(ptr: *const u8, partial_hash: u8) -> u32 {
     unsafe {
         let partial_hash = std::arch::x86_64::_mm256_set1_epi8(partial_hash as i8);
         let bytes = std::arch::x86_64::_mm256_loadu_si256(ptr.cast());
         let eq = std::arch::x86_64::_mm256_cmpeq_epi8(bytes, partial_hash);
-        let matches = std::arch::x86_64::_mm256_movemask_epi8(eq) as u32;
-        if TYPE == INDEX {
-            matches | !(std::arch::x86_64::_mm256_movemask_epi8(bytes) as u32)
-        } else {
-            matches
-        }
+        std::arch::x86_64::_mm256_movemask_epi8(eq) as u32
     }
 }
 
@@ -1877,12 +1845,33 @@ mod tests {
         {
             let source_writer = Writer::lock_sync(&source).unwrap();
             let target_writer = Writer::lock_sync(&target).unwrap();
+            target
+                .metadata
+                .link
+                .store(RawPtr::null().with_tag(Tag::Both), Relaxed);
             for key in 0..64 {
                 source_writer.insert(into_non_null(&source_data), 0, (key, key.to_string()));
             }
             for key in 100..141 {
                 target_writer.insert(into_non_null(&target_data), 0, (key, key.to_string()));
             }
+            let old_head = link_ref(target.metadata.load_link()).unwrap();
+            let old_tail = link_ref(old_head.metadata.load_link()).unwrap();
+            assert_eq!(target.metadata.link.tag(Relaxed), Tag::Both);
+            assert_eq!(old_head.metadata.link.tag(Relaxed), Tag::None);
+            assert_eq!(old_tail.metadata.link.tag(Relaxed), Tag::None);
+            old_head.metadata.link.store(
+                old_head
+                    .metadata
+                    .link
+                    .load(Relaxed, fake_ref(&target))
+                    .with_tag(Tag::First),
+                Relaxed,
+            );
+            old_tail
+                .metadata
+                .link
+                .store(RawPtr::null().with_tag(Tag::Second), Relaxed);
             let mut entry = EntryPtr::null();
             while entry.find_next(&source_writer) {
                 target_writer.insert_from(
@@ -1893,6 +1882,10 @@ mod tests {
                 );
             }
             target_writer.discard_staged();
+            assert_eq!(target.metadata.link.tag(Relaxed), Tag::Both);
+            assert_eq!(old_head.metadata.link.tag(Relaxed), Tag::First);
+            assert_eq!(old_tail.metadata.link.tag(Relaxed), Tag::Second);
+            assert!(old_tail.metadata.link.is_null(Relaxed));
             assert_eq!(target_writer.len(), 41);
             let mut links = 0;
             let mut prev = ptr::null();
@@ -1929,7 +1922,7 @@ mod tests {
             (512, 16),
             (1024, 16),
         ] {
-            for partial_hash in [0_u8, 1, 2, 4, 8, 16] {
+            for partial_hash in [0_u8, 1, 2, 4, 8, 16, 128, 129, 255] {
                 thread::spawn(move || {
                     let bucket: Bucket<usize, usize, (), INDEX> = Bucket::new();
                     let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
@@ -1938,7 +1931,13 @@ mod tests {
                         writer.insert(into_non_null(&data_block), u64::from(partial_hash), (0, 0));
                     let guard = Guard::new();
                     assert!(!guard.has_garbage());
+                    let epoch_before = u8::from(guard.epoch()) & 3;
                     writer.mark_removed(&mut entry_ptr, array_len, &guard);
+                    let epoch_after = u8::from(guard.epoch()) & 3;
+                    let stored = u8::from(bucket.metadata.link.tag(Relaxed));
+                    assert!(stored == epoch_before || stored == epoch_after);
+                    assert_eq!(entry_ptr.partial_hash(&bucket), partial_hash);
+                    assert!(bucket.metadata.link.is_null(Relaxed));
                     assert_eq!(guard.has_garbage(), partial_hash % divisor == 0);
                 })
                 .join()
@@ -1947,71 +1946,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn partial_hash_encoding() {
-        for hash in 0..=u64::from(u8::MAX) {
-            let byte = u8::try_from(hash).unwrap();
-            assert_eq!(partial_hash::<MAP>(hash), byte);
-            assert_eq!(partial_hash::<CACHE>(hash), byte);
-            assert_eq!(partial_hash::<INDEX>(hash), 0x80 | byte);
-            assert_eq!(partial_hash::<INDEX>(hash | (1 << 63)), 0x80 | byte);
-            assert_eq!(
-                partial_hash::<INDEX>(u64::from(partial_hash::<INDEX>(hash))),
-                partial_hash::<INDEX>(hash),
-            );
-        }
-        assert!(u8::from(Epoch::try_from(63).unwrap()) < 0x80);
-    }
-
     #[cfg_attr(miri, ignore)]
     #[test]
-    fn epoch_match() {
-        for epoch in 0..64 {
-            let epoch = u8::from(Epoch::try_from(epoch).unwrap());
-            for hash in 0..=u64::from(u8::MAX) {
-                let h = partial_hash::<INDEX>(hash);
-                let mut array = [h; BUCKET_LEN];
-                // Cover both SIMD halves while retaining the old candidate bitmap.
-                array[0] = epoch;
-                array[31] = epoch;
-                let candidates = (1_u32 << 0) | (1_u32 << 31);
-                assert_eq!(
-                    candidates & match_partial_hash::<BUCKET_LEN, INDEX>(&array, h),
-                    candidates,
-                );
-            }
+    fn partial_hash_match() {
+        for hash in 0..=u64::from(u8::MAX) {
+            let h = partial_hash(hash);
+            let mut array = [!h; BUCKET_LEN];
+            array[0] = h;
+            array[31] = h;
+            assert_eq!(
+                match_partial_hash::<BUCKET_LEN>(&array, h),
+                (1_u32 << 0) | (1_u32 << 31),
+            );
         }
-    }
-
-    fn check_partial_hash<const LEN: usize, const TYPE: char>(array: &[u8; LEN], hash: u64) {
-        let partial_hash = partial_hash::<TYPE>(hash);
-        let mut expected = 0_u32;
-        for (i, &byte) in array.iter().enumerate() {
-            if byte == partial_hash || (TYPE == INDEX && byte < 0x80) {
-                expected |= 1_u32 << i;
-            }
-        }
-        assert_eq!(
-            match_partial_hash::<LEN, TYPE>(array, partial_hash),
-            expected
-        );
     }
 
     proptest! {
-        #[cfg_attr(miri, ignore)]
-        #[test]
-        fn match_partial_hash_matches_reference(array in prop::array::uniform32(any::<u8>()), i in any::<usize>()) {
-            let hash = u64::from(array[i % array.len()]);
-            check_partial_hash::<BUCKET_LEN, MAP>(&array, hash);
-            check_partial_hash::<BUCKET_LEN, CACHE>(&array, hash);
-            check_partial_hash::<BUCKET_LEN, INDEX>(&array, hash);
-
-            let short: [u8; LINKED_BUCKET_LEN] = array[..LINKED_BUCKET_LEN].try_into().unwrap();
-            check_partial_hash::<LINKED_BUCKET_LEN, MAP>(&short, hash);
-            check_partial_hash::<LINKED_BUCKET_LEN, CACHE>(&short, hash);
-            check_partial_hash::<LINKED_BUCKET_LEN, INDEX>(&short, hash);
-        }
-
         #[cfg_attr(miri, ignore)]
         #[test]
         fn evict_untracked(xs in 0..BUCKET_LEN * 2) {
@@ -2262,7 +2212,7 @@ mod tests {
         }
         let valid = u32::MAX >> (32 - LEN);
         let guard = Guard::new();
-        for raw in [0_u8, 1, 3, 63, 64, 127, 128, 255] {
+        for raw in 0_u8..64 {
             for removed in [0, 1, valid, valid / 3, 1 << (LEN - 1), 0xDEAD_BEEF & valid] {
                 let drops = AtomicUsize::new(0);
                 let metadata = Metadata::<usize, Value<'_>, LEN> {
@@ -2272,39 +2222,35 @@ mod tests {
                     link: AtomicRaw::null(),
                 };
                 let data = DataBlock::<usize, Value<'_>, LEN>::new();
-                let mut expected = removed;
-                let epoch_before = guard.epoch();
                 for pos in 0..LEN {
                     data.write(pos, pos, Value(&drops));
                     let pos = u8::try_from(pos).unwrap();
                     metadata.update_partial_hash::<INDEX>(pos, raw.wrapping_add(pos));
-                    if Epoch::try_from(raw.wrapping_add(pos))
-                        .is_ok_and(|e| e.in_same_generation(epoch_before))
-                    {
-                        expected &= !(1 << pos);
-                    }
                 }
+                let fingerprints = metadata.partial_hash_snapshot();
+                metadata.link.store(
+                    RawPtr::null().with_tag(Tag::try_from(raw & 3).unwrap()),
+                    Relaxed,
+                );
                 metadata.occupied_bitmap.store(valid, Relaxed);
                 metadata.removed_bitmap.store(removed, Relaxed);
+                let expected = |epoch| {
+                    if epoch & 3 == raw.wrapping_sub(1) & 3 {
+                        removed
+                    } else {
+                        0
+                    }
+                };
+                let epoch_before = u8::from(guard.epoch());
                 let occupied = Bucket::<usize, Value<'_>, (), INDEX>::drop_unreachable_entries(
                     &metadata, &data, &guard,
                 );
-                let epoch_after = guard.epoch();
-                let expected_after = (0..LEN).fold(removed, |bits, pos| {
-                    let pos = u8::try_from(pos).unwrap();
-                    if Epoch::try_from(raw.wrapping_add(pos))
-                        .is_ok_and(|e| e.in_same_generation(epoch_after))
-                    {
-                        bits & !(1 << pos)
-                    } else {
-                        bits
-                    }
-                });
+                let epoch_after = u8::from(guard.epoch());
                 let dropped = valid & !occupied;
-                assert!(dropped == expected || dropped == expected_after);
-                expected = dropped;
-                assert_eq!(metadata.removed_bitmap.load(Relaxed), removed & !expected);
-                assert_eq!(drops.load(Relaxed), expected.count_ones() as usize);
+                assert!(dropped == expected(epoch_before) || dropped == expected(epoch_after));
+                assert_eq!(metadata.partial_hash_snapshot(), fingerprints);
+                assert_eq!(metadata.removed_bitmap.load(Relaxed), removed & !dropped);
+                assert_eq!(drops.load(Relaxed), dropped.count_ones() as usize);
                 for pos in 0..LEN {
                     if occupied & (1 << pos) != 0 {
                         data.drop_in_place(pos);

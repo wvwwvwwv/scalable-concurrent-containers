@@ -30,7 +30,7 @@ use node::Node;
 /// Scalable asynchronous/concurrent B-plus tree.
 ///
 /// [`TreeIndex`] is an asynchronous/concurrent B-plus tree variant optimized for read operations.
-/// Read operations, such as read iteration over entries, are neither blocked nor interrupted by
+/// Lock-free read operations, such as iteration over entries, are neither blocked nor interrupted by
 /// other threads or tasks. Write operations, such as insert and remove, do not block if structural
 /// changes are not required.
 ///
@@ -42,21 +42,26 @@ use node::Node;
 ///
 /// ## The key features of [`TreeIndex`]
 ///
-/// * Lock-free read: read and scan operations are never blocked and do not modify shared data.
+/// * Lock-free read: [`peek`](Self::peek), [`peek_with`](Self::peek_with), and scan operations are
+///   never blocked and do not modify shared data.
 /// * Near lock-free write: write operations do not block unless a structural change is needed.
 /// * No busy waiting: each node has a wait queue to avoid spinning.
 /// * Immutability: the data in the container is immutable until it becomes unreachable.
 ///
 /// ## The key statistics for [`TreeIndex`]
 ///
-/// * The maximum number of entries that a leaf can contain: 15.
-/// * The maximum number of leaves or child nodes a node can contain: 16.
+/// * The maximum number of entries that a leaf can contain: 15 on 64-bit targets, 7 on 32-bit targets.
+/// * The maximum number of leaves or child nodes a node can contain: 16 on 64-bit targets,
+///   8 on 32-bit targets.
 ///
 /// ## Locking behavior
 ///
-/// Read access is always lock-free and non-blocking. Write access to an entry is also lock-free and
-/// non-blocking as long as no structural changes are required. However, when nodes are split or
-/// merged by a write operation, other write operations on keys in the affected range are blocked.
+/// Read access through [`peek`](Self::peek), [`peek_with`](Self::peek_with), and iteration is
+/// lock-free and non-blocking. [`read_async`](Self::read_async) and [`read_sync`](Self::read_sync)
+/// acquire a shared lock unless both key and value types are primitive. Write access to an entry
+/// is also lock-free and non-blocking as long as no structural changes are required. However,
+/// when nodes are split or merged by a write operation, other write operations on keys in the
+/// affected range are blocked.
 ///
 /// ### Synchronous methods in an asynchronous code block
 ///

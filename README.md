@@ -156,11 +156,11 @@ let future_remove = hashset.remove_async(&1);
 
 ### Entry lifetime
 
-The `HashIndex` does not drop removed entries immediately; instead, they are dropped only when the bucket is accessed again after the [`sdd`](https://crates.io/crates/sdd) mechanism ensures there are no potential readers for those entries. This implies that a removed entry may persist as long as there are potential readers or the bucket is not accessed. As a result, `HashIndex` is not an optimal choice for write-heavy workloads that involve large entry sizes.
+The `HashIndex` does not drop removed entries immediately; instead, they are dropped when a write access reclaims them after the [`sdd`](https://crates.io/crates/sdd) mechanism ensures there are no potential readers for those entries, or when their bucket array is dropped. This implies that a removed entry may persist as long as there are potential readers or no write access reclaims it. Reclamation also depends on the latest removal epoch in the bucket, so later removals or missed epoch windows can postpone it. As a result, `HashIndex` is not an optimal choice for write-heavy workloads that involve large entry sizes.
 
 ### Examples
 
-The `peek` and `peek_with` methods are completely lock-free, whereas `read_async` and `read_sync` are not.
+The `peek` and `peek_with` methods are completely lock-free, whereas `read_async` and `read_sync` may acquire a shared lock.
 
 ```rust
 use std::sync::atomic::AtomicUsize;
@@ -257,7 +257,7 @@ assert_eq!(hashcache.remove_sync(&2).unwrap(), (2, 0));
 
 ### Locking behavior
 
-Read access is lock-free and non-blocking with an exception; unlike `peek` and `peek_with`, `read_async` and `read_sync` operations acquire a shared lock on the target leaf node to prevent the entry from being moved by concurrent split operations. Write access to an entry is lock-free and non-blocking as long as no structural changes are required. However, when nodes are split or truncated by a write operation, other write operations on keys in the affected range are blocked.
+Read access is lock-free and non-blocking with an exception; unlike `peek` and `peek_with`, `read_async` and `read_sync` operations may acquire a shared lock on the target leaf node to prevent the entry from being moved by concurrent split operations. Write access to an entry is lock-free and non-blocking as long as no structural changes are required. However, when nodes are split or truncated by a write operation, other write operations on keys in the affected range are blocked.
 
 ### Entry lifetime
 
@@ -328,9 +328,9 @@ assert_eq!(treeindex.range(4..=8, &guard).count(), 5);
 
 ### SIMD support
 
-[`HashMap`](#hashmap) is optimized for 256-bit SIMD instructions. Therefore, it is recommended to compile with `avx2` or equivalent options on `x86-64` targets, or with respective features on other platforms.
+[`HashMap`](#hashmap) supports 256-bit AVX2 and 128-bit SSE2 and NEON SIMD instructions. Therefore, it is recommended to compile with `avx2` on `x86-64` targets, or with respective features on other platforms.
 
-* Note that Apple M-series CPUs do not support the 256-bit SIMD instructions required for optimal performance.
+* Note that Apple M-series CPUs use the 128-bit NEON implementation.
 
 ### [`HashMap`](#hashmap) Tail Latency
 
@@ -342,6 +342,6 @@ Multi-threaded throughput test results are available [here](https://codeberg.org
 
 ## [Changelog](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/src/branch/main/CHANGELOG.md)
 
-[^1]: Requires `RUSTFLAGS='-C target_feature=+avx2'` on `x86_64`.
+[^1]: Uses SSE2 or AVX2 on `x86_64`, and NEON on `aarch64`. AVX2 requires `RUSTFLAGS='-C target_feature=+avx2'`.
 [^2]: [`Loom`](https://github.com/tokio-rs/loom) requires a deterministic hash function and is incompatible with [`RandomState`](https://doc.rust-lang.org/beta/std/hash/struct.RandomState.html).
 [^3]: `features = ["equivalent", "loom", "serde"]`.
