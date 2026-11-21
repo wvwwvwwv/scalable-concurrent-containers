@@ -26,7 +26,7 @@
 
 ## 3.8.8
 
-* Allow more concurrent tasks/threads to migrate old entries in `Hash*` containers in parallel: `64 -> 2048`.
+* Allow up to 2047 concurrent tasks/threads to migrate old entries in `Hash*` containers in parallel.
 * Capacity limits of `Hash*` containers are now `1_usize << (usize::BITS - 1)`.
 * Fix a rare data race on `AARCH64` in `HashIndex::peek*` where an entry can momentarily become unreachable after a resize.
 * More cooperative asynchronous tasks for `Hash*` containers.

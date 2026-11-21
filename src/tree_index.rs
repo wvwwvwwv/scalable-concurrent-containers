@@ -71,8 +71,8 @@ use node::Node;
 ///
 /// ### Unwind safety
 ///
-/// [`TreeIndex`] is impervious to out-of-memory errors and panics in user-specified code under one
-/// condition: `K::drop` and `V::drop` must not panic.
+/// Panics in user-specified code do not compromise the memory safety of [`TreeIndex`], provided
+/// `K::drop` and `V::drop` do not panic. Allocation failure may abort the process.
 pub struct TreeIndex<K, V> {
     root: AtomicRaw<Node<K, V>>,
     private_collector: PrivateCollector,
@@ -1226,7 +1226,7 @@ where
 }
 
 impl<K, V> Default for TreeIndex<K, V> {
-    /// Creates a [`TreeIndex`] with the default parameters.
+    /// Creates an empty default [`TreeIndex`].
     ///
     /// # Examples
     ///

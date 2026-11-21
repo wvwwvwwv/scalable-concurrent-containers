@@ -74,8 +74,8 @@ use super::{Equivalent, Guard};
 ///
 /// ## Unwind safety
 ///
-/// [`HashMap`] is impervious to out-of-memory errors and panics in user-specified code under one
-/// condition: `K::drop` and `V::drop` must not panic.
+/// Panics in user-specified code do not compromise the memory safety of [`HashMap`], provided
+/// `K::drop` and `V::drop` do not panic. Allocation failure may abort the process.
 pub struct HashMap<K, V, H = RandomState>
 where
     H: BuildHasher,

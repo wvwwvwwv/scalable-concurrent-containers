@@ -1016,8 +1016,6 @@ where
 {
     /// Creates an empty default [`HashSet`].
     ///
-    /// The default capacity is `0`.
-    ///
     /// # Examples
     ///
     /// ```
