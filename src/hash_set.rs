@@ -9,7 +9,7 @@ use std::hash::{BuildHasher, Hash};
 use std::mem::swap;
 use std::ops::{Deref, RangeInclusive};
 
-use super::hash_map;
+use super::hash_map::{self, Reserve as MapReserve};
 use super::hash_table::{HashTable, num_entries_from_hint};
 use super::utils::map_future;
 use super::{Equivalent, HashMap};
@@ -41,7 +41,7 @@ pub struct ConsumableEntry<'w, K> {
 /// [`Reserve`] keeps the capacity of the associated [`HashSet`] higher than a certain level.
 ///
 /// The [`HashSet`] does not shrink the capacity below the reserved capacity.
-pub type Reserve<'h, K, H = RandomState> = super::hash_map::Reserve<'h, K, (), H>;
+pub type Reserve<'h, K, H = RandomState> = MapReserve<'h, K, (), H>;
 
 impl<K, H> HashSet<K, H>
 where
@@ -152,11 +152,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
-    /// let hashset: HashSet<u32> = HashSet::default();
-    ///
-    /// let future_entry = hashset.begin_async();
+    /// block_on(async {
+    ///     let hashset: HashSet<u32> = HashSet::default();
+    ///     assert!(hashset.begin_async().await.is_none());
+    ///     assert!(hashset.insert_async(1).await.is_ok());
+    ///     let entry = hashset.begin_async().await.unwrap();
+    ///     assert_eq!(entry.get(), &1);
+    /// });
     /// ```
     #[inline]
     pub async fn begin_async(&self) -> Option<OccupiedEntry<'_, K, H>> {
@@ -193,11 +198,18 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
-    /// let hashset: HashSet<u32> = HashSet::default();
-    ///
-    /// let future_entry = hashset.any_async(|k| *k == 2);
+    /// block_on(async {
+    ///     let hashset: HashSet<u32> = HashSet::default();
+    ///     assert!(hashset.insert_async(1).await.is_ok());
+    ///     assert!(hashset.insert_async(2).await.is_ok());
+    ///     let entry = hashset.any_async(|k| *k == 2).await.unwrap();
+    ///     assert_eq!(entry.get(), &2);
+    ///     drop(entry);
+    ///     assert!(hashset.any_async(|k| *k == 3).await.is_none());
+    /// });
     /// ```
     #[inline]
     pub async fn any_async<P: FnMut(&K) -> bool>(
@@ -241,10 +253,15 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
-    /// let hashset: HashSet<u64> = HashSet::default();
-    /// let future_insert = hashset.insert_async(11);
+    /// block_on(async {
+    ///     let hashset: HashSet<u64> = HashSet::default();
+    ///     assert_eq!(hashset.insert_async(11).await, Ok(()));
+    ///     assert_eq!(hashset.insert_async(11).await, Err(11));
+    ///     assert!(hashset.contains_async(&11).await);
+    /// });
     /// ```
     #[inline]
     pub fn insert_async(&self, key: K) -> impl Future<Output = Result<(), K>> {
@@ -287,6 +304,7 @@ where
     /// use std::cmp::{Eq, PartialEq};
     /// use std::hash::{Hash, Hasher};
     ///
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
     /// #[derive(Debug)]
@@ -310,10 +328,12 @@ where
     ///
     /// let hashset: HashSet<MaybeEqual> = HashSet::default();
     ///
-    /// async {
+    /// block_on(async {
     ///     assert!(hashset.replace_async(MaybeEqual(11, 7)).await.is_none());
-    ///     assert_eq!(hashset.replace_async(MaybeEqual(11, 11)).await, Some(MaybeEqual(11, 7)));
-    /// };
+    ///     let replaced = hashset.replace_async(MaybeEqual(11, 11)).await.unwrap();
+    ///     assert_eq!((replaced.0, replaced.1), (11, 7));
+    ///     assert_eq!(hashset.read_async(&MaybeEqual(11, 0), |k| k.1).await, Some(11));
+    /// });
     /// ```
     #[inline]
     pub async fn replace_async(&self, mut key: K) -> Option<K> {
@@ -388,11 +408,17 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
     /// let hashset: HashSet<u64> = HashSet::default();
-    /// let future_insert = hashset.insert_async(11);
-    /// let future_remove = hashset.remove_async(&11);
+    ///
+    /// block_on(async {
+    ///     assert!(hashset.insert_async(11).await.is_ok());
+    ///     assert_eq!(hashset.remove_async(&11).await, Some(11));
+    ///     assert_eq!(hashset.remove_async(&11).await, None);
+    ///     assert!(hashset.is_empty());
+    /// });
     /// ```
     #[inline]
     pub fn remove_async<Q>(&self, key: &Q) -> impl Future<Output = Option<K>>
@@ -434,11 +460,18 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
     /// let hashset: HashSet<u64> = HashSet::default();
-    /// let future_insert = hashset.insert_async(11);
-    /// let future_remove = hashset.remove_if_async(&11, || true);
+    ///
+    /// block_on(async {
+    ///     assert!(hashset.insert_async(11).await.is_ok());
+    ///     assert_eq!(hashset.remove_if_async(&11, || false).await, None);
+    ///     assert!(hashset.contains_async(&11).await);
+    ///     assert_eq!(hashset.remove_if_async(&11, || true).await, Some(11));
+    ///     assert_eq!(hashset.remove_if_async(&11, || true).await, None);
+    /// });
     /// ```
     #[inline]
     pub fn remove_if_async<Q, F: FnOnce() -> bool>(
@@ -487,11 +520,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
     /// let hashset: HashSet<u64> = HashSet::default();
-    /// let future_insert = hashset.insert_async(11);
-    /// let future_read = hashset.read_async(&11, |k| *k);
+    ///
+    /// block_on(async {
+    ///     assert_eq!(hashset.read_async(&11, |k| *k).await, None);
+    ///     assert!(hashset.insert_async(11).await.is_ok());
+    ///     assert_eq!(hashset.read_async(&11, |k| *k).await, Some(11));
+    /// });
     /// ```
     #[inline]
     pub fn read_async<Q, R, F: FnOnce(&K) -> R>(
@@ -533,11 +571,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
     /// let hashset: HashSet<u64> = HashSet::default();
     ///
-    /// let future_contains = hashset.contains_async(&1);
+    /// block_on(async {
+    ///     assert!(!hashset.contains_async(&1).await);
+    ///     assert!(hashset.insert_async(1).await.is_ok());
+    ///     assert!(hashset.contains_async(&1).await);
+    /// });
     /// ```
     #[inline]
     pub fn contains_async<Q>(&self, key: &Q) -> impl Future<Output = bool>
@@ -575,18 +618,24 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
     /// let hashset: HashSet<u64> = HashSet::default();
     ///
     /// assert!(hashset.insert_sync(1).is_ok());
     ///
-    /// async {
+    /// block_on(async {
+    ///     let mut visited = 0;
     ///     let result = hashset.iter_async(|k| {
+    ///         assert_eq!(*k, 1);
+    ///         visited += 1;
     ///         true
     ///     }).await;
     ///     assert!(result);
-    /// };
+    ///     assert_eq!(visited, 1);
+    ///     assert!(!hashset.iter_async(|_| false).await);
+    /// });
     /// ```
     #[inline]
     pub fn iter_async<F: FnMut(&K) -> bool>(&self, mut f: F) -> impl Future<Output = bool> {
@@ -629,6 +678,7 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
     /// let hashset: HashSet<u64> = HashSet::default();
@@ -636,7 +686,7 @@ where
     /// assert!(hashset.insert_sync(1).is_ok());
     /// assert!(hashset.insert_sync(2).is_ok());
     ///
-    /// async {
+    /// block_on(async {
     ///     let result = hashset.iter_mut_async(|e| {
     ///         if *e == 1 {
     ///             e.consume();
@@ -647,7 +697,7 @@ where
     ///
     ///     assert!(!result);
     ///     assert_eq!(hashset.len(), 1);
-    /// };
+    /// });
     /// ```
     #[inline]
     pub async fn iter_mut_async<F: FnMut(ConsumableEntry<'_, K>) -> bool>(&self, mut f: F) -> bool {
@@ -695,12 +745,19 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
     /// let hashset: HashSet<u64> = HashSet::default();
     ///
-    /// let future_insert = hashset.insert_async(1);
-    /// let future_retain = hashset.retain_async(|k| *k == 1);
+    /// block_on(async {
+    ///     assert!(hashset.insert_async(1).await.is_ok());
+    ///     assert!(hashset.insert_async(2).await.is_ok());
+    ///     hashset.retain_async(|k| *k == 1).await;
+    ///     assert_eq!(hashset.len(), 1);
+    ///     assert!(hashset.contains_async(&1).await);
+    ///     assert!(!hashset.contains_async(&2).await);
+    /// });
     /// ```
     #[inline]
     pub fn retain_async<F: FnMut(&K) -> bool>(&self, mut filter: F) -> impl Future<Output = ()> {
@@ -741,12 +798,18 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
     /// let hashset: HashSet<u64> = HashSet::default();
     ///
-    /// let future_insert = hashset.insert_async(1);
-    /// let future_clear = hashset.clear_async();
+    /// block_on(async {
+    ///     assert!(hashset.insert_async(1).await.is_ok());
+    ///     hashset.clear_async().await;
+    ///     assert!(hashset.is_empty());
+    ///     assert!(!hashset.contains_async(&1).await);
+    ///     assert!(hashset.insert_async(1).await.is_ok());
+    /// });
     /// ```
     #[inline]
     pub fn clear_async(&self) -> impl Future<Output = ()> {
@@ -1062,14 +1125,23 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
-    /// let hashset: HashSet<u32> = HashSet::default();
-    ///
-    /// assert!(hashset.insert_sync(1).is_ok());
-    /// assert!(hashset.insert_sync(2).is_ok());
-    ///
-    /// let second_entry_future = hashset.begin_sync().unwrap().remove_and_async();
+    /// block_on(async {
+    ///     let hashset: HashSet<u32> = HashSet::default();
+    ///     assert!(hashset.insert_async(1).await.is_ok());
+    ///     assert!(hashset.insert_async(2).await.is_ok());
+    ///     let first = hashset.begin_async().await.unwrap();
+    ///     let first_key = *first.get();
+    ///     let (removed, next) = first.remove_and_async().await;
+    ///     assert_eq!(removed, first_key);
+    ///     let next = next.unwrap();
+    ///     assert_ne!(*next.get(), first_key);
+    ///     assert!(next.next_async().await.is_none());
+    ///     assert_eq!(hashset.len(), 1);
+    ///     assert!(!hashset.contains_async(&first_key).await);
+    /// });
     /// ```
     #[inline]
     pub async fn remove_and_async(self) -> (K, Option<OccupiedEntry<'h, K, H>>) {
@@ -1120,14 +1192,23 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashSet;
     ///
-    /// let hashset: HashSet<u32> = HashSet::default();
-    ///
-    /// assert!(hashset.insert_sync(1).is_ok());
-    /// assert!(hashset.insert_sync(2).is_ok());
-    ///
-    /// let second_entry_future = hashset.begin_sync().unwrap().next_async();
+    /// block_on(async {
+    ///     let hashset: HashSet<u32> = HashSet::default();
+    ///     assert!(hashset.insert_async(1).await.is_ok());
+    ///     assert!(hashset.insert_async(2).await.is_ok());
+    ///     let mut keys = Vec::new();
+    ///     let mut entry = hashset.begin_async().await;
+    ///     while let Some(current) = entry {
+    ///         keys.push(*current.get());
+    ///         entry = current.next_async().await;
+    ///     }
+    ///     keys.sort_unstable();
+    ///     assert_eq!(keys, [1, 2]);
+    ///     assert_eq!(hashset.len(), 2);
+    /// });
     /// ```
     #[inline]
     pub async fn next_async(self) -> Option<OccupiedEntry<'h, K, H>> {

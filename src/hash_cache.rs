@@ -221,11 +221,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
-    /// let hashcache: HashCache<char, u32> = HashCache::default();
-    ///
-    /// let future_entry = hashcache.entry_async('b');
+    /// block_on(async {
+    ///     let hashcache: HashCache<char, u32> = HashCache::default();
+    ///     hashcache.entry_async('b').await.or_put(17);
+    ///     assert_eq!(hashcache.read_async(&'b', |_, v| *v).await, Some(17));
+    ///     hashcache.entry_async('b').await.and_modify(|v| *v += 1).or_put(0);
+    ///     assert_eq!(hashcache.read_async(&'b', |_, v| *v).await, Some(18));
+    /// });
     /// ```
     #[inline]
     pub async fn entry_async(&self, key: K) -> Entry<'_, K, V, H> {
@@ -339,10 +344,15 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
-    /// let hashcache: HashCache<u64, u32> = HashCache::default();
-    /// let future_put = hashcache.put_async(11, 17);
+    /// block_on(async {
+    ///     let hashcache: HashCache<u64, u32> = HashCache::default();
+    ///     assert_eq!(hashcache.put_async(11, 17).await, Ok(None));
+    ///     assert_eq!(hashcache.put_async(11, 18).await, Err((11, 18)));
+    ///     assert_eq!(hashcache.read_async(&11, |_, v| *v).await, Some(17));
+    /// });
     /// ```
     #[inline]
     pub async fn put_async(&self, key: K, val: V) -> Result<EvictedEntry<K, V>, (K, V)> {
@@ -406,6 +416,7 @@ where
     /// use std::cmp::{Eq, PartialEq};
     /// use std::hash::{Hash, Hasher};
     ///
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     /// use scc::hash_cache::ReplaceResult;
     ///
@@ -430,7 +441,7 @@ where
     ///
     /// let hashcache: HashCache<MaybeEqual, usize> = HashCache::default();
     ///
-    /// async {
+    /// block_on(async {
     ///     let ReplaceResult::NotReplaced(v) = hashcache.replace_async(MaybeEqual(11, 7)).await else {
     ///         unreachable!();
     ///     };
@@ -439,7 +450,7 @@ where
     ///         unreachable!();
     ///     };
     ///     assert_eq!(k.1, 7);
-    /// };
+    /// });
     /// ```
     #[inline]
     pub async fn replace_async(&self, key: K) -> ReplaceResult<'_, K, V, H> {
@@ -546,11 +557,17 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
     /// let hashcache: HashCache<u64, u32> = HashCache::default();
-    /// let future_put = hashcache.put_async(11, 17);
-    /// let future_remove = hashcache.remove_async(&11);
+    ///
+    /// block_on(async {
+    ///     assert_eq!(hashcache.put_async(11, 17).await, Ok(None));
+    ///     assert_eq!(hashcache.remove_async(&11).await, Some((11, 17)));
+    ///     assert_eq!(hashcache.remove_async(&11).await, None);
+    ///     assert!(hashcache.is_empty());
+    /// });
     /// ```
     #[inline]
     pub fn remove_async<Q>(&self, key: &Q) -> impl Future<Output = Option<(K, V)>>
@@ -593,11 +610,20 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
     /// let hashcache: HashCache<u64, u32> = HashCache::default();
-    /// let future_put = hashcache.put_async(11, 17);
-    /// let future_get = hashcache.get_async(&11);
+    ///
+    /// block_on(async {
+    ///     assert!(hashcache.get_async(&11).await.is_none());
+    ///     assert_eq!(hashcache.put_async(11, 17).await, Ok(None));
+    ///     let mut entry = hashcache.get_async(&11).await.unwrap();
+    ///     assert_eq!((entry.key(), entry.get()), (&11, &17));
+    ///     *entry.get_mut() = 18;
+    ///     drop(entry);
+    ///     assert_eq!(hashcache.read_async(&11, |_, v| *v).await, Some(18));
+    /// });
     /// ```
     #[inline]
     pub async fn get_async<Q>(&self, key: &Q) -> Option<OccupiedEntry<'_, K, V, H>>
@@ -665,11 +691,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
     /// let hashcache: HashCache<u64, u32> = HashCache::default();
-    /// let future_put = hashcache.put_async(11, 17);
-    /// let future_read = hashcache.read_async(&11, |_, v| *v);
+    ///
+    /// block_on(async {
+    ///     assert_eq!(hashcache.read_async(&11, |_, v| *v).await, None);
+    ///     assert_eq!(hashcache.put_async(11, 17).await, Ok(None));
+    ///     assert_eq!(hashcache.read_async(&11, |_, v| *v).await, Some(17));
+    /// });
     /// ```
     #[inline]
     pub fn read_async<Q, R, F: FnOnce(&K, &V) -> R>(
@@ -711,11 +742,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
     /// let hashcache: HashCache<u64, u32> = HashCache::default();
     ///
-    /// let future_contains = hashcache.contains_async(&1);
+    /// block_on(async {
+    ///     assert!(!hashcache.contains_async(&1).await);
+    ///     assert_eq!(hashcache.put_async(1, 0).await, Ok(None));
+    ///     assert!(hashcache.contains_async(&1).await);
+    /// });
     /// ```
     #[inline]
     pub fn contains_async<Q>(&self, key: &Q) -> impl Future<Output = bool>
@@ -753,11 +789,18 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
     /// let hashcache: HashCache<u64, u32> = HashCache::default();
-    /// let future_put = hashcache.put_async(11, 17);
-    /// let future_remove = hashcache.remove_if_async(&11, |_| true);
+    ///
+    /// block_on(async {
+    ///     assert_eq!(hashcache.put_async(11, 17).await, Ok(None));
+    ///     assert_eq!(hashcache.remove_if_async(&11, |v| *v == 18).await, None);
+    ///     assert_eq!(hashcache.read_async(&11, |_, v| *v).await, Some(17));
+    ///     assert_eq!(hashcache.remove_if_async(&11, |v| *v == 17).await, Some((11, 17)));
+    ///     assert_eq!(hashcache.remove_if_async(&11, |_| true).await, None);
+    /// });
     /// ```
     #[inline]
     pub async fn remove_if_async<Q, F: FnOnce(&mut V) -> bool>(
@@ -819,18 +862,24 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
     /// let hashcache: HashCache<u64, u64> = HashCache::default();
     ///
     /// assert!(hashcache.put_sync(1, 0).is_ok());
     ///
-    /// async {
+    /// block_on(async {
+    ///     let mut visited = 0;
     ///     let result = hashcache.iter_async(|k, v| {
+    ///         assert_eq!((*k, *v), (1, 0));
+    ///         visited += 1;
     ///         false
     ///     }).await;
     ///     assert!(!result);
-    /// };
+    ///     assert_eq!(visited, 1);
+    ///     assert!(hashcache.iter_async(|_, _| true).await);
+    /// });
     /// ```
     #[inline]
     pub fn iter_async<F: FnMut(&K, &V) -> bool>(&self, mut f: F) -> impl Future<Output = bool> {
@@ -892,6 +941,7 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
     /// let hashcache: HashCache<u64, u32> = HashCache::default();
@@ -899,7 +949,7 @@ where
     /// assert!(hashcache.put_sync(1, 0).is_ok());
     /// assert!(hashcache.put_sync(2, 1).is_ok());
     ///
-    /// async {
+    /// block_on(async {
     ///     let result = hashcache.iter_mut_async(|e| {
     ///         if *e.key() == 1 {
     ///             e.consume();
@@ -910,7 +960,7 @@ where
     ///
     ///     assert!(!result);
     ///     assert_eq!(hashcache.len(), 1);
-    /// };
+    /// });
     /// ```
     #[inline]
     pub async fn iter_mut_async<F: FnMut(ConsumableEntry<'_, K, V>) -> bool>(
@@ -996,12 +1046,19 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
     /// let hashcache: HashCache<u64, u32> = HashCache::default();
     ///
-    /// let future_put = hashcache.put_async(1, 0);
-    /// let future_retain = hashcache.retain_async(|k, v| *k == 1);
+    /// block_on(async {
+    ///     assert_eq!(hashcache.put_async(1, 0).await, Ok(None));
+    ///     assert_eq!(hashcache.put_async(2, 1).await, Ok(None));
+    ///     hashcache.retain_async(|k, v| { *v += 1; *k == 1 }).await;
+    ///     assert_eq!(hashcache.len(), 1);
+    ///     assert_eq!(hashcache.read_async(&1, |_, v| *v).await, Some(1));
+    ///     assert!(!hashcache.contains_async(&2).await);
+    /// });
     /// ```
     #[inline]
     pub async fn retain_async<F: FnMut(&K, &mut V) -> bool>(&self, mut pred: F) {
@@ -1056,12 +1113,19 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashCache;
     ///
     /// let hashcache: HashCache<u64, u32> = HashCache::default();
     ///
-    /// let future_put = hashcache.put_async(1, 0);
-    /// let future_clear = hashcache.clear_async();
+    /// block_on(async {
+    ///     assert_eq!(hashcache.put_async(1, 0).await, Ok(None));
+    ///     hashcache.clear_async().await;
+    ///     assert!(hashcache.is_empty());
+    ///     assert!(!hashcache.contains_async(&1).await);
+    ///     assert_eq!(hashcache.put_async(1, 1).await, Ok(None));
+    ///     assert_eq!(hashcache.read_async(&1, |_, v| *v).await, Some(1));
+    /// });
     /// ```
     #[inline]
     pub async fn clear_async(&self) {

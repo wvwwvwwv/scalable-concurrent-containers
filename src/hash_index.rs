@@ -259,11 +259,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
-    /// let hashindex: HashIndex<char, u32> = HashIndex::default();
-    ///
-    /// let future_entry = hashindex.entry_async('b');
+    /// block_on(async {
+    ///     let hashindex: HashIndex<char, u32> = HashIndex::default();
+    ///     hashindex.entry_async('b').await.or_insert(17);
+    ///     assert_eq!(hashindex.read_async(&'b', |_, v| *v).await, Some(17));
+    ///     hashindex.entry_async('b').await.or_insert(0);
+    ///     assert_eq!(hashindex.read_async(&'b', |_, v| *v).await, Some(17));
+    /// });
     /// ```
     #[inline]
     pub async fn entry_async(&self, key: K) -> Entry<'_, K, V, H> {
@@ -372,11 +377,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
-    /// let hashindex: HashIndex<char, u32> = HashIndex::default();
-    ///
-    /// let future_entry = hashindex.begin_async();
+    /// block_on(async {
+    ///     let hashindex: HashIndex<char, u32> = HashIndex::default();
+    ///     assert!(hashindex.begin_async().await.is_none());
+    ///     assert!(hashindex.insert_async('b', 17).await.is_ok());
+    ///     let entry = hashindex.begin_async().await.unwrap();
+    ///     assert_eq!((entry.key(), entry.get()), (&'b', &17));
+    /// });
     /// ```
     #[inline]
     pub async fn begin_async(&self) -> Option<OccupiedEntry<'_, K, V, H>> {
@@ -415,11 +425,18 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
-    /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
-    ///
-    /// let future_entry = hashindex.any_async(|k, _| *k == 2);
+    /// block_on(async {
+    ///     let hashindex: HashIndex<u64, u32> = HashIndex::default();
+    ///     assert!(hashindex.insert_async(1, 10).await.is_ok());
+    ///     assert!(hashindex.insert_async(2, 20).await.is_ok());
+    ///     let entry = hashindex.any_async(|k, _| *k == 2).await.unwrap();
+    ///     assert_eq!((entry.key(), entry.get()), (&2, &20));
+    ///     drop(entry);
+    ///     assert!(hashindex.any_async(|k, _| *k == 3).await.is_none());
+    /// });
     /// ```
     #[inline]
     pub async fn any_async<P: FnMut(&K, &V) -> bool>(
@@ -498,10 +515,15 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
-    /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
-    /// let future_insert = hashindex.insert_async(11, 17);
+    /// block_on(async {
+    ///     let hashindex: HashIndex<u64, u32> = HashIndex::default();
+    ///     assert_eq!(hashindex.insert_async(11, 17).await, Ok(()));
+    ///     assert_eq!(hashindex.insert_async(11, 18).await, Err((11, 18)));
+    ///     assert_eq!(hashindex.peek_with(&11, |_, v| *v), Some(17));
+    /// });
     /// ```
     #[inline]
     pub async fn insert_async(&self, key: K, val: V) -> Result<(), (K, V)> {
@@ -557,11 +579,17 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
     /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
-    /// let future_insert = hashindex.insert_async(11, 17);
-    /// let future_remove = hashindex.remove_async(&11);
+    ///
+    /// block_on(async {
+    ///     assert!(hashindex.insert_async(11, 17).await.is_ok());
+    ///     assert!(hashindex.remove_async(&11).await);
+    ///     assert!(!hashindex.remove_async(&11).await);
+    ///     assert!(hashindex.peek_with(&11, |_, _| ()).is_none());
+    /// });
     /// ```
     #[inline]
     pub fn remove_async<Q>(&self, key: &Q) -> impl Future<Output = bool>
@@ -607,11 +635,18 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
     /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
-    /// let future_insert = hashindex.insert_async(11, 17);
-    /// let future_remove = hashindex.remove_if_async(&11, |_| true);
+    ///
+    /// block_on(async {
+    ///     assert!(hashindex.insert_async(11, 17).await.is_ok());
+    ///     assert!(!hashindex.remove_if_async(&11, |v| *v == 18).await);
+    ///     assert_eq!(hashindex.peek_with(&11, |_, v| *v), Some(17));
+    ///     assert!(hashindex.remove_if_async(&11, |v| *v == 17).await);
+    ///     assert!(!hashindex.remove_if_async(&11, |_| true).await);
+    /// });
     /// ```
     #[inline]
     pub async fn remove_if_async<Q, F: FnOnce(&V) -> bool>(&self, key: &Q, condition: F) -> bool
@@ -678,11 +713,20 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
     /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
-    /// let future_insert = hashindex.insert_async(11, 17);
-    /// let future_get = hashindex.get_async(&11);
+    ///
+    /// block_on(async {
+    ///     assert!(hashindex.get_async(&11).await.is_none());
+    ///     assert!(hashindex.insert_async(11, 17).await.is_ok());
+    ///     let mut entry = hashindex.get_async(&11).await.unwrap();
+    ///     assert_eq!((entry.key(), entry.get()), (&11, &17));
+    ///     entry.update(18);
+    ///     drop(entry);
+    ///     assert_eq!(hashindex.peek_with(&11, |_, v| *v), Some(18));
+    /// });
     /// ```
     #[inline]
     pub async fn get_async<Q>(&self, key: &Q) -> Option<OccupiedEntry<'_, K, V, H>>
@@ -822,11 +866,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
     /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
-    /// let future_insert = hashindex.insert_async(11, 17);
-    /// let future_read = hashindex.read_async(&11, |_, v| *v);
+    ///
+    /// block_on(async {
+    ///     assert_eq!(hashindex.read_async(&11, |_, v| *v).await, None);
+    ///     assert!(hashindex.insert_async(11, 17).await.is_ok());
+    ///     assert_eq!(hashindex.read_async(&11, |_, v| *v).await, Some(17));
+    /// });
     /// ```
     #[inline]
     pub async fn read_async<Q, R, F: FnOnce(&K, &V) -> R>(&self, key: &Q, reader: F) -> Option<R>
@@ -904,18 +953,24 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
     /// let hashindex: HashIndex<u64, u64> = HashIndex::default();
     ///
     /// assert!(hashindex.insert_sync(1, 0).is_ok());
     ///
-    /// async {
+    /// block_on(async {
+    ///     let mut visited = 0;
     ///     let result = hashindex.iter_async(|k, v| {
+    ///         assert_eq!((*k, *v), (1, 0));
+    ///         visited += 1;
     ///         false
     ///     }).await;
     ///     assert!(!result);
-    /// };
+    ///     assert_eq!(visited, 1);
+    ///     assert!(hashindex.iter_async(|_, _| true).await);
+    /// });
     /// ```
     #[inline]
     pub fn iter_async<F: FnMut(&K, &V) -> bool>(&self, mut f: F) -> impl Future<Output = bool> {
@@ -979,12 +1034,19 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
     /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
     ///
-    /// let future_insert = hashindex.insert_async(1, 0);
-    /// let future_retain = hashindex.retain_async(|k, v| *k == 1);
+    /// block_on(async {
+    ///     assert!(hashindex.insert_async(1, 0).await.is_ok());
+    ///     assert!(hashindex.insert_async(2, 1).await.is_ok());
+    ///     hashindex.retain_async(|k, _| *k == 1).await;
+    ///     assert_eq!(hashindex.len(), 1);
+    ///     assert_eq!(hashindex.peek_with(&1, |_, v| *v), Some(0));
+    ///     assert!(hashindex.peek_with(&2, |_, _| ()).is_none());
+    /// });
     /// ```
     #[inline]
     pub async fn retain_async<F: FnMut(&K, &V) -> bool>(&self, mut pred: F) {
@@ -1051,12 +1113,19 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
     ///
     /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
     ///
-    /// let future_insert = hashindex.insert_async(1, 0);
-    /// let future_retain = hashindex.clear_async();
+    /// block_on(async {
+    ///     assert!(hashindex.insert_async(1, 0).await.is_ok());
+    ///     hashindex.clear_async().await;
+    ///     assert!(hashindex.is_empty());
+    ///     assert!(hashindex.peek_with(&1, |_, _| ()).is_none());
+    ///     assert!(hashindex.insert_async(1, 1).await.is_ok());
+    ///     assert_eq!(hashindex.peek_with(&1, |_, v| *v), Some(1));
+    /// });
     /// ```
     pub async fn clear_async(&self) {
         self.retain_async(|_, _| false).await;
@@ -1689,15 +1758,21 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
-    /// use scc::hash_index::Entry;
     ///
-    /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
-    ///
-    /// assert!(hashindex.insert_sync(1, 0).is_ok());
-    /// assert!(hashindex.insert_sync(2, 0).is_ok());
-    ///
-    /// let second_entry_future = hashindex.begin_sync().unwrap().remove_and_async();
+    /// block_on(async {
+    ///     let hashindex: HashIndex<u64, u32> = HashIndex::default();
+    ///     assert!(hashindex.insert_async(1, 0).await.is_ok());
+    ///     assert!(hashindex.insert_async(2, 0).await.is_ok());
+    ///     let first = hashindex.begin_async().await.unwrap();
+    ///     let first_key = *first.key();
+    ///     let next = first.remove_and_async().await.unwrap();
+    ///     assert_ne!(*next.key(), first_key);
+    ///     assert!(next.next_async().await.is_none());
+    ///     assert_eq!(hashindex.len(), 1);
+    ///     assert!(hashindex.peek_with(&first_key, |_, _| ()).is_none());
+    /// });
     /// ```
     #[inline]
     pub async fn remove_and_async(self) -> Option<OccupiedEntry<'h, K, V, H>> {
@@ -1781,15 +1856,23 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::HashIndex;
-    /// use scc::hash_index::Entry;
     ///
-    /// let hashindex: HashIndex<u64, u32> = HashIndex::default();
-    ///
-    /// assert!(hashindex.insert_sync(1, 0).is_ok());
-    /// assert!(hashindex.insert_sync(2, 0).is_ok());
-    ///
-    /// let second_entry_future = hashindex.begin_sync().unwrap().next_async();
+    /// block_on(async {
+    ///     let hashindex: HashIndex<u64, u32> = HashIndex::default();
+    ///     assert!(hashindex.insert_async(1, 0).await.is_ok());
+    ///     assert!(hashindex.insert_async(2, 0).await.is_ok());
+    ///     let mut keys = Vec::new();
+    ///     let mut entry = hashindex.begin_async().await;
+    ///     while let Some(current) = entry {
+    ///         keys.push(*current.key());
+    ///         entry = current.next_async().await;
+    ///     }
+    ///     keys.sort_unstable();
+    ///     assert_eq!(keys, [1, 2]);
+    ///     assert_eq!(hashindex.len(), 2);
+    /// });
     /// ```
     #[inline]
     pub async fn next_async(self) -> Option<OccupiedEntry<'h, K, V, H>> {

@@ -1,13 +1,19 @@
-use criterion::{Criterion, criterion_group, criterion_main};
-use scc::HashCache;
 use std::hint::black_box;
 use std::time::Instant;
 
-fn get_saturated(c: &mut Criterion) {
-    let hashcache: HashCache<u64, u64> = HashCache::with_capacity(64, 64);
-    for k in 0..256 {
-        assert!(hashcache.put_sync(k, k).is_ok());
+use criterion::{Criterion, criterion_group, criterion_main};
+use scc::HashCache;
+
+fn saturated_cache() -> HashCache<u64, u64> {
+    let hashcache = HashCache::with_capacity(64, 64);
+    for key in 0..256 {
+        assert!(hashcache.put_sync(key, key).is_ok());
     }
+    hashcache
+}
+
+fn get_saturated(c: &mut Criterion) {
+    let hashcache = saturated_cache();
     let residents: Vec<_> = (0..256)
         .filter(|key| hashcache.get_sync(key).is_some())
         .collect();
@@ -42,10 +48,7 @@ fn get_saturated(c: &mut Criterion) {
 }
 
 fn put_saturated(c: &mut Criterion) {
-    let hashcache: HashCache<u64, u64> = HashCache::with_capacity(64, 64);
-    for k in 0..256 {
-        assert!(hashcache.put_sync(k, k).is_ok());
-    }
+    let hashcache = saturated_cache();
     let mut max_key = 256;
     c.bench_function("HashCache: put, saturated", |b| {
         b.iter_custom(|iters| {

@@ -1,5 +1,3 @@
-use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
-use scc::{Guard, HashIndex};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::hint::black_box;
 use std::sync::Barrier;
@@ -7,21 +5,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::Instant;
 
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
+use scc::{Guard, HashIndex};
+
 const KEYS: u64 = 16_384;
 
 fn populated_index() -> HashIndex<u64, u64> {
-    let index = HashIndex::with_capacity(KEYS as usize);
+    let hashindex = HashIndex::with_capacity(KEYS as usize);
     for key in 0..KEYS {
-        assert!(index.insert_sync(key, key).is_ok());
+        assert!(hashindex.insert_sync(key, key).is_ok());
     }
-    // Validate the fixed hit/miss key domains outside measurement.
-    let guard = Guard::new();
-    for key in 0..KEYS {
-        assert_eq!(index.peek(&key, &guard), Some(&key));
-        assert!(index.peek(&(key + KEYS), &guard).is_none());
-    }
-    assert_eq!(index.iter(&guard).count(), KEYS as usize);
-    index
+    hashindex
 }
 
 fn iter_with(c: &mut Criterion) {

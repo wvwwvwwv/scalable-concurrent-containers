@@ -15,9 +15,10 @@ pub struct Record {
 }
 
 mod timestamp {
-    use super::*;
+    use serde::de::Deserializer;
+    use serde::ser::Serializer;
 
-    use serde::{de::Deserializer, ser::Serializer};
+    use super::*;
 
     pub fn deserialize<'de, D>(deserializer: D) -> Result<Duration, D::Error>
     where

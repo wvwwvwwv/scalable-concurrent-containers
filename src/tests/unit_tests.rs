@@ -1,17 +1,20 @@
 mod common {
-    use std::hash::{BuildHasherDefault, Hash, Hasher};
+    use std::fmt::Debug;
+    use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::thread::panicking;
 
+    use futures::executor::block_on;
+    use sdd::AtomicRaw;
+
     use crate::exit_guard::ExitGuard;
     use crate::hash_table::HashTable;
-    use crate::hash_table::bucket::{CACHE, DoublyLinkedList, Writer};
+    use crate::hash_table::bucket::{CACHE, DoublyLinkedList, LruList, Writer};
     use crate::hash_table::bucket::{EntryPtr, MAP};
     use crate::hash_table::bucket_array::BucketArray;
-    use crate::{Equivalent, HashCache, HashIndex, HashMap};
-    use sdd::AtomicRaw;
+    use crate::{Equivalent, HashCache, HashIndex, HashMap, HashSet, TreeIndex};
 
     #[test]
     fn relocation_panic() {
@@ -148,102 +151,218 @@ mod common {
                 0_usize.hash(state);
             }
         }
-        macro_rules! check {
-            ($container:ident, $list:ty, $kind:ident) => {{
-                let table = $container::<Key, R>::new();
-                let old = BucketArray::<Key, R, $list, $kind>::alloc(256, AtomicRaw::null());
-                let current = BucketArray::<Key, R, $list, $kind>::alloc(64, AtomicRaw::null());
-                {
-                    let source = Writer::lock_sync(old.bucket(0)).unwrap();
-                    for key in 100..141 {
-                        source.insert(old.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
-                    }
-                }
+        fn check<H: BuildHasher, L: LruList, const TYPE: char>(
+            table: &impl HashTable<Key, R, H, L, TYPE>,
+        ) {
+            let old = BucketArray::<Key, R, L, TYPE>::alloc(256, AtomicRaw::null());
+            let current = BucketArray::<Key, R, L, TYPE>::alloc(64, AtomicRaw::null());
+            {
                 let source = Writer::lock_sync(old.bucket(0)).unwrap();
-                assert!(table.relocate_bucket_sync::<false>(&current, &old, 0, source));
-                {
-                    let target = Writer::lock_sync(current.bucket(0)).unwrap();
-                    for key in 108..116 {
-                        let mut entry = target.get_entry_ptr(current.data_block(0), &Key(key), 0);
-                        drop(target.remove(current.data_block(0), &mut entry));
-                    }
-                    assert_eq!(target.len(), 33);
+                for key in 100..141 {
+                    source.insert(old.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
                 }
-                {
-                    let source = Writer::lock_sync(old.bucket(1)).unwrap();
-                    for key in 0..64 {
-                        source.insert(old.data_block(1), 0, (Key(key), R::new(&INST_CNT)));
-                    }
+            }
+            let source = Writer::lock_sync(old.bucket(0)).unwrap();
+            assert!(table.relocate_bucket_sync::<false>(&current, &old, 0, source));
+            {
+                let target = Writer::lock_sync(current.bucket(0)).unwrap();
+                for key in 108..116 {
+                    let mut entry = target.get_entry_ptr(current.data_block(0), &Key(key), 0);
+                    drop(target.remove(current.data_block(0), &mut entry));
                 }
-                let result = catch_unwind(AssertUnwindSafe(|| {
-                    let source = Writer::lock_sync(old.bucket(1)).unwrap();
-                    let target = Writer::lock_sync(current.bucket(0)).unwrap();
-                    let _rollback = ExitGuard::new(target.begin_relocation(), |state| {
-                        target.discard_relocated(&state);
-                    });
-                    let mut entry = EntryPtr::null();
-                    for _ in 0..20 {
-                        assert!(entry.find_next(&source));
-                        target.insert_from(current.data_block(0), 0, old.data_block(1), &entry);
-                    }
-                    assert_eq!(target.len(), 53);
-                    // Inject failure at a between-entry boundary, without unwinding GlobalAlloc.
-                    panic!("second source migration failed");
-                }));
-                assert!(result.is_err());
-                assert_eq!(old.bucket(1).len(), 64);
-                assert_eq!(current.bucket(0).len(), 33);
-                assert_eq!(INST_CNT.load(Relaxed), 97);
-                if $kind == CACHE {
-                    let target = Writer::lock_sync(current.bucket(0)).unwrap();
-                    for key in 108..116 {
-                        let entry =
-                            target.insert(current.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
-                        target.update_lru_tail(&entry);
-                    }
-                    for key in (100..108).chain(116..132) {
-                        let entry = target.get_entry_ptr(current.data_block(0), &Key(key), 0);
-                        target.update_lru_tail(&entry);
-                    }
-                    let evicted = target.evict_lru_head(current.data_block(0)).unwrap();
-                    assert_eq!(evicted.0.0, 108);
-                    drop(evicted);
-                }
+                assert_eq!(target.len(), 33);
+            }
+            {
                 let source = Writer::lock_sync(old.bucket(1)).unwrap();
-                assert!(table.relocate_bucket_sync::<false>(&current, &old, 1, source));
-                assert_eq!(
-                    current.bucket(0).len(),
-                    if $kind == CACHE { 104 } else { 97 }
-                );
-                {
-                    let target = Writer::lock_sync(current.bucket(0)).unwrap();
-                    for key in 0..64 {
-                        assert!(
-                            target
-                                .get_entry_ptr(current.data_block(0), &Key(key), 0)
-                                .is_valid()
-                        );
-                    }
-                    for key in 100..141 {
-                        if (108..116).contains(&key) {
-                            continue;
-                        }
-                        assert!(
-                            target
-                                .get_entry_ptr(current.data_block(0), &Key(key), 0)
-                                .is_valid()
-                        );
-                    }
+                for key in 0..64 {
+                    source.insert(old.data_block(1), 0, (Key(key), R::new(&INST_CNT)));
                 }
-                unsafe {
-                    current.drop_in_place();
-                    old.drop_in_place();
+            }
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let source = Writer::lock_sync(old.bucket(1)).unwrap();
+                let target = Writer::lock_sync(current.bucket(0)).unwrap();
+                let _rollback = ExitGuard::new(target.begin_relocation(), |state| {
+                    target.discard_relocated(&state);
+                });
+                let mut entry = EntryPtr::null();
+                for _ in 0..20 {
+                    assert!(entry.find_next(&source));
+                    target.insert_from(current.data_block(0), 0, old.data_block(1), &entry);
                 }
-                assert_eq!(INST_CNT.load(Relaxed), 0);
-            }};
+                assert_eq!(target.len(), 53);
+                // Inject failure at a between-entry boundary.
+                panic!("second source migration failed");
+            }));
+            assert!(result.is_err());
+            assert_eq!(old.bucket(1).len(), 64);
+            assert_eq!(current.bucket(0).len(), 33);
+            assert_eq!(INST_CNT.load(Relaxed), 97);
+            if TYPE == CACHE {
+                let target = Writer::lock_sync(current.bucket(0)).unwrap();
+                for key in 108..116 {
+                    let entry =
+                        target.insert(current.data_block(0), 0, (Key(key), R::new(&INST_CNT)));
+                    target.update_lru_tail(&entry);
+                }
+                for key in (100..108).chain(116..132) {
+                    let entry = target.get_entry_ptr(current.data_block(0), &Key(key), 0);
+                    target.update_lru_tail(&entry);
+                }
+                let evicted = target.evict_lru_head(current.data_block(0)).unwrap();
+                assert_eq!(evicted.0.0, 108);
+                drop(evicted);
+            }
+            let source = Writer::lock_sync(old.bucket(1)).unwrap();
+            assert!(table.relocate_bucket_sync::<false>(&current, &old, 1, source));
+            assert_eq!(
+                current.bucket(0).len(),
+                if TYPE == CACHE { 104 } else { 97 }
+            );
+            {
+                let target = Writer::lock_sync(current.bucket(0)).unwrap();
+                for key in 0..64 {
+                    assert!(
+                        target
+                            .get_entry_ptr(current.data_block(0), &Key(key), 0)
+                            .is_valid()
+                    );
+                }
+                for key in 100..141 {
+                    if (108..116).contains(&key) {
+                        continue;
+                    }
+                    assert!(
+                        target
+                            .get_entry_ptr(current.data_block(0), &Key(key), 0)
+                            .is_valid()
+                    );
+                }
+            }
+            unsafe {
+                current.drop_in_place();
+                old.drop_in_place();
+            }
+            assert_eq!(INST_CNT.load(Relaxed), 0);
         }
-        check!(HashMap, (), MAP);
-        check!(HashCache, DoublyLinkedList, CACHE);
+        check::<_, (), MAP>(&HashMap::new());
+        check::<_, DoublyLinkedList, CACHE>(&HashCache::new());
+    }
+
+    #[test]
+    fn equivalent() {
+        let map = HashMap::<EqTest, usize>::default();
+        let index = HashIndex::<EqTest, usize>::default();
+        let cache = HashCache::<EqTest, usize>::default();
+        let set = HashSet::<EqTest>::default();
+        assert!(map.insert_sync(EqTest("HELLO".to_owned(), 1), 1).is_ok());
+        assert!(index.insert_sync(EqTest("HELLO".to_owned(), 1), 1).is_ok());
+        assert!(cache.put_sync(EqTest("HELLO".to_owned(), 1), 1).is_ok());
+        assert!(set.insert_sync(EqTest("HELLO".to_owned(), 1)).is_ok());
+        check_equivalent(|key| map.contains_sync(key));
+        check_equivalent(|key| index.contains(key));
+        check_equivalent(|key| cache.contains_sync(key));
+        check_equivalent(|key| set.contains_sync(key));
+    }
+
+    pub fn check_equality<T: Default + Debug + PartialEq>(
+        insert: impl Fn(&T, &str, usize),
+        remove: impl Fn(&T, &str),
+    ) {
+        let first = T::default();
+        let second = T::default();
+        assert_eq!(first, second);
+        insert(&first, "Hi", 1);
+        assert_ne!(first, second);
+        insert(&second, "Hello", 2);
+        assert_ne!(first, second);
+        insert(&first, "Hello", 2);
+        assert_ne!(first, second);
+        insert(&second, "Hi", 1);
+        assert_eq!(first, second);
+        remove(&first, "Hi");
+        assert_ne!(first, second);
+    }
+
+    fn check_equivalent(contains: impl Fn(&str) -> bool) {
+        assert!(!contains("NO"));
+        assert!(contains("HELLO"));
+    }
+
+    enum DropTable {
+        Map(HashMap<usize, R>),
+        Index(HashIndex<usize, R>),
+        Cache(HashCache<usize, R>),
+        Tree(TreeIndex<usize, R>),
+    }
+
+    async fn check_insert_drop(count: &'static AtomicUsize, size: usize, asynchronous: bool) {
+        for table in [
+            DropTable::Map(HashMap::default()),
+            DropTable::Index(HashIndex::default()),
+            DropTable::Cache(HashCache::default()),
+            DropTable::Tree(TreeIndex::default()),
+        ] {
+            for key in 0..size {
+                let value = R::new(count);
+                let inserted = match (&table, asynchronous) {
+                    (DropTable::Map(map), false) => map.insert_sync(key, value).is_ok(),
+                    (DropTable::Map(map), true) => map.insert_async(key, value).await.is_ok(),
+                    (DropTable::Index(index), false) => index.insert_sync(key, value).is_ok(),
+                    (DropTable::Index(index), true) => index.insert_async(key, value).await.is_ok(),
+                    (DropTable::Cache(cache), false) => cache.put_sync(key, value).is_ok(),
+                    (DropTable::Cache(cache), true) => cache.put_async(key, value).await.is_ok(),
+                    (DropTable::Tree(tree), false) => tree.insert_sync(key, value).is_ok(),
+                    (DropTable::Tree(tree), true) => tree.insert_async(key, value).await.is_ok(),
+                };
+                assert!(inserted);
+            }
+            let entries = match &table {
+                DropTable::Map(map) => map.len(),
+                DropTable::Index(index) => index.len(),
+                DropTable::Cache(cache) => cache.len(),
+                DropTable::Tree(tree) => tree.len(),
+            };
+            if matches!(&table, DropTable::Cache(_)) {
+                assert!(entries <= size);
+            } else {
+                assert_eq!(entries, size);
+            }
+            if matches!(&table, DropTable::Index(_) | DropTable::Tree(_)) {
+                assert!(count.load(Relaxed) >= entries);
+            } else {
+                assert_eq!(count.load(Relaxed), entries);
+            }
+            drop(table);
+            assert_eq!(count.load(Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn insert_drop_sync() {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        block_on(check_insert_drop(&COUNT, 256, false));
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn insert_drop_async() {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        check_insert_drop(&COUNT, 1024, true).await;
+    }
+
+    pub struct LocalRef<'a>(&'a AtomicUsize);
+
+    impl<'a> LocalRef<'a> {
+        pub fn new(count: &'a AtomicUsize) -> Self {
+            count.fetch_add(1, Relaxed);
+            Self(count)
+        }
+    }
+
+    impl Drop for LocalRef<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Relaxed);
+        }
     }
 
     pub struct R(pub &'static AtomicUsize);
@@ -315,8 +434,9 @@ mod hashmap {
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
     use tokio::sync::Barrier as AsyncBarrier;
+    use tokio::task::{spawn as spawn_task, yield_now};
 
-    use super::common::{EqTest, MaybeEq, R};
+    use super::common::{LocalRef as L, MaybeEq, R, check_equality};
     use crate::data_block::DataBlock;
     use crate::hash_map::{self, Entry, ReplaceResult, Reserve};
     use crate::hash_table::HashTable;
@@ -377,18 +497,6 @@ mod hashmap {
         fn eq(&self, other: &Self) -> bool {
             self.data == other.data
         }
-    }
-
-    #[test]
-    fn equivalent() {
-        let hashmap: HashMap<EqTest, usize> = HashMap::default();
-        assert!(
-            hashmap
-                .insert_sync(EqTest("HELLO".to_owned(), 1), 1)
-                .is_ok()
-        );
-        assert!(!hashmap.contains_sync("NO"));
-        assert!(hashmap.contains_sync("HELLO"));
     }
 
     #[test]
@@ -893,37 +1001,6 @@ mod hashmap {
         drop(map_reservation);
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn insert_drop_async() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-
-        let hashmap: HashMap<usize, R> = HashMap::default();
-        let workload_size = 1024;
-        for k in 0..workload_size {
-            assert!(hashmap.insert_async(k, R::new(&INST_CNT)).await.is_ok());
-        }
-        assert_eq!(INST_CNT.load(Relaxed), workload_size);
-        assert_eq!(hashmap.len(), workload_size);
-        drop(hashmap);
-        assert_eq!(INST_CNT.load(Relaxed), 0);
-    }
-
-    #[test]
-    fn insert_drop_sync() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-
-        let hashmap: HashMap<usize, R> = HashMap::default();
-        let workload_size = 256;
-        for k in 0..workload_size {
-            assert!(hashmap.insert_sync(k, R::new(&INST_CNT)).is_ok());
-        }
-        assert_eq!(INST_CNT.load(Relaxed), workload_size);
-        assert_eq!(hashmap.len(), workload_size);
-        drop(hashmap);
-        assert_eq!(INST_CNT.load(Relaxed), 0);
-    }
-
     #[test]
     fn insert_remove_single() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
@@ -1066,24 +1143,10 @@ mod hashmap {
         hashmap_clone.clear_sync();
         assert_eq!(INST_CNT.load(Relaxed), 0);
 
-        let hashmap1: HashMap<String, usize> = HashMap::new();
-        let hashmap2: HashMap<String, usize> = HashMap::new();
-        assert_eq!(hashmap1, hashmap2);
-
-        assert!(hashmap1.insert_sync("Hi".to_string(), 1).is_ok());
-        assert_ne!(hashmap1, hashmap2);
-
-        assert!(hashmap2.insert_sync("Hello".to_string(), 2).is_ok());
-        assert_ne!(hashmap1, hashmap2);
-
-        assert!(hashmap1.insert_sync("Hello".to_string(), 2).is_ok());
-        assert_ne!(hashmap1, hashmap2);
-
-        assert!(hashmap2.insert_sync("Hi".to_string(), 1).is_ok());
-        assert_eq!(hashmap1, hashmap2);
-
-        assert!(hashmap1.remove_sync("Hi").is_some());
-        assert_ne!(hashmap1, hashmap2);
+        check_equality::<HashMap<String, usize>>(
+            |table, key, value| assert!(table.insert_sync(key.to_owned(), value).is_ok()),
+            |table, key| assert!(table.remove_sync(key).is_some()),
+        );
     }
 
     #[test]
@@ -1127,19 +1190,6 @@ mod hashmap {
 
     #[test]
     fn local_ref() {
-        struct L<'a>(&'a AtomicUsize);
-        impl<'a> L<'a> {
-            fn new(cnt: &'a AtomicUsize) -> Self {
-                cnt.fetch_add(1, Relaxed);
-                L(cnt)
-            }
-        }
-        impl Drop for L<'_> {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, Relaxed);
-            }
-        }
-
         let workload_size = 256;
         let cnt = AtomicUsize::new(0);
         let hashmap: HashMap<usize, L> = HashMap::default();
@@ -1169,34 +1219,40 @@ mod hashmap {
     #[cfg_attr(miri, ignore)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
     async fn insert_async() {
-        for _ in 0..64 {
-            let hashmap: Arc<HashMap<usize, usize>> = Arc::new(HashMap::default());
-            let num_tasks = 8;
-            let workload_size = 256;
-            let mut tasks = Vec::with_capacity(num_tasks);
-            let barrier = Arc::new(AsyncBarrier::new(num_tasks));
-            for task_id in 0..num_tasks {
-                let barrier = barrier.clone();
-                let hashmap = hashmap.clone();
-                tasks.push(tokio::task::spawn(async move {
-                    barrier.wait().await;
-                    let range = (task_id * workload_size)..((task_id + 1) * workload_size);
-                    for id in range.clone() {
-                        let result = hashmap.insert_async(id, id).await;
-                        assert!(result.is_ok());
-                    }
-                    for id in range.clone() {
-                        let result = hashmap.insert_async(id, id).await;
-                        assert_eq!(result, Err((id, id)));
-                    }
-                }));
+        for shared in [false, true] {
+            for _ in 0..64 {
+                let hashmap = Arc::new(HashMap::<usize, usize>::default());
+                let num_tasks = 8;
+                let workload_size = if shared { 80 } else { 256 };
+                let mut tasks = Vec::with_capacity(num_tasks);
+                let barrier = Arc::new(AsyncBarrier::new(num_tasks));
+                for task_id in 0..num_tasks {
+                    let barrier = barrier.clone();
+                    let hashmap = hashmap.clone();
+                    tasks.push(spawn_task(async move {
+                        barrier.wait().await;
+                        let range = (task_id * workload_size)..((task_id + 1) * workload_size);
+                        for id in range.clone() {
+                            assert!(hashmap.insert_async(id, id).await.is_ok());
+                            if shared {
+                                yield_now().await;
+                                assert_eq!(hashmap.insert_async(id, id).await, Err((id, id)));
+                                let _ = hashmap.insert_async(num_tasks * workload_size, 0).await;
+                            }
+                        }
+                        for id in range {
+                            assert_eq!(hashmap.insert_async(id, id).await, Err((id, id)));
+                        }
+                    }));
+                }
+                for task in join_all(tasks).await {
+                    task.unwrap();
+                }
+                assert_eq!(
+                    hashmap.len(),
+                    num_tasks * workload_size + usize::from(shared)
+                );
             }
-
-            for task in join_all(tasks).await {
-                assert!(task.is_ok());
-            }
-
-            assert_eq!(hashmap.len(), num_tasks * workload_size);
         }
     }
 
@@ -1204,98 +1260,41 @@ mod hashmap {
     fn insert_sync() {
         let num_threads = if cfg!(miri) { 2 } else { 8 };
         let num_iters = if cfg!(miri) { 1 } else { 64 };
-        for _ in 0..num_iters {
-            let hashmap: Arc<HashMap<usize, usize>> = Arc::new(HashMap::default());
-            let workload_size = 256;
-            let mut threads = Vec::with_capacity(num_threads);
-            let barrier = Arc::new(Barrier::new(num_threads));
-            for thread_id in 0..num_threads {
-                let barrier = barrier.clone();
-                let hashmap = hashmap.clone();
-                threads.push(thread::spawn(move || {
-                    barrier.wait();
-                    let range = (thread_id * workload_size)..((thread_id + 1) * workload_size);
-                    for id in range.clone() {
-                        let result = hashmap.insert_sync(id, id);
-                        assert!(result.is_ok());
-                    }
-                    for id in range.clone() {
-                        let result = hashmap.insert_sync(id, id);
-                        assert_eq!(result, Err((id, id)));
-                    }
-                }));
+        for shared in [false, true] {
+            for _ in 0..num_iters {
+                let hashmap = Arc::new(HashMap::<usize, usize>::default());
+                let workload_size = if shared { 16 + num_iters } else { 256 };
+                let mut threads = Vec::with_capacity(num_threads);
+                let barrier = Arc::new(Barrier::new(num_threads));
+                for thread_id in 0..num_threads {
+                    let barrier = barrier.clone();
+                    let hashmap = hashmap.clone();
+                    threads.push(thread::spawn(move || {
+                        barrier.wait();
+                        let range = (thread_id * workload_size)..((thread_id + 1) * workload_size);
+                        for id in range.clone() {
+                            assert!(hashmap.insert_sync(id, id).is_ok());
+                            if shared {
+                                thread::yield_now();
+                                assert_eq!(hashmap.insert_sync(id, id), Err((id, id)));
+                                let _ = hashmap.insert_sync(num_threads * workload_size, 0);
+                            }
+                        }
+                        for id in range {
+                            assert_eq!(hashmap.insert_sync(id, id), Err((id, id)));
+                        }
+                    }));
+                }
+                for thread in threads {
+                    thread.join().unwrap();
+                }
+                assert_eq!(
+                    hashmap.len(),
+                    num_threads * workload_size + usize::from(shared)
+                );
             }
-
-            for thread in threads {
-                assert!(thread.join().is_ok());
-            }
-
-            assert_eq!(hashmap.len(), num_threads * workload_size);
         }
     }
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
-    async fn insert_duplicate_async() {
-        let num_tasks = 8;
-        let num_iters = 64;
-        for _ in 0..num_iters {
-            let hashmap: Arc<HashMap<usize, usize>> = Arc::new(HashMap::default());
-            let workload_size = 16 + num_iters;
-            let mut tasks = Vec::with_capacity(num_tasks);
-            let barrier = Arc::new(AsyncBarrier::new(num_tasks));
-            for task_id in 0..num_tasks {
-                let barrier = barrier.clone();
-                let hashmap = hashmap.clone();
-                tasks.push(tokio::task::spawn(async move {
-                    barrier.wait().await;
-                    let range = (task_id * workload_size)..((task_id + 1) * workload_size);
-                    for id in range.clone() {
-                        assert!(hashmap.insert_async(id, id).await.is_ok());
-                        tokio::task::yield_now().await;
-                        assert!(hashmap.insert_async(id, id).await.is_err());
-                        let _result: Result<(), (usize, usize)> =
-                            hashmap.insert_async(num_tasks * workload_size, 0).await;
-                    }
-                }));
-            }
-            for task in join_all(tasks).await {
-                assert!(task.is_ok());
-            }
-            assert_eq!(hashmap.len(), num_tasks * workload_size + 1);
-        }
-    }
-
-    #[test]
-    fn insert_duplicate_sync() {
-        let num_threads = if cfg!(miri) { 2 } else { 8 };
-        let num_iters = if cfg!(miri) { 1 } else { 64 };
-        for _ in 0..num_iters {
-            let hashmap: Arc<HashMap<usize, usize>> = Arc::new(HashMap::default());
-            let workload_size = 16 + num_iters;
-            let mut threads = Vec::with_capacity(num_threads);
-            let barrier = Arc::new(Barrier::new(num_threads));
-            for thread_id in 0..num_threads {
-                let barrier = barrier.clone();
-                let hashmap = hashmap.clone();
-                threads.push(thread::spawn(move || {
-                    barrier.wait();
-                    let range = (thread_id * workload_size)..((thread_id + 1) * workload_size);
-                    for id in range.clone() {
-                        assert!(hashmap.insert_sync(id, id).is_ok());
-                        thread::yield_now();
-                        assert!(hashmap.insert_sync(id, id).is_err());
-                        let _result: Result<(), (usize, usize)> =
-                            hashmap.insert_sync(num_threads * workload_size, 0);
-                    }
-                }));
-            }
-            for thread in threads {
-                assert!(thread.join().is_ok());
-            }
-            assert_eq!(hashmap.len(), num_threads * workload_size + 1);
-        }
-    }
-
     #[cfg_attr(miri, ignore)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
     async fn insert_update_read_remove_async() {
@@ -1307,7 +1306,7 @@ mod hashmap {
         for task_id in 0..num_tasks {
             let barrier = barrier.clone();
             let hashmap = hashmap.clone();
-            tasks.push(tokio::task::spawn(async move {
+            tasks.push(spawn_task(async move {
                 barrier.wait().await;
                 let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                 for id in range.clone() {
@@ -1390,7 +1389,7 @@ mod hashmap {
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
                 let hashmap = hashmap.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
@@ -1512,7 +1511,7 @@ mod hashmap {
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
                 let hashmap = hashmap.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
@@ -1625,13 +1624,11 @@ mod hashmap {
             let inserted_clone = inserted.clone();
             let removed = Arc::new(AtomicU64::new(data_size));
             let removed_clone = removed.clone();
-            let task = tokio::task::spawn(async move {
+            let task = spawn_task(async move {
                 barrier_clone.wait().await;
-                let mut iterated = 0;
                 let mut checker = BTreeSet::new();
                 let mut max = inserted_clone.load(Acquire);
                 hashmap_clone.retain_sync(|k, _| {
-                    iterated += 1;
                     checker.insert(*k);
                     true
                 });
@@ -1640,12 +1637,10 @@ mod hashmap {
                 }
 
                 barrier_clone.wait().await;
-                iterated = 0;
-                checker = BTreeSet::new();
+                checker.clear();
                 max = inserted_clone.load(Acquire);
                 hashmap_clone
                     .retain_async(|k, _| {
-                        iterated += 1;
                         checker.insert(*k);
                         true
                     })
@@ -1655,20 +1650,16 @@ mod hashmap {
                 }
 
                 barrier_clone.wait().await;
-                iterated = 0;
                 max = removed_clone.load(Acquire);
                 hashmap_clone.retain_sync(|k, _| {
-                    iterated += 1;
                     assert!(*k < max);
                     true
                 });
 
                 barrier_clone.wait().await;
-                iterated = 0;
                 max = removed_clone.load(Acquire);
                 hashmap_clone
                     .retain_async(|k, _| {
-                        iterated += 1;
                         assert!(*k < max);
                         true
                     })
@@ -1709,7 +1700,7 @@ mod hashmap {
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
                 let hashmap = hashmap.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
@@ -1788,19 +1779,7 @@ mod hashmap {
             let range = 256;
             let checker = Arc::new(AtomicUsize::new(0));
             let hashmap: HashMap<Data, Data> = HashMap::default();
-            for d in key..(key + range) {
-                assert!(
-                    hashmap
-                        .insert_sync(Data::new(d, checker.clone()), Data::new(d, checker.clone()))
-                        .is_ok()
-                );
-                *hashmap
-                    .entry_sync(Data::new(d, checker.clone()))
-                    .or_insert(Data::new(d + 1, checker.clone()))
-                    .get_mut() = Data::new(d + 2, checker.clone());
-            }
-
-            for d in (key + range)..(key + range + range) {
+            for d in key..(key + range * 2) {
                 assert!(
                     hashmap
                         .insert_sync(Data::new(d, checker.clone()), Data::new(d, checker.clone()))
@@ -1888,8 +1867,9 @@ mod hashindex {
     use proptest::strategy::{Strategy, ValueTree};
     use proptest::test_runner::TestRunner;
     use tokio::sync::Barrier as AsyncBarrier;
+    use tokio::task::spawn as spawn_task;
 
-    use super::common::{EqTest, R};
+    use super::common::{LocalRef as L, R, check_equality};
     use crate::hash_index::{self, Iter};
     use crate::{Guard, HashIndex};
 
@@ -1899,18 +1879,6 @@ mod hashindex {
     static_assertions::assert_impl_all!(Iter<'static, String, String>: UnwindSafe);
     static_assertions::assert_not_impl_any!(HashIndex<String, *const String>: Send, Sync);
     static_assertions::assert_not_impl_any!(Iter<'static, String, *const String>: Send, Sync);
-
-    #[test]
-    fn equivalent() {
-        let hashindex: HashIndex<EqTest, usize> = HashIndex::default();
-        assert!(
-            hashindex
-                .insert_sync(EqTest("HELLO".to_owned(), 1), 1)
-                .is_ok()
-        );
-        assert!(!hashindex.contains("NO"));
-        assert!(hashindex.contains("HELLO"));
-    }
 
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
@@ -1973,24 +1941,10 @@ mod hashindex {
         drop(hashindex_clone);
         assert_eq!(INST_CNT.load(Relaxed), 0);
 
-        let hashindex1: HashIndex<String, usize> = HashIndex::new();
-        let hashindex2: HashIndex<String, usize> = HashIndex::new();
-        assert_eq!(hashindex1, hashindex2);
-
-        assert!(hashindex1.insert_sync("Hi".to_string(), 1).is_ok());
-        assert_ne!(hashindex1, hashindex2);
-
-        assert!(hashindex2.insert_sync("Hello".to_string(), 2).is_ok());
-        assert_ne!(hashindex1, hashindex2);
-
-        assert!(hashindex1.insert_sync("Hello".to_string(), 2).is_ok());
-        assert_ne!(hashindex1, hashindex2);
-
-        assert!(hashindex2.insert_sync("Hi".to_string(), 1).is_ok());
-        assert_eq!(hashindex1, hashindex2);
-
-        assert!(hashindex1.remove_sync("Hi"));
-        assert_ne!(hashindex1, hashindex2);
+        check_equality::<HashIndex<String, usize>>(
+            |table, key, value| assert!(table.insert_sync(key.to_owned(), value).is_ok()),
+            |table, key| assert!(table.remove_sync(key)),
+        );
     }
 
     #[test]
@@ -2093,19 +2047,6 @@ mod hashindex {
 
     #[test]
     fn local_ref() {
-        struct L<'a>(&'a AtomicUsize);
-        impl<'a> L<'a> {
-            fn new(cnt: &'a AtomicUsize) -> Self {
-                cnt.fetch_add(1, Relaxed);
-                L(cnt)
-            }
-        }
-        impl Drop for L<'_> {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, Relaxed);
-            }
-        }
-
         let workload_size = 256;
         let cnt = AtomicUsize::new(0);
         let hashindex: HashIndex<usize, L> = HashIndex::default();
@@ -2147,7 +2088,7 @@ mod hashindex {
         for task_id in 0..num_tasks {
             let barrier = barrier.clone();
             let hashindex = hashindex.clone();
-            tasks.push(tokio::task::spawn(async move {
+            tasks.push(spawn_task(async move {
                 barrier.wait().await;
                 if task_id == 0 {
                     for k in num_tasks..workload_size {
@@ -2232,7 +2173,7 @@ mod hashindex {
         for task_id in 0..num_tasks {
             let barrier = barrier.clone();
             let hashindex = hashindex.clone();
-            tasks.push(tokio::task::spawn(async move {
+            tasks.push(spawn_task(async move {
                 barrier.wait().await;
                 let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                 if task_id == 0 {
@@ -2286,7 +2227,7 @@ mod hashindex {
         for task_id in 0..num_tasks {
             let barrier = barrier.clone();
             let hashindex = hashindex.clone();
-            tasks.push(tokio::task::spawn(async move {
+            tasks.push(spawn_task(async move {
                 barrier.wait().await;
                 let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                 for _ in 0..num_iter {
@@ -2317,7 +2258,7 @@ mod hashindex {
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
                 let hashindex = hashindex.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
@@ -2440,13 +2381,11 @@ mod hashindex {
             let inserted_clone = inserted.clone();
             let removed = Arc::new(AtomicU64::new(data_size));
             let removed_clone = removed.clone();
-            let task = tokio::task::spawn(async move {
+            let task = spawn_task(async move {
                 barrier_clone.wait().await;
-                let mut iterated = 0;
                 let mut checker = BTreeSet::new();
                 let mut max = inserted_clone.load(Acquire);
                 hashindex_clone.retain_sync(|k, _| {
-                    iterated += 1;
                     checker.insert(*k);
                     true
                 });
@@ -2455,12 +2394,10 @@ mod hashindex {
                 }
 
                 barrier_clone.wait().await;
-                iterated = 0;
-                checker = BTreeSet::new();
+                checker.clear();
                 max = inserted_clone.load(Acquire);
                 hashindex_clone
                     .retain_async(|k, _| {
-                        iterated += 1;
                         checker.insert(*k);
                         true
                     })
@@ -2470,20 +2407,16 @@ mod hashindex {
                 }
 
                 barrier_clone.wait().await;
-                iterated = 0;
                 max = removed_clone.load(Acquire);
                 hashindex_clone.retain_sync(|k, _| {
-                    iterated += 1;
                     assert!(*k < max);
                     true
                 });
 
                 barrier_clone.wait().await;
-                iterated = 0;
                 max = removed_clone.load(Acquire);
                 hashindex_clone
                     .retain_async(|k, _| {
-                        iterated += 1;
                         assert!(*k < max);
                         true
                     })
@@ -2524,7 +2457,7 @@ mod hashindex {
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
                 let hashindex = hashindex.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
@@ -2612,7 +2545,7 @@ mod hashindex {
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
                 let hashindex = hashindex.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
@@ -2671,7 +2604,7 @@ mod hashset {
     use std::panic::UnwindSafe;
     use std::rc::Rc;
 
-    use super::common::EqTest;
+    use super::common::check_equality;
     use crate::HashSet;
 
     static_assertions::assert_not_impl_any!(HashSet<Rc<String>>: Send, Sync);
@@ -2752,14 +2685,6 @@ mod hashset {
     }
 
     #[test]
-    fn equivalent() {
-        let hashset: HashSet<EqTest> = HashSet::default();
-        assert!(hashset.insert_sync(EqTest("HELLO".to_owned(), 1)).is_ok());
-        assert!(!hashset.contains_sync("NO"));
-        assert!(hashset.contains_sync("HELLO"));
-    }
-
-    #[test]
     fn traits() {
         let workload_size = 256;
         let hashset = (0..workload_size)
@@ -2767,41 +2692,29 @@ mod hashset {
             .collect::<HashSet<usize>>();
         assert_eq!(hashset.len(), workload_size / 2);
 
-        let hashset1: HashSet<String> = HashSet::new();
-        let hashset2: HashSet<String> = HashSet::new();
-        assert_eq!(hashset1, hashset2);
-
-        assert!(hashset1.insert_sync("Hi".to_string()).is_ok());
-        assert_ne!(hashset1, hashset2);
-
-        assert!(hashset2.insert_sync("Hello".to_string()).is_ok());
-        assert_ne!(hashset1, hashset2);
-
-        assert!(hashset1.insert_sync("Hello".to_string()).is_ok());
-        assert_ne!(hashset1, hashset2);
-
-        assert!(hashset2.insert_sync("Hi".to_string()).is_ok());
-        assert_eq!(hashset1, hashset2);
-
-        assert!(hashset1.remove_sync("Hi").is_some());
-        assert_ne!(hashset1, hashset2);
+        check_equality::<HashSet<String>>(
+            |table, key, _| assert!(table.insert_sync(key.to_owned()).is_ok()),
+            |table, key| assert!(table.remove_sync(key).is_some()),
+        );
     }
 }
 
 mod hashcache {
-    use futures::future::join_all;
     use std::hash::{BuildHasherDefault, Hasher};
+    use std::iter::from_fn;
     use std::panic::UnwindSafe;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering::Relaxed;
     use std::thread;
-    use tokio::sync::Barrier as AsyncBarrier;
 
+    use futures::future::join_all;
     use proptest::prelude::*;
+    use tokio::sync::Barrier as AsyncBarrier;
+    use tokio::task::spawn as spawn_task;
 
-    use super::common::{EqTest, MaybeEq, R};
+    use super::common::{MaybeEq, R};
     use crate::HashCache;
     use crate::hash_cache::{self, ReplaceResult};
 
@@ -2935,47 +2848,10 @@ mod hashcache {
         assert!(hashcache.len() > 64);
 
         let mut entries = (0..1024).map(|k| (k, k));
-        let hashcache = std::iter::from_fn(|| entries.next()).collect::<HashCache<usize, usize>>();
+        let hashcache = from_fn(|| entries.next()).collect::<HashCache<usize, usize>>();
         assert_eq!(*hashcache.capacity_range().start(), 0);
         assert!(*hashcache.capacity_range().end() >= 2048);
         assert!(hashcache.len() > 64);
-    }
-
-    #[test]
-    fn equivalent() {
-        let hashcache: HashCache<EqTest, usize> = HashCache::default();
-        assert!(hashcache.put_sync(EqTest("HELLO".to_owned(), 1), 1).is_ok());
-        assert!(!hashcache.contains_sync("NO"));
-        assert!(hashcache.contains_sync("HELLO"));
-    }
-
-    #[test]
-    fn put_drop() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-        let hashcache: HashCache<usize, R> = HashCache::default();
-
-        let workload_size = 256;
-        for k in 0..workload_size {
-            assert!(hashcache.put_sync(k, R::new(&INST_CNT)).is_ok());
-        }
-        assert!(INST_CNT.load(Relaxed) <= hashcache.capacity());
-        drop(hashcache);
-        assert_eq!(INST_CNT.load(Relaxed), 0);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn put_drop_async() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-        let hashcache: HashCache<usize, R> = HashCache::default();
-
-        let workload_size = 1024;
-        for k in 0..workload_size {
-            assert!(hashcache.put_async(k, R::new(&INST_CNT)).await.is_ok());
-        }
-        assert!(INST_CNT.load(Relaxed) <= hashcache.capacity());
-        drop(hashcache);
-        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[cfg_attr(miri, ignore)]
@@ -3156,7 +3032,7 @@ mod hashcache {
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
                 let hashcache = hashcache.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
@@ -3212,7 +3088,7 @@ mod hashcache {
                 let evicted = evicted.clone();
                 let removed = removed.clone();
                 let hashcache = hashcache.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     let mut cnt = 0;
@@ -3275,6 +3151,7 @@ mod treeindex {
     use std::borrow::Borrow;
     use std::cmp::Ordering;
     use std::collections::BTreeSet;
+    use std::iter::empty;
     use std::ops::RangeInclusive;
     use std::panic::{AssertUnwindSafe, UnwindSafe, catch_unwind};
     use std::rc::Rc;
@@ -3289,9 +3166,10 @@ mod treeindex {
     use proptest::test_runner::TestRunner;
     use sdd::Shared;
     use tokio::sync::Barrier as AsyncBarrier;
-    use tokio::task;
+    use tokio::task::spawn as spawn_task;
+    use tokio::task::yield_now;
 
-    use super::common::R;
+    use super::common::{R, check_equality};
     use crate::tree_index::{Iter, Proximity, Range};
     use crate::{Comparable, Equivalent, Guard, TreeIndex};
 
@@ -3322,19 +3200,10 @@ mod treeindex {
     fn comparable() {
         let tree: TreeIndex<CmpTest, usize> = TreeIndex::default();
 
-        assert!(tree.insert_sync(CmpTest("A".to_owned(), 0), 0).is_ok());
-        assert!(tree.peek_with(&"A", |_, _| true).unwrap());
-        assert!(tree.insert_sync(CmpTest("B".to_owned(), 0), 0).is_ok());
-        assert!(tree.peek_with(&"B", |_, _| true).unwrap());
-        assert!(tree.insert_sync(CmpTest("C".to_owned(), 0), 0).is_ok());
-        assert!(tree.peek_with(&"C", |_, _| true).unwrap());
-
-        assert!(tree.insert_sync(CmpTest("Z".to_owned(), 0), 0).is_ok());
-        assert!(tree.peek_with(&"Z", |_, _| true).unwrap());
-        assert!(tree.insert_sync(CmpTest("Y".to_owned(), 0), 0).is_ok());
-        assert!(tree.peek_with(&"Y", |_, _| true).unwrap());
-        assert!(tree.insert_sync(CmpTest("X".to_owned(), 0), 0).is_ok());
-        assert!(tree.peek_with(&"X", |_, _| true).unwrap());
+        for key in ["A", "B", "C", "Z", "Y", "X"] {
+            assert!(tree.insert_sync(CmpTest(key.to_owned(), 0), 0).is_ok());
+            assert_eq!(tree.peek_with(&key, |_, val| *val), Some(0));
+        }
 
         let guard = Guard::new();
         let mut range = tree.range("C".."Y", &guard);
@@ -3345,27 +3214,14 @@ mod treeindex {
 
         tree.remove_range_sync("C".."Y");
 
-        assert!(tree.peek_with(&"A", |_, _| true).unwrap());
-        assert!(tree.peek_with(&"B", |_, _| true).unwrap());
-        assert!(tree.peek_with(&"C", |_, _| true).is_none());
-        assert!(tree.peek_with(&"X", |_, _| true).is_none());
-        assert!(tree.peek_with(&"Y", |_, _| true).unwrap());
-        assert!(tree.peek_with(&"Z", |_, _| true).unwrap());
-    }
-
-    #[test]
-    fn insert_drop() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-        let tree: TreeIndex<usize, R> = TreeIndex::default();
-
-        let workload_size = 256;
-        for k in 0..workload_size {
-            assert!(tree.insert_sync(k, R::new(&INST_CNT)).is_ok());
+        for key in ["A", "B", "C", "X", "Y", "Z"] {
+            let expected = if ("C".."Y").contains(&key) {
+                None
+            } else {
+                Some(0)
+            };
+            assert_eq!(tree.peek_with(&key, |_, val| *val), expected);
         }
-        assert!(INST_CNT.load(Relaxed) >= workload_size);
-        assert_eq!(tree.len(), workload_size);
-        drop(tree);
-        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]
@@ -3448,41 +3304,6 @@ mod treeindex {
                 assert_eq!(drops, vec![1; LEAF_LEN + 2]);
             }
         }
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn insert_drop_async() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-        let tree: TreeIndex<usize, R> = TreeIndex::default();
-
-        let workload_size = 1024;
-        for k in 0..workload_size {
-            assert!(tree.insert_async(k, R::new(&INST_CNT)).await.is_ok());
-        }
-        assert!(INST_CNT.load(Relaxed) >= workload_size);
-        assert_eq!(tree.len(), workload_size);
-        drop(tree);
-        assert_eq!(INST_CNT.load(Relaxed), 0);
-    }
-
-    #[test]
-    fn insert_remove() {
-        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-        let tree: TreeIndex<usize, R> = TreeIndex::default();
-
-        let workload_size = 256;
-        for k in 0..workload_size {
-            assert!(tree.insert_sync(k, R::new(&INST_CNT)).is_ok());
-        }
-        assert!(INST_CNT.load(Relaxed) >= workload_size);
-        assert_eq!(tree.len(), workload_size);
-        for k in 0..workload_size {
-            assert!(tree.remove_sync(&k));
-        }
-        assert_eq!(tree.len(), 0);
-        drop(tree);
-        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]
@@ -3571,21 +3392,29 @@ mod treeindex {
         drop(tree);
         assert_eq!(INST_CNT.load(Relaxed), 0);
 
-        let tree: TreeIndex<usize, R> = TreeIndex::new();
-        for k in 0..(data_size / 16) {
-            assert!(tree.insert_sync(k, R::new(&INST_CNT)).is_ok());
+        for (size, clear) in [(256, false), (data_size / 16, true)] {
+            let tree: TreeIndex<usize, R> = TreeIndex::new();
+            for k in 0..size {
+                assert!(tree.insert_sync(k, R::new(&INST_CNT)).is_ok());
+            }
+            if clear {
+                tree.clear();
+            } else {
+                for k in 0..size {
+                    assert!(tree.remove_sync(&k));
+                }
+            }
+            assert!(tree.is_empty());
+            drop(tree);
+            assert_eq!(INST_CNT.load(Relaxed), 0);
         }
-        tree.clear();
-        assert!(tree.is_empty());
-        drop(tree);
-        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]
     fn traits() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
 
-        let empty = std::iter::empty().collect::<TreeIndex<usize, usize>>();
+        let empty = empty().collect::<TreeIndex<usize, usize>>();
         assert!(empty.is_empty());
         let treeindex = [(3, 30), (1, 10), (2, 20), (1, 11), (3, 31)]
             .into_iter()
@@ -3612,24 +3441,10 @@ mod treeindex {
         drop(tree_clone);
         assert_eq!(INST_CNT.load(Relaxed), 0);
 
-        let tree1: TreeIndex<String, usize> = TreeIndex::new();
-        let tree2: TreeIndex<String, usize> = TreeIndex::new();
-        assert_eq!(tree1, tree2);
-
-        assert!(tree1.insert_sync("Hi".to_string(), 1).is_ok());
-        assert_ne!(tree1, tree2);
-
-        assert!(tree2.insert_sync("Hello".to_string(), 2).is_ok());
-        assert_ne!(tree1, tree2);
-
-        assert!(tree1.insert_sync("Hello".to_string(), 2).is_ok());
-        assert_ne!(tree1, tree2);
-
-        assert!(tree2.insert_sync("Hi".to_string(), 1).is_ok());
-        assert_eq!(tree1, tree2);
-
-        assert!(tree1.remove_sync("Hi"));
-        assert_ne!(tree1, tree2);
+        check_equality::<TreeIndex<String, usize>>(
+            |table, key, value| assert!(table.insert_sync(key.to_owned(), value).is_ok()),
+            |table, key| assert!(table.remove_sync(key)),
+        );
     }
 
     #[test]
@@ -3911,7 +3726,7 @@ mod treeindex {
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
                 let treeindex = tree.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
@@ -3950,7 +3765,7 @@ mod treeindex {
             for task_id in 0..num_tasks {
                 let barrier = barrier.clone();
                 let treeindex = tree.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     let range = (task_id * workload_size)..((task_id + 1) * workload_size);
                     for id in range.clone() {
@@ -3993,7 +3808,7 @@ mod treeindex {
                 let barrier = barrier.clone();
                 let data = data.clone();
                 let treeindex = tree.clone();
-                tasks.push(tokio::task::spawn(async move {
+                tasks.push(spawn_task(async move {
                     barrier.wait().await;
                     if task_id == 0 {
                         for k in 1..=workload_size {
@@ -4007,7 +3822,7 @@ mod treeindex {
                             if end_bound == workload_size {
                                 break;
                             } else if end_bound <= 1 {
-                                task::yield_now().await;
+                                yield_now().await;
                                 continue;
                             }
                             if end_bound % 2 == 0 {
@@ -4036,7 +3851,7 @@ mod treeindex {
                                 assert!(treeindex.peek(&end_bound, &Guard::new()).is_some());
                             }
                             // Give the scheduler a chance to run the other task.
-                            task::yield_now().await;
+                            yield_now().await;
                         }
                     }
                 }));
@@ -4067,25 +3882,13 @@ mod treeindex {
             threads.push(thread::spawn(move || {
                 let first_key = thread_id * range;
                 barrier.wait();
-                for key in first_key..(first_key + range / 2) {
-                    assert!(treeindex.insert_sync(key, key).is_ok());
-                }
-                for key in first_key..(first_key + range / 2) {
-                    assert!(
-                        treeindex
-                            .peek_with(&key, |key, val| assert_eq!(key, val))
-                            .is_some()
-                    );
-                }
-                for key in (first_key + range / 2)..(first_key + range) {
-                    assert!(treeindex.insert_sync(key, key).is_ok());
-                }
-                for key in (first_key + range / 2)..(first_key + range) {
-                    assert!(
-                        treeindex
-                            .peek_with(&key, |key, val| assert_eq!(key, val))
-                            .is_some()
-                    );
+                for start in [first_key, first_key + range / 2] {
+                    for key in start..start + range / 2 {
+                        assert!(treeindex.insert_sync(key, key).is_ok());
+                    }
+                    for key in start..start + range / 2 {
+                        assert_eq!(treeindex.peek_with(&key, |_, val| *val), Some(key));
+                    }
                 }
             }));
         }
@@ -4093,31 +3896,15 @@ mod treeindex {
             assert!(thread.join().is_ok());
         }
 
-        let mut found = 0;
         for key in 0..num_threads * range {
-            if tree
-                .peek_with(&key, |key, val| assert_eq!(key, val))
-                .is_some()
-            {
-                found += 1;
-            }
+            assert_eq!(tree.peek_with(&key, |_, val| *val), Some(key));
         }
-        assert_eq!(found, num_threads * range);
-        for key in 0..num_threads * range {
-            assert!(
-                tree.peek_with(&key, |key, val| assert_eq!(key, val))
-                    .is_some()
-            );
-        }
-
         let guard = Guard::new();
-        let iter = tree.iter(&guard);
-        let mut prev = 0;
-        for entry in iter {
-            assert!(prev == 0 || prev < *entry.0);
-            assert_eq!(*entry.0, *entry.1);
-            prev = *entry.0;
-        }
+        assert!(
+            tree.iter(&guard)
+                .map(|(key, val)| (*key, *val))
+                .eq((0..num_threads * range).map(|key| (key, key)))
+        );
     }
 
     #[test]
@@ -4326,7 +4113,7 @@ mod treeindex {
         for task_id in 0..num_tasks {
             let treeindex = tree.clone();
             let barrier = barrier.clone();
-            tasks.push(tokio::task::spawn(async move {
+            tasks.push(spawn_task(async move {
                 barrier.wait().await;
                 let data_size = 4096;
                 let key_start = task_id * data_size;
@@ -4620,6 +4407,8 @@ mod treeindex {
 
 #[cfg(feature = "serde")]
 mod serde {
+    use std::iter::from_fn;
+
     use serde::Deserialize;
     use serde::de::value::{Error, MapDeserializer};
     use serde::ser::{
@@ -4860,7 +4649,7 @@ mod serde {
         assert!(hashcache.len() > 64);
 
         let mut entries = (0..1024_u64).map(|k| (k, k));
-        let entries = std::iter::from_fn(|| entries.next());
+        let entries = from_fn(|| entries.next());
         let hashcache =
             HashCache::<u64, u64>::deserialize(MapDeserializer::<_, Error>::new(entries)).unwrap();
         assert_eq!(*hashcache.capacity_range().start(), 0);

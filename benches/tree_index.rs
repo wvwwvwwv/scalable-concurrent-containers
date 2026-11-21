@@ -1,16 +1,18 @@
+use std::hint::black_box;
+use std::time::Instant;
+
 use criterion::async_executor::FuturesExecutor;
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use scc::{Guard, TreeIndex};
-use std::{hint::black_box, time::Instant};
 
 const KEYS: u64 = 4096;
 
 fn populated_tree() -> TreeIndex<u64, u64> {
-    let tree = TreeIndex::default();
+    let treeindex = TreeIndex::default();
     for key in 0..KEYS {
-        assert!(tree.insert_sync(key, key).is_ok());
+        assert!(treeindex.insert_sync(key, key).is_ok());
     }
-    tree
+    treeindex
 }
 
 fn insert_async(c: &mut Criterion) {
@@ -83,25 +85,28 @@ fn iter(c: &mut Criterion) {
     group.finish();
 }
 
+fn validate_range(tree: &TreeIndex<u64, u64>, length: u64) {
+    let guard = Guard::new();
+    for lower in [0, KEYS - length] {
+        let expected: Vec<_> = (lower..lower + length).collect();
+        let forward: Vec<_> = tree
+            .range(lower..lower + length, &guard)
+            .map(|(key, _)| *key)
+            .collect();
+        assert_eq!(forward, expected);
+        let mut backward = tree.range(lower..lower + length, &guard);
+        for key in expected.iter().rev() {
+            assert_eq!(backward.next_back().map(|(key, _)| *key), Some(*key));
+        }
+        assert!(backward.next_back().is_none());
+    }
+}
+
 fn range(c: &mut Criterion) {
     let treeindex = populated_tree();
     let mut group = c.benchmark_group("TreeIndex: range");
     for length in [1_u64, 64] {
-        let guard = Guard::new();
-        for lower in [0, KEYS - length] {
-            let expected: Vec<_> = (lower..lower + length).collect();
-            let forward: Vec<_> = treeindex
-                .range(lower..lower + length, &guard)
-                .map(|(key, _)| *key)
-                .collect();
-            assert_eq!(forward, expected);
-            let mut backward = treeindex.range(lower..lower + length, &guard);
-            for key in expected.iter().rev() {
-                assert_eq!(backward.next_back().map(|(key, _)| *key), Some(*key));
-            }
-            assert!(backward.next_back().is_none());
-        }
-        drop(guard);
+        validate_range(&treeindex, length);
         group.throughput(Throughput::Elements(length));
         group.bench_function(format!("{length} results"), |b| {
             b.iter_custom(|iters| {
@@ -125,21 +130,7 @@ fn range_rev(c: &mut Criterion) {
     let treeindex = populated_tree();
     let mut group = c.benchmark_group("TreeIndex: range, rev");
     for length in [1_u64, 64] {
-        let guard = Guard::new();
-        for lower in [0, KEYS - length] {
-            let expected: Vec<_> = (lower..lower + length).collect();
-            let forward: Vec<_> = treeindex
-                .range(lower..lower + length, &guard)
-                .map(|(key, _)| *key)
-                .collect();
-            assert_eq!(forward, expected);
-            let mut backward = treeindex.range(lower..lower + length, &guard);
-            for key in expected.iter().rev() {
-                assert_eq!(backward.next_back().map(|(key, _)| *key), Some(*key));
-            }
-            assert!(backward.next_back().is_none());
-        }
-        drop(guard);
+        validate_range(&treeindex, length);
         group.throughput(Throughput::Elements(length));
         group.bench_function(format!("{length} results"), |b| {
             b.iter_custom(|iters| {

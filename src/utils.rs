@@ -1,7 +1,8 @@
+use std::any::type_name;
 use std::cell::UnsafeCell;
 use std::future::Future;
 use std::hint::unreachable_unchecked;
-use std::mem::needs_drop;
+use std::mem::{needs_drop, transmute};
 use std::pin::{Pin, pin};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering;
@@ -10,7 +11,6 @@ use std::task::{Context, Poll};
 use saa::lock::Mode;
 use saa::{Lock, Pager, TryLockError};
 use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
-use std::any::type_name;
 
 use crate::Guard;
 
@@ -272,9 +272,7 @@ impl Default for AsyncPager {
     #[inline]
     fn default() -> Self {
         Self {
-            pager: unsafe {
-                std::mem::transmute::<Pager<'_, Lock>, Pager<'static, Lock>>(Pager::default())
-            },
+            pager: unsafe { transmute::<Pager<'_, Lock>, Pager<'static, Lock>>(Pager::default()) },
         }
     }
 }
@@ -284,7 +282,7 @@ impl LockPager for Pin<&mut AsyncPager> {
     fn try_wait<const READ: bool>(&mut self, lock: &Lock) -> bool {
         let this = unsafe { ptr::read(self) };
         let mut pinned_pager = unsafe {
-            let pager_ref = std::mem::transmute::<&mut Pager<'static, Lock>, &mut Pager<Lock>>(
+            let pager_ref = transmute::<&mut Pager<'static, Lock>, &mut Pager<Lock>>(
                 &mut this.get_unchecked_mut().pager,
             );
             Pin::new_unchecked(pager_ref)

@@ -39,6 +39,7 @@ Resizing of a [`HashMap`](#hashmap) is entirely non-blocking and lock-free; resi
 Inserted entries can be updated, read, and removed synchronously or asynchronously.
 
 ```rust
+use futures::executor::block_on;
 use scc::HashMap;
 
 let hashmap: HashMap<u64, u32> = HashMap::default();
@@ -53,8 +54,15 @@ assert_eq!(hashmap.remove_sync(&1).unwrap(), (1, 3));
 hashmap.entry_sync(7).or_insert(17);
 assert_eq!(hashmap.read_sync(&7, |_, v| *v).unwrap(), 17);
 
-let future_insert = hashmap.insert_async(2, 1);
-let future_remove = hashmap.remove_async(&1);
+block_on(async {
+    assert_eq!(hashmap.insert_async(2, 1).await, Ok(()));
+    assert_eq!(hashmap.insert_async(2, 2).await, Err((2, 2)));
+    assert_eq!(hashmap.upsert_async(2, 3).await, Some(1));
+    assert_eq!(hashmap.update_async(&2, |_, v| { *v += 1; *v }).await, Some(4));
+    assert_eq!(hashmap.read_async(&2, |_, v| *v).await, Some(4));
+    assert_eq!(hashmap.remove_async(&2).await, Some((2, 4)));
+    assert_eq!(hashmap.remove_async(&2).await, None);
+});
 ```
 
 The `Entry` API of [`HashMap`](#hashmap) is helpful for complicated workflows.
@@ -74,6 +82,7 @@ assert_eq!(hashmap.read_sync(&4, |_, v| *v), Some(5));
 [`HashMap`](#hashmap) does not provide an [`Iterator`](https://doc.rust-lang.org/std/iter/trait.Iterator.html) since it is impossible to confine the lifetime of [`Iterator::Item`](https://doc.rust-lang.org/std/iter/trait.Iterator.html#associatedtype.Item) to the [Iterator](https://doc.rust-lang.org/std/iter/trait.Iterator.html). The limitation can be circumvented by relying on interior mutability, for example, letting the returned reference hold a lock. However, this may lead to a deadlock if not used correctly, and frequent acquisition of locks may impact performance. Therefore, [`Iterator`](https://doc.rust-lang.org/std/iter/trait.Iterator.html) is not implemented; instead, [`HashMap`](#hashmap) provides several methods to iterate over entries synchronously or asynchronously: `iter_{async|sync}`, `iter_mut_{async|sync}`, `retain_{async|sync}`, `begin_{async|sync}`, `OccupiedEntry::next_{async|sync}`, and `OccupiedEntry::remove_and_{async|sync}`.
 
 ```rust
+use futures::executor::block_on;
 use scc::HashMap;
 
 let hashmap: HashMap<u64, u32> = HashMap::default();
@@ -110,23 +119,31 @@ fn is_send<T: Send>(f: &T) -> bool {
 }
 
 // Asynchronous iteration over entries using `iter_async`.
+let mut scanned = 0;
 let future_scan = hashmap.iter_async(|k, v| {
-    println!("{k} {v}");
+    assert_eq!((*k, *v), (1, 2));
+    scanned += 1;
     true
 });
 assert!(is_send(&future_scan));
+assert!(block_on(future_scan));
+assert_eq!(scanned, 1);
 
 // Asynchronous iteration over entries using the `Entry` API.
+let mut visited = 0;
 let future_iter = async {
     let mut iter = hashmap.begin_async().await;
     while let Some(entry) = iter {
         // `OccupiedEntry` can be sent across awaits and threads.
         assert!(is_send(&entry));
         assert_eq!(*entry.key(), 1);
+        visited += 1;
         iter = entry.next_async().await;
     }
 };
 assert!(is_send(&future_iter));
+block_on(future_iter);
+assert_eq!(visited, 1);
 ```
 
 ## `HashSet`
@@ -138,6 +155,7 @@ assert!(is_send(&future_iter));
 [`HashSet`](#hashset) methods are identical to those of [`HashMap`](#hashmap) except that they do not receive a value argument, and some [`HashMap`](#hashmap) methods for value modification are not implemented for [`HashSet`](#hashset).
 
 ```rust
+use futures::executor::block_on;
 use scc::HashSet;
 
 let hashset: HashSet<u64> = HashSet::default();
@@ -146,8 +164,12 @@ assert!(hashset.read_sync(&1, |_| true).is_none());
 assert!(hashset.insert_sync(1).is_ok());
 assert!(hashset.read_sync(&1, |_| true).unwrap());
 
-let future_insert = hashset.insert_async(2);
-let future_remove = hashset.remove_async(&1);
+block_on(async {
+    assert_eq!(hashset.insert_async(2).await, Ok(()));
+    assert_eq!(hashset.read_async(&2, |k| *k).await, Some(2));
+    assert_eq!(hashset.remove_async(&1).await, Some(1));
+    assert!(!hashset.contains_async(&1).await);
+});
 ```
 
 ## `HashIndex`
@@ -166,6 +188,7 @@ The `peek` and `peek_with` methods are completely lock-free, whereas `read_async
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 
+use futures::executor::block_on;
 use scc::HashIndex;
 
 let hashindex: HashIndex<usize, AtomicUsize> = HashIndex::default();
@@ -180,8 +203,13 @@ assert_eq!(hashindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(1));
 assert_eq!(hashindex.read_sync(&1, |_, v| v.fetch_add(3, Relaxed)), Some(1));
 assert_eq!(hashindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(4));
 
-let future_insert = hashindex.insert_async(2, AtomicUsize::new(1));
-let future_remove = hashindex.remove_if_async(&1, |_| true);
+block_on(async {
+    assert!(hashindex.insert_async(2, AtomicUsize::new(1)).await.is_ok());
+    assert_eq!(hashindex.read_async(&2, |_, v| v.fetch_add(3, Relaxed)).await, Some(1));
+    assert_eq!(hashindex.peek_with(&2, |_, v| v.load(Relaxed)), Some(4));
+    assert!(hashindex.remove_if_async(&1, |v| v.load(Relaxed) == 4).await);
+    assert!(hashindex.peek_with(&1, |_, _| ()).is_none());
+});
 ```
 
 The `Entry` API of [`HashIndex`](#hashindex) can update an existing entry.
@@ -233,6 +261,7 @@ assert_eq!(iter.next(), None);
 The LRU entry in a bucket is evicted when a new entry is inserted and the bucket is full.
 
 ```rust
+use futures::executor::block_on;
 use scc::HashCache;
 
 let hashcache: HashCache<u64, u32> = HashCache::with_capacity(100, 2000);
@@ -249,6 +278,14 @@ assert!(hashcache.get_sync(&1).is_some());
 
 // An entry can be normally removed.
 assert_eq!(hashcache.remove_sync(&2).unwrap(), (2, 0));
+
+block_on(async {
+    assert_eq!(hashcache.put_async(2, 1).await, Ok(None));
+    assert_eq!(hashcache.read_async(&2, |_, v| *v).await, Some(1));
+    assert_eq!(hashcache.get_async(&2).await.unwrap().get(), &1);
+    assert_eq!(hashcache.remove_async(&2).await, Some((2, 1)));
+    assert!(!hashcache.contains_async(&2).await);
+});
 ```
 
 ## `TreeIndex`
@@ -271,6 +308,7 @@ Locks are acquired or awaited when internal nodes are split or truncated; howeve
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 
+use futures::executor::block_on;
 use scc::TreeIndex;
 
 let treeindex: TreeIndex<usize, AtomicUsize> = TreeIndex::new();
@@ -289,8 +327,13 @@ assert_eq!(treeindex.peek_with(&1, |_, v| v.load(Relaxed)), Some(5));
 // are dropped later.
 assert!(treeindex.remove_sync(&1));
 
-let future_insert = treeindex.insert_async(2, AtomicUsize::new(3));
-let future_remove = treeindex.remove_if_async(&1, |v| v.load(Relaxed) == 2);
+block_on(async {
+    assert!(treeindex.insert_async(2, AtomicUsize::new(3)).await.is_ok());
+    assert_eq!(treeindex.read_async(&2, |_, v| v.fetch_add(1, Relaxed)).await, Some(3));
+    assert!(!treeindex.remove_if_async(&2, |v| v.load(Relaxed) == 3).await);
+    assert!(treeindex.remove_if_async(&2, |v| v.load(Relaxed) == 4).await);
+    assert!(treeindex.peek_with(&2, |_, _| ()).is_none());
+});
 ```
 
 Entries can be scanned without acquiring any locks.

@@ -10,8 +10,6 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
-use bucket::{BUCKET_LEN, CACHE, EntryPtr, INDEX, LruList, Reader, RelocationState, Writer};
-use bucket_array::BucketArray;
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicUsize;
 use sdd::{AtomicRaw, Owned, RawPtr};
@@ -24,6 +22,8 @@ use super::utils::{
     yield_task,
 };
 use super::{Equivalent, Guard};
+use bucket::{BUCKET_LEN, CACHE, EntryPtr, INDEX, LruList, Reader, RelocationState, Writer};
+use bucket_array::BucketArray;
 
 /// `HashTable` defines common functions for hash table implementations.
 pub(super) trait HashTable<K, V, H, L: LruList, const TYPE: char>
@@ -1788,10 +1788,13 @@ mod tests {
     use std::sync::atomic::Ordering::Relaxed;
     use std::task::Poll;
 
-    use super::{HashTable, MAXIMUM_CAPACITY_LIMIT};
-    use crate::hash_table::bucket::{CACHE, DoublyLinkedList, INDEX, LruList, MAP, Writer};
-    use crate::{Guard, HashCache, HashIndex, HashMap};
+    use futures::executor::block_on;
+    use futures::poll;
     use static_assertions::const_assert_eq;
+
+    use super::bucket::{CACHE, DoublyLinkedList, INDEX, LruList, MAP, Writer};
+    use super::{HashTable, MAXIMUM_CAPACITY_LIMIT};
+    use crate::{Guard, HashCache, HashIndex, HashMap};
 
     const_assert_eq!(MAXIMUM_CAPACITY_LIMIT, 1_usize << (usize::BITS - 1));
 
@@ -1861,7 +1864,7 @@ mod tests {
 
     #[test]
     fn async_reader_slow_path_and_cancellation() {
-        futures::executor::block_on(async {
+        block_on(async {
             let map = HashMap::<usize, usize>::with_capacity(64);
             assert!(map.insert_sync(0, 7).is_ok());
             check_reader_slow::<_, _, (), MAP>(&map).await;
@@ -1884,10 +1887,10 @@ mod tests {
         let bucket = array.bucket(array.bucket_index(table.hash(&0_usize)));
         let writer = Writer::lock_sync(bucket).unwrap();
         let mut cancelled = Box::pin(table.reader_async(&0, |_, v| *v));
-        assert!(matches!(futures::poll!(&mut cancelled), Poll::Pending));
+        assert!(matches!(poll!(&mut cancelled), Poll::Pending));
         drop(cancelled);
         let mut waiting = Box::pin(table.reader_async(&0, |_, v| *v));
-        assert!(matches!(futures::poll!(&mut waiting), Poll::Pending));
+        assert!(matches!(poll!(&mut waiting), Poll::Pending));
         drop(writer);
         assert_eq!(waiting.await, Some(7));
         let writer = Writer::try_lock(bucket).unwrap().unwrap();

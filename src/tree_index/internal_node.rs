@@ -968,11 +968,15 @@ impl<K, V> Drop for Locker<'_, K, V> {
 #[cfg(not(feature = "loom"))]
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
 
+    use futures::future::join_all;
     use sdd::Owned;
-    use std::sync::{Arc, atomic::AtomicBool};
     use tokio::sync::Barrier;
+    use tokio::task::spawn;
+
+    use super::*;
 
     fn new_level_3_node() -> InternalNode<usize, usize> {
         InternalNode {
@@ -1077,7 +1081,7 @@ mod tests {
                 let private_collector_clone = private_collector.clone();
                 let barrier_clone = barrier.clone();
                 let internal_node_clone = internal_node.clone();
-                task_handles.push(tokio::task::spawn(async move {
+                task_handles.push(spawn(async move {
                     barrier_clone.wait().await;
                     let guard = Guard::new();
                     let mut max_key = None;
@@ -1158,7 +1162,7 @@ mod tests {
                 }));
             }
 
-            for r in futures::future::join_all(task_handles).await {
+            for r in join_all(task_handles).await {
                 assert!(r.is_ok());
             }
             assert!(
@@ -1194,7 +1198,7 @@ mod tests {
                     let barrier_clone = barrier.clone();
                     let internal_node_clone = internal_node.clone();
                     let inserted_clone = inserted.clone();
-                    task_handles.push(tokio::spawn(async move {
+                    task_handles.push(spawn(async move {
                         {
                             barrier_clone.wait().await;
                             let guard = Guard::new();
@@ -1268,7 +1272,7 @@ mod tests {
                         }
                     }));
                 }
-                for r in futures::future::join_all(task_handles).await {
+                for r in join_all(task_handles).await {
                     assert!(r.is_ok());
                 }
                 assert!((*inserted).load(Relaxed));

@@ -207,10 +207,15 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::TreeIndex;
     ///
-    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
-    /// let future_insert = treeindex.insert_async(1, 10);
+    /// block_on(async {
+    ///     let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///     assert_eq!(treeindex.insert_async(1, 10).await, Ok(()));
+    ///     assert_eq!(treeindex.insert_async(1, 11).await, Err((1, 11)));
+    ///     assert_eq!(treeindex.peek_with(&1, |_, v| *v), Some(10));
+    /// });
     /// ```
     #[inline]
     pub async fn insert_async(&self, mut key: K, mut val: V) -> Result<(), (K, V)> {
@@ -324,10 +329,17 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::TreeIndex;
     ///
-    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
-    /// let future_upsert = treeindex.upsert_async(1, 10);
+    /// block_on(async {
+    ///     let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///     treeindex.upsert_async(1, 10).await;
+    ///     assert_eq!(treeindex.peek_with(&1, |_, v| *v), Some(10));
+    ///     treeindex.upsert_async(1, 11).await;
+    ///     assert_eq!(treeindex.peek_with(&1, |_, v| *v), Some(11));
+    ///     assert_eq!(treeindex.len(), 1);
+    /// });
     /// ```
     #[inline]
     pub async fn upsert_async(&self, mut key: K, mut val: V) {
@@ -439,10 +451,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::TreeIndex;
     ///
-    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
-    /// let future_remove = treeindex.remove_async(&1);
+    /// block_on(async {
+    ///     let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///     assert!(treeindex.insert_async(1, 10).await.is_ok());
+    ///     assert!(treeindex.remove_async(&1).await);
+    ///     assert!(!treeindex.remove_async(&1).await);
+    ///     assert!(treeindex.peek_with(&1, |_, _| ()).is_none());
+    /// });
     /// ```
     #[inline]
     pub fn remove_async<Q>(&self, key: &Q) -> impl Future<Output = bool>
@@ -487,10 +505,17 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::TreeIndex;
     ///
-    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
-    /// let future_remove = treeindex.remove_if_async(&1, |v| *v == 0);
+    /// block_on(async {
+    ///     let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///     assert!(treeindex.insert_async(1, 10).await.is_ok());
+    ///     assert!(!treeindex.remove_if_async(&1, |v| *v == 0).await);
+    ///     assert_eq!(treeindex.peek_with(&1, |_, v| *v), Some(10));
+    ///     assert!(treeindex.remove_if_async(&1, |v| *v == 10).await);
+    ///     assert!(!treeindex.remove_if_async(&1, |_| true).await);
+    /// });
     /// ```
     #[inline]
     pub async fn remove_if_async<Q, F: FnMut(&V) -> bool>(&self, key: &Q, mut condition: F) -> bool
@@ -588,15 +613,22 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::TreeIndex;
     ///
-    /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
-    ///
-    /// for k in 2..8 {
-    ///     assert!(treeindex.insert_sync(k, 1).is_ok());
-    /// }
-    ///
-    /// let future_remove_range = treeindex.remove_range_async(3..8);
+    /// block_on(async {
+    ///     let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
+    ///     for k in 2..=8 {
+    ///         assert!(treeindex.insert_async(k, 1).await.is_ok());
+    ///     }
+    ///     treeindex.remove_range_async(3..8).await;
+    ///     assert_eq!(treeindex.len(), 2);
+    ///     assert_eq!(treeindex.peek_with(&2, |_, v| *v), Some(1));
+    ///     assert_eq!(treeindex.peek_with(&8, |_, v| *v), Some(1));
+    ///     for k in 3..8 {
+    ///         assert!(treeindex.peek_with(&k, |_, _| ()).is_none());
+    ///     }
+    /// });
     /// ```
     #[inline]
     pub async fn remove_range_async<Q, R: RangeBounds<Q>>(&self, range: R)
@@ -841,11 +873,16 @@ where
     /// # Examples
     ///
     /// ```
+    /// use futures::executor::block_on;
     /// use scc::TreeIndex;
     ///
     /// let treeindex: TreeIndex<u64, u32> = TreeIndex::new();
-    /// let future_insert = treeindex.insert_async(11, 17);
-    /// let future_read = treeindex.read_async(&11, |_, v| *v);
+    ///
+    /// block_on(async {
+    ///     assert_eq!(treeindex.read_async(&11, |_, v| *v).await, None);
+    ///     assert!(treeindex.insert_async(11, 17).await.is_ok());
+    ///     assert_eq!(treeindex.read_async(&11, |_, v| *v).await, Some(17));
+    /// });
     /// ```
     #[inline]
     pub async fn read_async<Q, R, F: FnOnce(&K, &V) -> R>(

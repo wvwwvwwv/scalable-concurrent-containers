@@ -1,6 +1,3 @@
-use criterion::async_executor::FuturesExecutor;
-use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
-use scc::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::hint::black_box;
 use std::sync::Barrier;
@@ -8,14 +5,25 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use criterion::async_executor::FuturesExecutor;
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
+use scc::HashMap;
+
 const KEYS: u64 = 16_384;
 
 fn populated_map() -> HashMap<u64, u64> {
-    let map = HashMap::with_capacity(KEYS as usize);
+    let hashmap = HashMap::with_capacity(KEYS as usize);
     for key in 0..KEYS {
-        assert!(map.insert_sync(key, key).is_ok());
+        assert!(hashmap.insert_sync(key, key).is_ok());
     }
-    map
+    hashmap
+}
+
+fn cleared_map() -> HashMap<u64, u64> {
+    let hashmap = populated_map();
+    hashmap.clear_sync();
+    assert!(hashmap.is_empty());
+    hashmap
 }
 
 fn insert_remove_single_async(c: &mut Criterion) {
@@ -73,12 +81,7 @@ fn insert_warmed_up_async(c: &mut Criterion) {
     group.throughput(Throughput::Elements(KEYS));
     group.bench_function("fixed batch", |b| {
         b.to_async(FuturesExecutor).iter_batched(
-            || {
-                let hashmap = populated_map();
-                hashmap.clear_sync();
-                assert!(hashmap.is_empty());
-                hashmap
-            },
+            cleared_map,
             async |hashmap| {
                 for key in 0..KEYS {
                     assert!(hashmap.insert_async(black_box(key), key).await.is_ok());
@@ -96,12 +99,7 @@ fn insert_warmed_up_sync(c: &mut Criterion) {
     group.throughput(Throughput::Elements(KEYS));
     group.bench_function("fixed batch", |b| {
         b.iter_batched(
-            || {
-                let hashmap = populated_map();
-                hashmap.clear_sync();
-                assert!(hashmap.is_empty());
-                hashmap
-            },
+            cleared_map,
             |hashmap| {
                 for key in 0..KEYS {
                     assert!(hashmap.insert_sync(black_box(key), key).is_ok());

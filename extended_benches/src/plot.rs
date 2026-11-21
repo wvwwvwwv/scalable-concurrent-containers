@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, error::Error, io, path::PathBuf, time::Duration};
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::io;
+use std::path::PathBuf;
+use std::time::Duration;
 
 use plotters::prelude::*;
 use structopt::StructOpt;

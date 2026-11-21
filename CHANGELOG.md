@@ -3,6 +3,10 @@
 
 ## Version 3
 
+## 3.9.2
+
+* Minor optimization.
+
 ## 3.9.1
 
 * Fix a data race between `HashIndex::peek*` and `hash_index::OccupiedEntry::update`.

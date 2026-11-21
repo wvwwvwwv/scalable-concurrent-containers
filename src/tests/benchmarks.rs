@@ -90,6 +90,7 @@ mod common {
         fn read_sync(&self, k: &K) -> bool;
         fn scan_sync(&self) -> usize;
         fn remove_sync(&self, k: &K) -> bool;
+        fn len(&self) -> usize;
     }
 
     impl<K, V, H> BenchmarkOperation<K, V, H> for HashMap<K, V, H>
@@ -146,6 +147,10 @@ mod common {
         fn remove_sync(&self, k: &K) -> bool {
             self.remove_sync(k).is_some()
         }
+        #[inline(always)]
+        fn len(&self) -> usize {
+            self.len()
+        }
     }
 
     impl<K, V, H> BenchmarkOperation<K, V, H> for HashIndex<K, V, H>
@@ -198,6 +203,10 @@ mod common {
         fn remove_sync(&self, k: &K) -> bool {
             self.remove_sync(k)
         }
+        #[inline(always)]
+        fn len(&self) -> usize {
+            self.len()
+        }
     }
 
     impl<K, V, H> BenchmarkOperation<K, V, H> for TreeIndex<K, V>
@@ -246,6 +255,40 @@ mod common {
         fn remove_sync(&self, k: &K) -> bool {
             self.remove_sync(k)
         }
+        #[inline(always)]
+        fn len(&self) -> usize {
+            self.len()
+        }
+    }
+
+    pub const FULL_SCALE_SIZE: usize = 1024 * 1024 * 16;
+    pub const FULL_SCALE_THREADS: &[usize] = &[1, 1, 1, 4, 4, 4, 16, 16, 16, 64, 64, 64];
+
+    pub fn phases(
+        size: usize,
+        workers: usize,
+    ) -> [(&'static str, Workload, usize, Option<usize>); 7] {
+        let workload = Workload::new(size);
+        let entries = size * workers;
+        [
+            ("insert-local", workload.insert_local(), 0, Some(entries)),
+            ("scan", workload.scan(), 0, None),
+            ("read-local", workload.read_local(), 0, None),
+            ("remove-local", workload.remove_local(), 0, Some(0)),
+            (
+                "insert-local-remote",
+                workload.insert_local().insert_remote(),
+                0,
+                Some(entries),
+            ),
+            ("mixed", workload.mixed(), entries, Some(entries)),
+            (
+                "remove-local-remote",
+                workload.remove_local().remove_remote(),
+                0,
+                Some(0),
+            ),
+        ]
     }
 
     pub trait ConvertFromUsize {
@@ -275,9 +318,13 @@ mod async_benchmarks {
     use std::sync::atomic::Ordering::Relaxed;
     use std::time::{Duration, Instant};
 
+    use futures::future::join_all;
     use tokio::sync::Barrier;
+    use tokio::task::spawn;
 
-    use super::common::{BenchmarkOperation, ConvertFromUsize, Workload};
+    use super::common::{
+        BenchmarkOperation, ConvertFromUsize, FULL_SCALE_SIZE, FULL_SCALE_THREADS, Workload, phases,
+    };
     use crate::{Guard, HashIndex, HashMap, TreeIndex};
 
     async fn perform<K, V, C>(
@@ -301,7 +348,7 @@ mod async_benchmarks {
             let barrier = barrier.clone();
             let container = container.clone();
             let total_ops = total_ops.clone();
-            task_handles.push(tokio::task::spawn(async move {
+            task_handles.push(spawn(async move {
                 let mut num_operations = 0;
                 barrier.wait().await;
                 if workload.scan {
@@ -362,7 +409,7 @@ mod async_benchmarks {
         barrier.wait().await;
         let end_time = Instant::now();
 
-        for r in futures::future::join_all(task_handles).await {
+        for r in join_all(task_handles).await {
             assert!(r.is_ok());
         }
 
@@ -372,150 +419,42 @@ mod async_benchmarks {
         )
     }
 
-    macro_rules! scenario {
-        ($n:ident, $c:expr, $s:expr, $t:expr) => {
-            let $n = $c;
-
-            // 1. insert-local
-            let insert = Workload::new($s).insert_local();
-            let (duration, total_ops) = perform($t, 0, &$n, insert).await;
-            println!(
-                "{}-insert-local-async: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-            assert_eq!($n.len(), $s * $t);
-
-            // 2. scan
-            let scan = Workload::new($s).scan();
-            let (duration, total_ops) = perform($t, 0, &$n, scan).await;
-            println!(
-                "{}-scan-async: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-
-            // 3. read-local
-            let read = Workload::new($s).read_local();
-            let (duration, total_ops) = perform($t, 0, &$n, read).await;
-            println!(
-                "{}-read-local-async: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-
-            // 4. remove-local
-            let remove = Workload::new($s).remove_local();
-            let (duration, total_ops) = perform($t, 0, &$n, remove).await;
-            println!(
-                "{}-remove-local-async: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-            assert_eq!($n.len(), 0);
-
-            // 5. insert-local-remote
-            let insert = Workload::new($s).insert_local().insert_remote();
-            let (duration, total_ops) = perform($t, 0, &$n, insert).await;
-            println!(
-                "{}-insert-local-remote-async: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-            assert_eq!($n.len(), $s * $t);
-
-            // 6. mixed
-            let mixed = Workload::new($s).mixed();
-            let (duration, total_ops) = perform($t, $s * $t, &$n, mixed).await;
-            println!(
-                "{}-mixed-async: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-            assert_eq!($n.len(), $s * $t);
-
-            // 7. remove-local-remote
-            let remove = Workload::new($s).remove_local().remove_remote();
-            let (duration, total_ops) = perform($t, 0, &$n, remove).await;
-            println!(
-                "{}-remove-local-remote-async: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-            assert_eq!($n.len(), 0);
-        };
-    }
-
-    async fn hashmap_benchmark<T>(workload_size: usize, num_tasks_list: Vec<usize>)
+    async fn benchmark<T, C>(name: &str, size: usize, workers: &[usize])
     where
         T: 'static + ConvertFromUsize + Clone + Hash + Ord + Send + Sync,
+        C: BenchmarkOperation<T, T, RandomState> + Default,
     {
-        for num_tasks in num_tasks_list {
-            scenario!(
-                hashmap,
-                Arc::new(HashMap::<T, T, RandomState>::default()),
-                workload_size,
-                num_tasks
-            );
+        for &num_tasks in workers {
+            let container = Arc::new(C::default());
+            for (phase, workload, start, expected_len) in phases(size, num_tasks) {
+                let (duration, total_ops) = perform(num_tasks, start, &container, workload).await;
+                println!("{name}-{phase}-async: {num_tasks}, {duration:?}, {total_ops}");
+                if let Some(expected) = expected_len {
+                    assert_eq!(container.len(), expected);
+                }
+            }
         }
     }
 
-    async fn hashindex_benchmark<T>(workload_size: usize, num_tasks_list: Vec<usize>)
+    async fn run<T>(size: usize, workers: &[usize])
     where
         T: 'static + ConvertFromUsize + Clone + Hash + Ord + Send + Sync,
     {
-        for num_tasks in num_tasks_list {
-            scenario!(
-                hashmap,
-                Arc::new(HashIndex::<T, T, RandomState>::default()),
-                workload_size,
-                num_tasks
-            );
-        }
-    }
-
-    async fn treeindex_benchmark<T>(workload_size: usize, num_tasks_list: Vec<usize>)
-    where
-        T: 'static + ConvertFromUsize + Clone + Hash + Ord + Send + Sync,
-    {
-        for num_tasks in num_tasks_list {
-            scenario!(
-                hashmap,
-                Arc::new(TreeIndex::<T, T>::default()),
-                workload_size,
-                num_tasks
-            );
-        }
+        benchmark::<T, HashMap<T, T>>("hashmap", size, workers).await;
+        benchmark::<T, HashIndex<T, T>>("hashindex", size, workers).await;
+        benchmark::<T, TreeIndex<T, T>>("treeindex", size, workers).await;
     }
 
     #[cfg_attr(miri, ignore)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
     async fn benchmarks_async() {
-        hashmap_benchmark::<usize>(65536, vec![4, 8]).await;
-        hashindex_benchmark::<usize>(65536, vec![4, 8]).await;
-        treeindex_benchmark::<usize>(65536, vec![4, 8]).await;
+        run::<usize>(65536, &[4, 8]).await;
     }
 
     #[ignore = "too long"]
     #[tokio::test(flavor = "multi_thread", worker_threads = 128)]
     async fn full_scale_benchmarks_async() {
-        hashmap_benchmark::<usize>(
-            1024 * 1024 * 16,
-            vec![1, 1, 1, 4, 4, 4, 16, 16, 16, 64, 64, 64],
-        )
-        .await;
-        println!("----");
-        hashindex_benchmark::<usize>(
-            1024 * 1024 * 16,
-            vec![1, 1, 1, 4, 4, 4, 16, 16, 16, 64, 64, 64],
-        )
-        .await;
-        println!("----");
-        treeindex_benchmark::<usize>(
-            1024 * 1024 * 16,
-            vec![1, 1, 1, 4, 4, 4, 16, 16, 16, 64, 64, 64],
-        )
-        .await;
+        run::<usize>(FULL_SCALE_SIZE, FULL_SCALE_THREADS).await;
     }
 }
 
@@ -528,7 +467,9 @@ mod sync_benchmarks {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::common::{BenchmarkOperation, ConvertFromUsize, Workload};
+    use super::common::{
+        BenchmarkOperation, ConvertFromUsize, FULL_SCALE_SIZE, FULL_SCALE_THREADS, Workload, phases,
+    };
     use crate::{Guard, HashIndex, HashMap, TreeIndex};
 
     fn perform<K, V, C>(
@@ -616,146 +557,41 @@ mod sync_benchmarks {
         )
     }
 
-    macro_rules! scenario {
-        ($n:ident, $c:expr, $s:expr, $t:expr) => {
-            let $n = $c;
-
-            // 1. insert-local
-            let insert = Workload::new($s).insert_local();
-            let (duration, total_ops) = perform($t, 0, &$n, insert);
-            println!(
-                "{}-insert-local-sync: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-            assert_eq!($n.len(), $s * $t);
-
-            // 2. scan
-            let scan = Workload::new($s).scan();
-            let (duration, total_ops) = perform($t, 0, &$n, scan);
-            println!(
-                "{}-scan-sync: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-
-            // 3. read-local
-            let read = Workload::new($s).read_local();
-            let (duration, total_ops) = perform($t, 0, &$n, read);
-            println!(
-                "{}-read-local-sync: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-
-            // 4. remove-local
-            let remove = Workload::new($s).remove_local();
-            let (duration, total_ops) = perform($t, 0, &$n, remove);
-            println!(
-                "{}-remove-local-sync: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-            assert_eq!($n.len(), 0);
-
-            // 5. insert-local-remote
-            let insert = Workload::new($s).insert_local().insert_remote();
-            let (duration, total_ops) = perform($t, 0, &$n, insert);
-            println!(
-                "{}-insert-local-remote-sync: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-            assert_eq!($n.len(), $s * $t);
-
-            // 6. mixed
-            let mixed = Workload::new($s).mixed();
-            let (duration, total_ops) = perform($t, $s * $t, &$n, mixed);
-            println!(
-                "{}-mixed-sync: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-            assert_eq!($n.len(), $s * $t);
-
-            // 7. remove-local-remote
-            let remove = Workload::new($s).remove_local().remove_remote();
-            let (duration, total_ops) = perform($t, 0, &$n, remove);
-            println!(
-                "{}-remove-local-remote-sync: {}, {duration:?}, {total_ops}",
-                stringify!($n),
-                $t
-            );
-            assert_eq!($n.len(), 0);
-        };
-    }
-
-    fn hashmap_benchmark<T>(workload_size: usize, num_threads: Vec<usize>)
+    fn benchmark<T, C>(name: &str, size: usize, workers: &[usize])
     where
-        T: 'static + ConvertFromUsize + Clone + Eq + Hash + Ord + Send + Sync,
+        T: 'static + ConvertFromUsize + Clone + Hash + Ord + Send + Sync,
+        C: BenchmarkOperation<T, T, RandomState> + Default,
     {
-        for num_threads in num_threads {
-            scenario!(
-                hashmap,
-                Arc::new(HashMap::<T, T, RandomState>::default()),
-                workload_size,
-                num_threads
-            );
+        for &num_threads in workers {
+            let container = Arc::new(C::default());
+            for (phase, workload, start, expected_len) in phases(size, num_threads) {
+                let (duration, total_ops) = perform(num_threads, start, &container, workload);
+                println!("{name}-{phase}-sync: {num_threads}, {duration:?}, {total_ops}");
+                if let Some(expected) = expected_len {
+                    assert_eq!(container.len(), expected);
+                }
+            }
         }
     }
 
-    fn hashindex_benchmark<T>(workload_size: usize, num_threads: Vec<usize>)
-    where
-        T: 'static + ConvertFromUsize + Clone + Eq + Hash + Ord + Send + Sync,
-    {
-        for num_threads in num_threads {
-            scenario!(
-                hashindex,
-                Arc::new(HashIndex::<T, T, RandomState>::default()),
-                workload_size,
-                num_threads
-            );
-        }
-    }
-
-    fn treeindex_benchmark<T>(workload_size: usize, num_threads: Vec<usize>)
+    fn run<T>(size: usize, workers: &[usize])
     where
         T: 'static + ConvertFromUsize + Clone + Hash + Ord + Send + Sync,
     {
-        for num_threads in num_threads {
-            scenario!(
-                treeindex,
-                Arc::new(TreeIndex::<T, T>::default()),
-                workload_size,
-                num_threads
-            );
-        }
+        benchmark::<T, HashMap<T, T>>("hashmap", size, workers);
+        benchmark::<T, HashIndex<T, T>>("hashindex", size, workers);
+        benchmark::<T, TreeIndex<T, T>>("treeindex", size, workers);
     }
 
     #[cfg_attr(miri, ignore)]
     #[test]
     fn benchmarks_sync() {
-        hashmap_benchmark::<usize>(65536, vec![4, 8]);
-        hashindex_benchmark::<usize>(65536, vec![4, 8]);
-        treeindex_benchmark::<usize>(65536, vec![4, 8]);
+        run::<usize>(65536, &[4, 8]);
     }
 
     #[ignore = "too long"]
     #[test]
     fn full_scale_benchmarks_sync() {
-        hashmap_benchmark::<usize>(
-            1024 * 1024 * 16,
-            vec![1, 1, 1, 4, 4, 4, 16, 16, 16, 64, 64, 64],
-        );
-        println!("----");
-        hashindex_benchmark::<usize>(
-            1024 * 1024 * 16,
-            vec![1, 1, 1, 4, 4, 4, 16, 16, 16, 64, 64, 64],
-        );
-        println!("----");
-        treeindex_benchmark::<usize>(
-            1024 * 1024 * 16,
-            vec![1, 1, 1, 4, 4, 4, 16, 16, 16, 64, 64, 64],
-        );
+        run::<usize>(FULL_SCALE_SIZE, FULL_SCALE_THREADS);
     }
 }

@@ -339,10 +339,14 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         self.len.store(self.len.load(Relaxed) - 1, Relaxed);
 
+        // The latest removal epoch covers the entire overflow chain.
+        let epoch_tag = Tag::try_from(u8::from(guard.epoch()) & 3).unwrap();
+        let link = self.metadata.link.load(Relaxed, guard).with_tag(epoch_tag);
+        self.metadata.link.store(link, Release);
         let partial_hash = if let Some(link) = link_ref(entry_ptr.link_ptr) {
-            link.metadata.mark_removed::<TYPE>(entry_ptr.pos, guard)
+            link.metadata.mark_removed::<TYPE>(entry_ptr.pos)
         } else {
-            self.metadata.mark_removed::<TYPE>(entry_ptr.pos, guard)
+            self.metadata.mark_removed::<TYPE>(entry_ptr.pos)
         };
 
         // `array_len` counts buckets, not slots: 2..=4 -> 1, 8..=16 -> 3, 32..=256 -> 7, and >=512
@@ -699,13 +703,20 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         let guard = Guard::new();
 
+        // The latest removal in the entire chain must be at least three epoch advances old.
+        let removed_epoch = u8::from(self.metadata.link.tag(Relaxed));
+        if u8::from(guard.epoch()) & 3 != removed_epoch.wrapping_sub(1) & 3 {
+            guard.set_has_garbage();
+            return self.metadata.occupied_bitmap.load(Relaxed);
+        }
+
         let mut link_ptr = self.metadata.load_link();
         while let Some(link) = link_ref(link_ptr) {
             let mut next_link_ptr = link.metadata.load_link();
             if next_link_ptr.is_null() {
                 while let Some(link) = link_ref(link_ptr) {
                     let prev_link_ptr = link.prev_link.load(Acquire);
-                    if Self::drop_unreachable_entries(&link.metadata, &link.data_block, &guard) == 0
+                    if Self::drop_unreachable_entries(&link.metadata, &link.data_block) == 0
                         && next_link_ptr.is_null()
                     {
                         debug_assert!(link.metadata.link.is_null(Relaxed));
@@ -729,27 +740,19 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             link_ptr = next_link_ptr;
         }
 
-        Self::drop_unreachable_entries(&self.metadata, data_block, &guard)
+        Self::drop_unreachable_entries(&self.metadata, data_block)
     }
 
     /// Drops unreachable entries.
     fn drop_unreachable_entries<const LEN: usize>(
         metadata: &Metadata<K, V, LEN>,
         data_block: &DataBlock<K, V, LEN>,
-        guard: &Guard,
     ) -> u32 {
         debug_assert_eq!(TYPE, INDEX);
 
         let mut dropped_bitmap = metadata.removed_bitmap.load(Relaxed);
         let occupied_bitmap = metadata.occupied_bitmap.load(Relaxed);
         if dropped_bitmap == 0 {
-            return occupied_bitmap;
-        }
-
-        // The latest removal must be at least three epoch advances old.
-        let removed_epoch = u8::from(metadata.link.tag(Relaxed));
-        if u8::from(guard.epoch()) & 3 != removed_epoch.wrapping_sub(1) & 3 {
-            guard.set_has_garbage();
             return occupied_bitmap;
         }
 
@@ -1480,16 +1483,13 @@ impl<K, V> RelocationState<K, V> {
 impl<K, V, const LEN: usize> Metadata<K, V, LEN> {
     /// Marks the entry removed.
     #[inline]
-    fn mark_removed<const TYPE: char>(&self, pos: u8, guard: &Guard) -> u8 {
+    fn mark_removed<const TYPE: char>(&self, pos: u8) -> u8 {
         debug_assert_eq!(TYPE, INDEX);
 
         let partial_hash = self.read_partial_hash::<INDEX>(pos);
         let removed = self.removed_bitmap.load(Relaxed);
         debug_assert_eq!(removed & (1_u32 << pos), 0);
 
-        let epoch_tag = Tag::try_from(u8::from(guard.epoch()) & 3).unwrap();
-        let link = self.link.load(Relaxed, guard).with_tag(epoch_tag);
-        self.link.store(link, Release);
         self.removed_bitmap.store(removed | (1_u32 << pos), Release);
         partial_hash
     }
@@ -1815,15 +1815,17 @@ fn match_partial_hash_avx2(ptr: *const u8, partial_hash: u8) -> u32 {
 #[cfg(not(feature = "loom"))]
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::sync::Arc;
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::atomic::{AtomicPtr, AtomicUsize};
     use std::thread;
 
+    use futures::future::join_all;
     use proptest::prelude::*;
     use tokio::sync::Barrier;
+    use tokio::task::spawn;
+
+    use super::*;
 
     #[cfg(not(miri))]
     static_assertions::assert_eq_size!(Bucket<String, String, (), MAP>, [u8; BUCKET_LEN * 2]);
@@ -2112,7 +2114,7 @@ mod tests {
             let data_block_clone = data_block.clone();
             let bucket_clone = bucket.clone();
             let data_ptr = AtomicPtr::new(&raw mut data);
-            task_handles.push(tokio::spawn(async move {
+            task_handles.push(spawn(async move {
                 barrier_clone.wait().await;
                 let partial_hash = (task_id % BUCKET_LEN).try_into().unwrap();
                 for i in 0..2048 {
@@ -2154,7 +2156,7 @@ mod tests {
                 }
             }));
         }
-        for r in futures::future::join_all(task_handles).await {
+        for r in join_all(task_handles).await {
             assert!(r.is_ok());
         }
 
@@ -2215,25 +2217,48 @@ mod tests {
         for raw in 0_u8..64 {
             for removed in [0, 1, valid, valid / 3, 1 << (LEN - 1), 0xDEAD_BEEF & valid] {
                 let drops = AtomicUsize::new(0);
-                let metadata = Metadata::<usize, Value<'_>, LEN> {
-                    occupied_bitmap: AtomicU32::default(),
-                    removed_bitmap: AtomicU32::default(),
-                    partial_hash_array: PartialHashArray([], UnsafeCell::new([0; LEN])),
-                    link: AtomicRaw::null(),
-                };
-                let data = DataBlock::<usize, Value<'_>, LEN>::new();
-                for pos in 0..LEN {
-                    data.write(pos, pos, Value(&drops));
-                    let pos = u8::try_from(pos).unwrap();
-                    metadata.update_partial_hash::<INDEX>(pos, raw.wrapping_add(pos));
+                let bucket = Bucket::<usize, Value<'_>, (), INDEX>::new();
+                let data = DataBlock::new();
+                let writer = Writer::lock_sync(&bucket).unwrap();
+                let offset = if LEN == BUCKET_LEN { 0 } else { BUCKET_LEN };
+                for pos in 0..offset + LEN {
+                    let mut entry = writer.insert(
+                        into_non_null(&data),
+                        u64::from(raw.wrapping_add(u8::try_from(pos).unwrap())),
+                        (pos, Value(&drops)),
+                    );
+                    if pos >= offset && removed & (1 << (pos - offset)) != 0 {
+                        let epoch_before = u8::from(guard.epoch()) & 3;
+                        writer.mark_removed(&mut entry, 2, &guard);
+                        let epoch_after = u8::from(guard.epoch()) & 3;
+                        let stored = u8::from(bucket.metadata.link.tag(Relaxed));
+                        assert!(stored == epoch_before || stored == epoch_after);
+                    }
                 }
-                let fingerprints = metadata.partial_hash_snapshot();
-                metadata.link.store(
-                    RawPtr::null().with_tag(Tag::try_from(raw & 3).unwrap()),
-                    Relaxed,
-                );
-                metadata.occupied_bitmap.store(valid, Relaxed);
-                metadata.removed_bitmap.store(removed, Relaxed);
+                let link_ptr = bucket.metadata.load_link();
+                let snapshot = || {
+                    if LEN == BUCKET_LEN {
+                        (
+                            bucket.metadata.occupied_bitmap.load(Relaxed),
+                            bucket.metadata.removed_bitmap.load(Relaxed),
+                            bucket.metadata.partial_hash_snapshot().to_vec(),
+                        )
+                    } else {
+                        let metadata = &link_ref(link_ptr).unwrap().metadata;
+                        assert_eq!(metadata.link.tag(Relaxed), Tag::None);
+                        (
+                            metadata.occupied_bitmap.load(Relaxed),
+                            metadata.removed_bitmap.load(Relaxed),
+                            metadata.partial_hash_snapshot().to_vec(),
+                        )
+                    }
+                };
+                let partial_hash_snapshot = snapshot().2;
+                let link = bucket.metadata.link.load(Relaxed, &guard);
+                bucket
+                    .metadata
+                    .link
+                    .store(link.with_tag(Tag::try_from(raw & 3).unwrap()), Release);
                 let expected = |epoch| {
                     if epoch & 3 == raw.wrapping_sub(1) & 3 {
                         removed
@@ -2242,21 +2267,16 @@ mod tests {
                     }
                 };
                 let epoch_before = u8::from(guard.epoch());
-                let occupied = Bucket::<usize, Value<'_>, (), INDEX>::drop_unreachable_entries(
-                    &metadata, &data, &guard,
-                );
+                writer.clear_unreachable_entries(&data);
                 let epoch_after = u8::from(guard.epoch());
+                let (occupied, remaining, current_partial_hash_snapshot) = snapshot();
                 let dropped = valid & !occupied;
                 assert!(dropped == expected(epoch_before) || dropped == expected(epoch_after));
-                assert_eq!(metadata.partial_hash_snapshot(), fingerprints);
-                assert_eq!(metadata.removed_bitmap.load(Relaxed), removed & !dropped);
+                assert_eq!(current_partial_hash_snapshot, partial_hash_snapshot);
+                assert_eq!(remaining, removed & !dropped);
                 assert_eq!(drops.load(Relaxed), dropped.count_ones() as usize);
-                for pos in 0..LEN {
-                    if occupied & (1 << pos) != 0 {
-                        data.drop_in_place(pos);
-                    }
-                }
-                assert_eq!(drops.load(Relaxed), LEN);
+                bucket.drop_entries(into_non_null(&data));
+                assert_eq!(drops.load(Relaxed), offset + LEN);
             }
         }
     }

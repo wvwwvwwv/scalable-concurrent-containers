@@ -1440,8 +1440,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
+    use futures::future::join_all;
     use proptest::prelude::*;
     use tokio::sync::Barrier;
+    use tokio::task::spawn;
 
     use super::*;
 
@@ -1534,9 +1536,9 @@ mod tests {
             assert!(array.insert_frozen::<false>(key, key).is_none());
             assert!(Dimension::is_frozen(array.metadata()));
         }
-        assert!(array.insert_frozen::<false>(1, 1).is_some());
         let metadata = array.metadata();
         let bitmap = array.bitmap.load(Relaxed);
+        assert!(array.insert_frozen::<false>(1, 1).is_some());
         assert_eq!(array.metadata(), metadata);
         assert_eq!(array.bitmap.load(Relaxed), bitmap);
         assert!(array.insert_frozen::<true>(2, 20).is_none());
@@ -1601,64 +1603,6 @@ mod tests {
     }
 
     #[test]
-    fn calculate_boundary() {
-        let leaf: Leaf<usize, usize> = Leaf::new();
-        for i in 0..DIMENSION.len as usize {
-            assert!(matches!(leaf.insert::<false>(i, i), InsertResult::Success));
-        }
-        assert_eq!(
-            Array::<usize, usize>::optimal_boundary(
-                leaf.metadata.load(Relaxed),
-                leaf.bitmap.load(Relaxed)
-            ),
-            (DIMENSION.len - 1, DIMENSION.len as usize, true)
-        );
-
-        let leaf: Leaf<usize, usize> = Leaf::new();
-        for i in (0..DIMENSION.len as usize).rev() {
-            assert!(matches!(leaf.insert::<false>(i, i), InsertResult::Success));
-        }
-        assert_eq!(
-            Array::<usize, usize>::optimal_boundary(
-                leaf.metadata.load(Relaxed),
-                leaf.bitmap.load(Relaxed)
-            ),
-            (1, DIMENSION.len as usize, false)
-        );
-
-        let leaf: Leaf<usize, usize> = Leaf::new();
-        for i in 0..DIMENSION.len as usize {
-            if i < DIMENSION.len as usize / 2 {
-                assert!(matches!(
-                    leaf.insert::<false>(usize::MAX - i, usize::MAX - i),
-                    InsertResult::Success
-                ));
-            } else {
-                assert!(matches!(leaf.insert::<false>(i, i), InsertResult::Success));
-            }
-        }
-        if usize::BITS == 32 {
-            // `7, 6, 5, 1, 2, 3, 4`: `3`.
-            assert_eq!(
-                Array::<usize, usize>::optimal_boundary(
-                    leaf.metadata.load(Relaxed),
-                    leaf.bitmap.load(Relaxed)
-                ),
-                (3, DIMENSION.len as usize, false)
-            );
-        } else {
-            // `14, 13, 12, 11, 10, 9, 8, 1, 2, 3, 4, 5, 6, 7`: `7`.
-            assert_eq!(
-                Array::<usize, usize>::optimal_boundary(
-                    leaf.metadata.load(Relaxed),
-                    leaf.bitmap.load(Relaxed)
-                ),
-                (7, DIMENSION.len as usize, false)
-            );
-        }
-    }
-
-    #[test]
     fn phased_insert() {
         let keys = [3, 2, 1, 7, 6, 5];
         let leaf: Leaf<usize, usize> = Leaf::new();
@@ -1674,6 +1618,33 @@ mod tests {
 
     #[test]
     fn optimal_boundary() {
+        let len = usize::from(DIMENSION.len);
+        let ascending = (0..len).collect::<Vec<_>>();
+        let descending = (0..len).rev().collect::<Vec<_>>();
+        let mixed = (0..len)
+            .map(|i| if i < len / 2 { usize::MAX - i } else { i })
+            .collect::<Vec<_>>();
+        for (keys, boundary, ordered) in [
+            (ascending, DIMENSION.len - 1, true),
+            (descending, 1, false),
+            (mixed, DIMENSION.len / 2, false),
+        ] {
+            let leaf = Leaf::new();
+            for key in keys {
+                assert!(matches!(
+                    leaf.insert::<false>(key, key),
+                    InsertResult::Success
+                ));
+            }
+            assert_eq!(
+                Array::<usize, usize>::optimal_boundary(
+                    leaf.metadata.load(Relaxed),
+                    leaf.bitmap.load(Relaxed),
+                ),
+                (boundary, len, ordered),
+            );
+        }
+
         if size_of::<usize>() == 8 {
             let data = [
                 (
@@ -1744,24 +1715,12 @@ mod tests {
     #[test]
     fn special() {
         let leaf: Leaf<usize, usize> = Leaf::new();
-        assert!(matches!(
-            leaf.insert::<false>(11, 17),
-            InsertResult::Success
-        ));
-        assert!(matches!(
-            leaf.insert::<false>(19, 17),
-            InsertResult::Success
-        ));
-        assert!(matches!(
-            leaf.insert::<false>(32, 17),
-            InsertResult::Success
-        ));
-        assert!(matches!(
-            leaf.insert::<false>(20, 17),
-            InsertResult::Success
-        ));
-        assert!(matches!(leaf.insert::<false>(1, 17), InsertResult::Success));
-        assert!(matches!(leaf.insert::<false>(0, 17), InsertResult::Success));
+        for key in [11, 19, 32, 20, 1, 0] {
+            assert!(matches!(
+                leaf.insert::<false>(key, 17),
+                InsertResult::Success
+            ));
+        }
 
         let leaf1 = Leaf::new_frozen();
         let leaf2 = Leaf::new_frozen();
@@ -1788,12 +1747,9 @@ mod tests {
         leaf.unfreeze();
         assert!(matches!(leaf.insert::<false>(3, 7), InsertResult::Success));
 
-        assert_eq!(leaf.remove_if(&1, &mut |_| true), RemoveResult::Success);
-        assert_eq!(leaf.remove_if(&0, &mut |_| true), RemoveResult::Success);
-        assert_eq!(leaf.remove_if(&3, &mut |_| true), RemoveResult::Success);
-        assert_eq!(leaf.remove_if(&11, &mut |_| true), RemoveResult::Success);
-        assert_eq!(leaf.remove_if(&19, &mut |_| true), RemoveResult::Success);
-        assert_eq!(leaf.remove_if(&20, &mut |_| true), RemoveResult::Success);
+        for key in [1, 0, 3, 11, 19, 20] {
+            assert_eq!(leaf.remove_if(&key, &mut |_| true), RemoveResult::Success);
+        }
         assert_eq!(leaf.remove_if(&32, &mut |_| true), RemoveResult::Retired);
 
         assert!(matches!(leaf.insert::<false>(5, 3), InsertResult::Full(..)));
@@ -1802,7 +1758,7 @@ mod tests {
     proptest! {
         #[cfg_attr(miri, ignore)]
         #[test]
-        fn general(insert in 0_usize..DIMENSION.len as usize, remove in 0_usize..DIMENSION.len as usize) {
+        fn general(insert in 0_usize..=DIMENSION.len as usize, remove in 0_usize..=DIMENSION.len as usize) {
             let array: Array<usize, usize> = Array::new();
             assert!(array.is_empty());
             for i in 0..insert {
@@ -1870,7 +1826,7 @@ mod tests {
                 let leaf_clone = leaf.clone();
                 let full_clone = full.clone();
                 let retire_clone = retire.clone();
-                task_handles.push(tokio::spawn(async move {
+                task_handles.push(spawn(async move {
                     barrier_clone.wait().await;
                     let inserted = match leaf_clone.insert::<false>(t, t) {
                         InsertResult::Success => {
@@ -1917,7 +1873,7 @@ mod tests {
                     }
                 }));
             }
-            for r in futures::future::join_all(task_handles).await {
+            for r in join_all(task_handles).await {
                 assert!(r.is_ok());
             }
         }
@@ -1938,7 +1894,7 @@ mod tests {
                     let barrier_clone = barrier.clone();
                     let leaf_clone = leaf.clone();
                     let inserted_clone = inserted.clone();
-                    task_handles.push(tokio::spawn(async move {
+                    task_handles.push(spawn(async move {
                         {
                             barrier_clone.wait().await;
                             if let InsertResult::Success = leaf_clone.insert::<false>(k, k) {
@@ -1961,7 +1917,7 @@ mod tests {
                         }
                     }));
                 }
-                for r in futures::future::join_all(task_handles).await {
+                for r in join_all(task_handles).await {
                     assert!(r.is_ok());
                 }
                 assert!((*inserted).load(Relaxed));

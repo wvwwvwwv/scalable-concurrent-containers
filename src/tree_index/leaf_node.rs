@@ -901,44 +901,38 @@ impl RemoveRangeState {
 #[cfg(not(feature = "loom"))]
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
+
+    use futures::future::join_all;
     use tokio::sync::Barrier;
+    use tokio::task::spawn;
+
+    use super::*;
 
     #[test]
     fn basic() {
         let private_collector = PrivateCollector::new();
         let guard = Guard::new();
         let leaf_node: LeafNode<String, String> = LeafNode::new();
-        assert!(matches!(
-            leaf_node.insert::<(), false>(
-                "MY GOODNESS!".to_owned(),
-                "OH MY GOD!!".to_owned(),
-                &private_collector,
-                &mut (),
-                &guard
-            ),
-            Ok(InsertResult::Success)
-        ));
-        assert!(matches!(
-            leaf_node.insert::<(), false>(
-                "GOOD DAY".to_owned(),
-                "OH MY GOD!!".to_owned(),
-                &private_collector,
-                &mut (),
-                &guard
-            ),
-            Ok(InsertResult::Success)
-        ));
-        assert_eq!(
-            leaf_node.search_entry("MY GOODNESS!", &guard).unwrap().1,
-            "OH MY GOD!!"
-        );
-        assert_eq!(
-            leaf_node.search_entry("GOOD DAY", &guard).unwrap().1,
-            "OH MY GOD!!"
-        );
+        for key in ["MY GOODNESS!", "GOOD DAY"] {
+            assert!(matches!(
+                leaf_node.insert::<(), false>(
+                    key.to_owned(),
+                    "OH MY GOD!!".to_owned(),
+                    &private_collector,
+                    &mut (),
+                    &guard,
+                ),
+                Ok(InsertResult::Success)
+            ));
+        }
+        for key in ["MY GOODNESS!", "GOOD DAY"] {
+            assert_eq!(
+                leaf_node.search_entry(key, &guard).unwrap().1,
+                "OH MY GOD!!"
+            );
+        }
         assert!(matches!(
             leaf_node.remove_if(
                 "GOOD DAY",
@@ -1068,7 +1062,7 @@ mod tests {
                 let private_collector_clone = private_collector.clone();
                 let barrier_clone = barrier.clone();
                 let leaf_node_clone = leaf_node.clone();
-                task_handles.push(tokio::task::spawn(async move {
+                task_handles.push(spawn(async move {
                     barrier_clone.wait().await;
                     let guard = Guard::new();
                     let mut max_key = None;
@@ -1151,7 +1145,7 @@ mod tests {
                 }));
             }
 
-            for r in futures::future::join_all(task_handles).await {
+            for r in join_all(task_handles).await {
                 assert!(r.is_ok());
             }
             assert!(
@@ -1185,7 +1179,7 @@ mod tests {
                     let barrier_clone = barrier.clone();
                     let leaf_node_clone = leaf_node.clone();
                     let inserted_clone = inserted.clone();
-                    task_handles.push(tokio::spawn(async move {
+                    task_handles.push(spawn(async move {
                         {
                             barrier_clone.wait().await;
                             let guard = Guard::new();
@@ -1246,7 +1240,7 @@ mod tests {
                         }
                     }));
                 }
-                for r in futures::future::join_all(task_handles).await {
+                for r in join_all(task_handles).await {
                     assert!(r.is_ok());
                 }
                 assert!((*inserted).load(Relaxed));

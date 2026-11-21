@@ -2,12 +2,14 @@ use std::hash::{BuildHasher, Hash};
 use std::sync::Arc;
 
 use bustle::*;
+use scc::hash_index::Entry;
+use scc::{HashIndex, HashMap, TreeIndex};
 
 use super::Value;
 
 #[derive(Clone)]
 pub struct SccHashMap<K: Eq + Hash + Sync + 'static, H: BuildHasher + 'static>(
-    Arc<scc::HashMap<K, Value, H>>,
+    Arc<HashMap<K, Value, H>>,
 );
 
 impl<K, H> Collection for SccHashMap<K, H>
@@ -18,7 +20,7 @@ where
     type Handle = Self;
 
     fn with_capacity(capacity: usize) -> Self {
-        Self(Arc::new(scc::HashMap::with_capacity_and_hasher(
+        Self(Arc::new(HashMap::with_capacity_and_hasher(
             capacity,
             H::default(),
         )))
@@ -55,7 +57,7 @@ where
 
 #[derive(Clone)]
 pub struct SccHashIndex<K: Clone + Eq + Hash + Sync + 'static, H: BuildHasher + 'static>(
-    Arc<scc::HashIndex<K, Value, H>>,
+    Arc<HashIndex<K, Value, H>>,
 );
 
 impl<K, H> Collection for SccHashIndex<K, H>
@@ -66,7 +68,7 @@ where
     type Handle = Self;
 
     fn with_capacity(capacity: usize) -> Self {
-        Self(Arc::new(scc::HashIndex::with_capacity_and_hasher(
+        Self(Arc::new(HashIndex::with_capacity_and_hasher(
             capacity,
             H::default(),
         )))
@@ -97,7 +99,7 @@ where
     }
 
     fn update(&mut self, key: &Self::Key) -> bool {
-        if let scc::hash_index::Entry::Occupied(mut o) = self.0.entry_sync(*key) {
+        if let Entry::Occupied(mut o) = self.0.entry_sync(*key) {
             let new_v = o.get() + 1;
             o.update(new_v);
             true
@@ -108,7 +110,7 @@ where
 }
 
 #[derive(Clone)]
-pub struct SccTreeIndex<K: Clone + Eq + Ord + Send + Sync + 'static>(Arc<scc::TreeIndex<K, Value>>);
+pub struct SccTreeIndex<K: Clone + Eq + Ord + Send + Sync + 'static>(Arc<TreeIndex<K, Value>>);
 
 impl<K> Collection for SccTreeIndex<K>
 where
@@ -117,7 +119,7 @@ where
     type Handle = Self;
 
     fn with_capacity(_capacity: usize) -> Self {
-        Self(Arc::new(scc::TreeIndex::new()))
+        Self(Arc::new(TreeIndex::new()))
     }
 
     fn pin(&self) -> Self::Handle {

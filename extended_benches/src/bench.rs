@@ -1,11 +1,14 @@
 use std::collections::hash_map::RandomState;
+use std::fmt::Debug;
+use std::io;
 use std::iter;
-use std::{fmt::Debug, io};
 
 use bustle::*;
 use structopt::StructOpt;
 
-use crate::{adapters::*, record::Record, workloads};
+use crate::adapters::*;
+use crate::record::Record;
+use crate::workloads;
 
 #[derive(Debug, StructOpt)]
 pub struct Options {

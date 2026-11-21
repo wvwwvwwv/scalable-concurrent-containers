@@ -13,6 +13,7 @@ use serde::Deserializer;
 use serde::de::{Deserialize, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
+use super::hash_table::table_capacity_from_num_entries;
 use super::{Guard, HashCache, HashIndex, HashMap, HashSet, TreeIndex};
 
 /// Helper type to allow `serde` to access [`HashMap`] entries.
@@ -309,7 +310,7 @@ where
         let capacity = access.size_hint().unwrap_or(0).min(MAX_CAPACITY);
         let hashcache = HashCache::with_capacity_and_hasher(
             capacity,
-            crate::hash_table::table_capacity_from_num_entries(capacity),
+            table_capacity_from_num_entries(capacity),
             H::default(),
         );
         let mut consumed = 0_usize;
