@@ -48,6 +48,8 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         let layout = Self::bucket_array_layout(array_len);
         let data_block_layout = Self::data_block_layout(array_len);
 
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
         unsafe {
             let Some(unaligned_bucket_array_ptr) = NonNull::new(alloc_zeroed(layout)) else {
                 panic!("Memory allocation failed: {layout:?}");
@@ -69,12 +71,17 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 dealloc(unaligned_bucket_array_ptr.cast::<u8>().as_ptr(), layout);
             });
 
+            #[cfg(all(test, not(feature = "loom")))]
+            crate::tests::unit_tests::emulate_panic();
+
             let Some(data_blocks) =
                 NonNull::new(alloc(data_block_layout).cast::<DataBlock<K, V, BUCKET_LEN>>())
             else {
                 panic!("Memory allocation failed: {data_block_layout:?}");
             };
-            alloc_guard.forget();
+            let data_alloc_guard = ExitGuard::new((), |()| {
+                dealloc(data_blocks.cast::<u8>().as_ptr(), data_block_layout);
+            });
 
             #[cfg(feature = "loom")]
             for i in 0..array_len {
@@ -82,7 +89,10 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 buckets.add(i).write(Bucket::new());
             }
 
-            Owned::new_with_unchecked(|| Self {
+            #[cfg(all(test, not(feature = "loom")))]
+            crate::tests::unit_tests::emulate_panic();
+
+            let array = Owned::new_with_unchecked(|| Self {
                 buckets,
                 data_blocks,
                 array_len,
@@ -91,7 +101,10 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 bucket_ptr_offset: bucket_array_ptr_offset,
                 linked_array,
                 rehashing_metadata: AtomicUsize::new(0),
-            })
+            });
+            data_alloc_guard.forget();
+            alloc_guard.forget();
+            array
         }
     }
 

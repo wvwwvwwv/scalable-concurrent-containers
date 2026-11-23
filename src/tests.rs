@@ -5,4 +5,4 @@ mod models;
 mod benchmarks;
 
 #[cfg(not(feature = "loom"))]
-mod unit_tests;
+pub(crate) mod unit_tests;

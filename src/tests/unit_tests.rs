@@ -1,3 +1,287 @@
+use std::cell::Cell;
+
+thread_local! {
+    static PANIC_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static PANIC_RANDOM: Cell<u64> = const { Cell::new(0x4d59_5df4_d0f3_3173) };
+    static PANIC_COUNT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Emulates allocation or user-code panics.
+pub(crate) fn emulate_panic() {
+    if !PANIC_ENABLED.get() || std::thread::panicking() {
+        return;
+    }
+    let mut random = PANIC_RANDOM.get();
+    random ^= random << 13;
+    random ^= random >> 7;
+    random ^= random << 17;
+    PANIC_RANDOM.set(random);
+    let count = PANIC_COUNT.get();
+    if random < u64::MAX / (2 + count) {
+        PANIC_ENABLED.set(false);
+        PANIC_COUNT.set(count + 1);
+        panic!("emulated panic");
+    }
+}
+
+mod panic_tests {
+    use std::cmp::Ordering;
+    use std::hash::{Hash, Hasher};
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use futures::executor::block_on;
+
+    use super::{PANIC_COUNT, PANIC_ENABLED, PANIC_RANDOM, emulate_panic};
+    use crate::exit_guard::ExitGuard;
+    use crate::{Guard, HashCache, HashIndex, HashMap, TreeIndex, hash_index, hash_map};
+
+    struct Payload(Arc<AtomicUsize>);
+    impl Payload {
+        fn new(live: &Arc<AtomicUsize>) -> Self {
+            emulate_panic();
+            live.fetch_add(1, Relaxed);
+            Self(live.clone())
+        }
+    }
+    impl Clone for Payload {
+        fn clone(&self) -> Self {
+            Self::new(&self.0)
+        }
+    }
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Relaxed);
+        }
+    }
+
+    struct Key(usize, Payload);
+    impl Key {
+        fn new(key: usize, live: &Arc<AtomicUsize>) -> Self {
+            Self(key, Payload::new(live))
+        }
+    }
+    impl Clone for Key {
+        fn clone(&self) -> Self {
+            Self(self.0, self.1.clone())
+        }
+    }
+    impl Hash for Key {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            emulate_panic();
+            self.0.hash(state);
+        }
+    }
+    impl PartialEq for Key {
+        fn eq(&self, other: &Self) -> bool {
+            emulate_panic();
+            self.0 == other.0
+        }
+    }
+    impl Eq for Key {}
+    impl Ord for Key {
+        fn cmp(&self, other: &Self) -> Ordering {
+            emulate_panic();
+            self.0.cmp(&other.0)
+        }
+    }
+    impl PartialOrd for Key {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    fn attempt(f: impl FnOnce()) -> bool {
+        assert!(!PANIC_ENABLED.replace(true));
+        let _reset = ExitGuard::new((), |()| PANIC_ENABLED.set(false));
+        let count = PANIC_COUNT.get();
+        match catch_unwind(AssertUnwindSafe(f)) {
+            Ok(()) => true,
+            Err(payload) => {
+                if PANIC_COUNT.get() == count {
+                    resume_unwind(payload);
+                }
+                false
+            }
+        }
+    }
+
+    fn run(f: impl FnOnce(&Arc<AtomicUsize>)) {
+        // Each test has its own live counter and thread-local injection state.
+        PANIC_COUNT.set(0);
+        PANIC_RANDOM.set(0x4d59_5df4_d0f3_3173);
+        let live = Arc::new(AtomicUsize::new(0));
+        f(&live);
+        assert!(!PANIC_ENABLED.get());
+        assert!(PANIC_COUNT.get() > 0, "no injected panics");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while live.load(Relaxed) != 0 && Instant::now() < deadline {
+            Guard::new().accelerate();
+            thread::yield_now();
+        }
+        assert_eq!(live.load(Relaxed), 0, "leaked keys or values");
+    }
+
+    macro_rules! hash_entry_test {
+        ($name:ident, $container:ident, $vacant:path, $explicit:expr) => {
+            #[test]
+            fn $name() {
+                for asynchronous in [false, true] {
+                    run(|live| {
+                        let table = $container::<Key, Payload>::default();
+                        let mut key = Key::new(0, live);
+                        let mut inserted = [false; 1024];
+                        for (k, expected) in inserted.iter_mut().enumerate() {
+                            key.0 = k;
+                            let success = attempt(|| {
+                                let entry = if asynchronous {
+                                    block_on(table.entry_async(Key::new(k, live)))
+                                } else {
+                                    table.entry_sync(Key::new(k, live))
+                                };
+                                if $explicit {
+                                    let $vacant(entry) = entry else {
+                                        panic!("unexpected occupied entry");
+                                    };
+                                    entry.insert_entry(Payload::new(live));
+                                } else {
+                                    entry.or_insert_with(|| Payload::new(live));
+                                }
+                            });
+                            *expected = success;
+                            assert_eq!(table.read_sync(&key, |_, _| ()).is_some(), success);
+                        }
+                        // Failed cloning must leave the original table unchanged.
+                        attempt(|| drop(table.clone()));
+                        for (k, expected) in inserted.into_iter().enumerate() {
+                            key.0 = k;
+                            attempt(|| {
+                                table.read_sync(&key, |_, _| emulate_panic());
+                            });
+                            attempt(|| {
+                                table.remove_if_sync(&key, |_| {
+                                    emulate_panic();
+                                    false
+                                });
+                            });
+                            assert_eq!(table.read_sync(&key, |_, _| ()).is_some(), expected);
+                        }
+                    });
+                }
+            }
+        };
+    }
+
+    hash_entry_test!(hash_map_entry, HashMap, hash_map::Entry::Vacant, false);
+    hash_entry_test!(
+        hash_map_insert_entry,
+        HashMap,
+        hash_map::Entry::Vacant,
+        true
+    );
+    hash_entry_test!(
+        hash_index_entry,
+        HashIndex,
+        hash_index::Entry::Vacant,
+        false
+    );
+    hash_entry_test!(
+        hash_index_insert_entry,
+        HashIndex,
+        hash_index::Entry::Vacant,
+        true
+    );
+
+    #[test]
+    fn hash_cache() {
+        for asynchronous in [false, true] {
+            run(|live| {
+                let cache = HashCache::<Key, Payload>::default();
+                let mut key = Key::new(0, live);
+                for k in 0..1024 {
+                    key.0 = k;
+                    let success = attempt(|| {
+                        let result = if asynchronous {
+                            block_on(cache.put_async(Key::new(k, live), Payload::new(live)))
+                        } else {
+                            cache.put_sync(Key::new(k, live), Payload::new(live))
+                        };
+                        assert!(result.is_ok());
+                    });
+                    assert_eq!(cache.get_sync(&key).is_some(), success);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn tree_index_insert() {
+        for asynchronous in [false, true] {
+            run(|live| {
+                let tree = TreeIndex::<Key, Payload>::default();
+                let mut key = Key::new(0, live);
+                let mut inserted = [false; 4096];
+                // Visit each key once in a nonmonotonic order.
+                for i in 0..4096 {
+                    let k = (i * 2053) % 4096;
+                    key.0 = k;
+                    let success = attempt(|| {
+                        let result = if asynchronous {
+                            block_on(tree.insert_async(Key::new(k, live), Payload::new(live)))
+                        } else {
+                            tree.insert_sync(Key::new(k, live), Payload::new(live))
+                        };
+                        assert!(result.is_ok());
+                    });
+                    inserted[k] = success;
+                    assert_eq!(tree.peek_with(&key, |_, _| ()).is_some(), success);
+                }
+                for (k, expected) in inserted.into_iter().enumerate() {
+                    key.0 = k;
+                    assert_eq!(tree.peek_with(&key, |_, _| ()).is_some(), expected);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn tree_index_remove() {
+        for asynchronous in [false, true] {
+            run(|live| {
+                let tree = TreeIndex::<Key, Payload>::default();
+                let mut key = Key::new(0, live);
+                for k in 0..4096 {
+                    assert!(
+                        tree.insert_sync(Key::new(k, live), Payload::new(live))
+                            .is_ok()
+                    );
+                }
+                for k in 0..4096 {
+                    key.0 = k;
+                    let success = attempt(|| {
+                        if asynchronous {
+                            block_on(tree.remove_async(&key));
+                        } else {
+                            tree.remove_sync(&key);
+                        }
+                    });
+                    assert!(!success || tree.peek_with(&key, |_, _| ()).is_none());
+                }
+                // Finish failed removals with injection disabled, checking the tree remains usable.
+                for k in 0..4096 {
+                    key.0 = k;
+                    tree.remove_sync(&key);
+                    assert!(tree.peek_with(&key, |_, _| ()).is_none());
+                }
+                assert!(tree.is_empty());
+            });
+        }
+    }
+}
+
 mod common {
     use std::fmt::Debug;
     use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};

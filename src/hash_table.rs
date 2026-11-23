@@ -59,15 +59,16 @@ where
 
     /// Passes the bucket array to the garbage collector associated with the hash table type.
     #[inline]
-    fn defer_reclaim(&self, array: Owned<BucketArray<K, V, L, TYPE>>, _guard: &Guard) {
+    fn defer_reclaim(&self, array: Owned<BucketArray<K, V, L, TYPE>>, guard: &Guard) {
         #[cfg(feature = "loom")]
         {
             unsafe {
-                self.private_collector().collect_owned(array, _guard);
+                self.private_collector().collect_owned(array, guard);
             }
         }
         #[cfg(not(feature = "loom"))]
         {
+            let _: &Guard = guard;
             drop(array);
         }
     }

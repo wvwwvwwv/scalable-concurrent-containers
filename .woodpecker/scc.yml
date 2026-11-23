@@ -15,7 +15,6 @@ steps:
       - cargo test
       - cargo test -p examples
       - cargo test -p extended_benches
-      - RUST_BACKTRACE=0 cargo test -p extended_tests -- --nocapture
       - cargo test --release
       - cargo test --release -p examples
   avx2:
@@ -47,7 +46,6 @@ steps:
       - rustup target add i686-unknown-linux-gnu
       - cargo test --target i686-unknown-linux-gnu
       - cargo test --target i686-unknown-linux-gnu -p examples
-      - RUST_BACKTRACE=0 cargo test --target i686-unknown-linux-gnu -p extended_tests
   linter:
     when:
       event: [push, pull_request]
@@ -64,10 +62,9 @@ steps:
       - rustup component add clippy
       - cargo fmt --check
       - cargo fmt -p examples --check
-      - cargo fmt -p extended_tests --check
       - cargo clippy --all
+      - cargo clippy -p scc --all-targets -- -D warnings
       - cargo clippy -p examples --all
-      - cargo clippy -p extended_tests --all
       - cargo doc --document-private-items
   msrv:
     when:

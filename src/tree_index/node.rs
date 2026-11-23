@@ -24,24 +24,36 @@ impl<K, V> Node<K, V> {
     /// Creates a new [`LeafNode`].
     #[inline]
     pub(super) fn new_leaf_node() -> Owned<Self> {
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
+
         unsafe { Owned::new_with_unchecked(|| Self::Leaf(LeafNode::new())) }
     }
 
     /// Creates a new [`InternalNode`].
     #[inline]
     pub(super) fn new_internal_node() -> Owned<Self> {
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
+
         unsafe { Owned::new_with_unchecked(|| Self::Internal(InternalNode::new())) }
     }
 
     /// Creates a new [`InternalNode`] in a frozen state.
     #[inline]
     pub(super) fn new_internal_node_frozen() -> Owned<Self> {
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
+
         unsafe { Owned::new_with_unchecked(|| Self::Internal(InternalNode::new_frozen())) }
     }
 
     /// Creates a new [`LeafNode`] in a frozen state.
     #[inline]
     pub(super) fn new_leaf_node_frozen() -> Owned<Self> {
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
+
         unsafe { Owned::new_with_unchecked(|| Self::Leaf(LeafNode::new_frozen())) }
     }
 

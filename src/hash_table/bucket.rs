@@ -1615,6 +1615,9 @@ impl<K, V> LinkedBucket<K, V> {
     /// Creates an empty [`LinkedBucket`].
     #[inline]
     fn new() -> Owned<Self> {
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
+
         unsafe {
             Owned::new_with_unchecked(|| Self {
                 metadata: Metadata {
