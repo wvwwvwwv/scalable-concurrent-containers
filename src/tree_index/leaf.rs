@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fmt;
-use std::mem::{forget, needs_drop};
+use std::mem::{ManuallyDrop, needs_drop};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::{Deref, RangeBounds};
 use std::ptr;
@@ -15,7 +15,7 @@ use saa::Lock;
 
 use crate::data_block::DataBlock;
 use crate::exit_guard::ExitGuard;
-use crate::utils::{cold_path, likely, snapshot};
+use crate::utils::{cold_path, likely};
 use crate::{Comparable, Guard};
 
 /// [`Leaf`] is an ordered array of key-value pairs.
@@ -436,6 +436,31 @@ impl<K, V> Array<K, V> {
         debug_assert!(pos < DIMENSION.len);
 
         self.data_block.write(pos as usize, key, val);
+        self.finish_insert_unchecked(bitmap_pos, metadata)
+    }
+
+    /// Copies an entry into a vacant slot without transferring ownership.
+    ///
+    /// The caller must reserve the slot and supply valid metadata. The source must remain read-only
+    /// and must not drop the copied entry after ownership is transferred to this array.
+    #[inline]
+    pub(super) fn insert_unchecked_snapshot(
+        &self,
+        key: &K,
+        val: &V,
+        bitmap_pos: u8,
+        metadata: usize,
+    ) -> u8 {
+        debug_assert!(bitmap_pos < DIMENSION.len);
+        let pos = DIMENSION.slot_pos(bitmap_pos);
+        self.data_block.write_snapshot(pos as usize, key, val);
+        self.finish_insert_unchecked(bitmap_pos, metadata)
+    }
+
+    /// Publishes the bitmap and metadata for an initialized slot.
+    #[inline]
+    fn finish_insert_unchecked(&self, bitmap_pos: u8, metadata: usize) -> u8 {
+        let pos = DIMENSION.slot_pos(bitmap_pos);
         self.bitmap
             .store(self.bitmap.load(Relaxed) | (1 << bitmap_pos), Relaxed);
 
@@ -658,6 +683,11 @@ where
     /// Inserts a key-value pair.
     #[inline]
     pub(super) fn insert<const UPSERT: bool>(&self, key: K, val: V) -> InsertResult<K, V> {
+        // (Miri) Moving the originals after publishing their snapshots can invalidate owning
+        // pointers, e.g., `Box`: extract them only if insertion fails.
+        let mut key_val = ExitGuard::new(ManuallyDrop::new((key, val)), |mut key_val| unsafe {
+            ManuallyDrop::drop(&mut key_val);
+        });
         let mut bitmap_pos = ExitGuard::new(DIMENSION.len, |bitmap_pos| {
             // Insertion failed, restore the bitmap state.
             cold_path();
@@ -667,25 +697,18 @@ where
         });
 
         if UPSERT {
-            // `Acquire` is needed to synchronize with previous failed insertion attempts.
-            #[allow(clippy::cast_possible_truncation, deprecated)]
-            if self
-                .bitmap
-                .fetch_update(AcqRel, Acquire, |bitmap| {
-                    *bitmap_pos = bitmap.trailing_ones() as u8;
-                    (*bitmap_pos != DIMENSION.len).then_some(bitmap | (1 << *bitmap_pos))
-                })
-                .is_err()
-            {
+            if !self.reserve_slot(&mut bitmap_pos) {
                 bitmap_pos.forget();
+                let (key, val) = unsafe { ManuallyDrop::take(&mut key_val) };
+                key_val.forget();
                 return InsertResult::Full(key, val);
             }
 
-            // Write the key and value into the data block.
-            self.data_block.write(
+            // The reserved slot is unpublished; key_val owns it until insertion succeeds.
+            self.data_block.write_snapshot(
                 DIMENSION.slot_pos(*bitmap_pos) as usize,
-                snapshot(&key),
-                snapshot(&val),
+                &key_val.0,
+                &key_val.1,
             );
         }
 
@@ -701,7 +724,7 @@ where
                 }
                 let rank = DIMENSION.rank_first(mutable_metadata);
                 if rank < min_max_rank && rank > max_min_rank {
-                    match key.compare(self.key(pos)) {
+                    match key_val.0.compare(self.key(pos)) {
                         Ordering::Less => {
                             min_max_rank = min_max_rank.min(rank);
                             new_metadata += 1 << (pos * DIMENSION.bits);
@@ -712,6 +735,8 @@ where
                                 new_metadata = metadata & (!(DIMENSION.rank_mask(pos)));
                                 break;
                             }
+                            let (key, val) = unsafe { ManuallyDrop::take(&mut key_val) };
+                            key_val.forget();
                             return InsertResult::Duplicate(key, val);
                         }
                         Ordering::Greater => max_min_rank = max_min_rank.max(rank),
@@ -723,25 +748,18 @@ where
             }
 
             if !UPSERT && *bitmap_pos == DIMENSION.len {
-                // `Acquire` is needed to synchronize with previous failed insertion attempts.
-                #[allow(clippy::cast_possible_truncation, deprecated)]
-                if self
-                    .bitmap
-                    .fetch_update(AcqRel, Acquire, |bitmap| {
-                        *bitmap_pos = bitmap.trailing_ones() as u8;
-                        (*bitmap_pos != DIMENSION.len).then_some(bitmap | (1 << *bitmap_pos))
-                    })
-                    .is_err()
-                {
+                if !self.reserve_slot(&mut bitmap_pos) {
                     bitmap_pos.forget();
+                    let (key, val) = unsafe { ManuallyDrop::take(&mut key_val) };
+                    key_val.forget();
                     return InsertResult::Full(key, val);
                 }
 
-                // Write the key and value into the data block.
-                self.data_block.write(
+                // (Miri) Avoid retagging; comparisons through `key_val` remain valid on retries.
+                self.data_block.write_snapshot(
                     DIMENSION.slot_pos(*bitmap_pos) as usize,
-                    snapshot(&key),
-                    snapshot(&val),
+                    &key_val.0,
+                    &key_val.1,
                 );
             }
 
@@ -755,13 +773,27 @@ where
                 continue;
             }
 
-            // The key-value pair was moved to the array.
-            forget((key, val));
+            // The key-value pair was moved to the array: (Miri) do not retag the originals.
+            key_val.forget();
             bitmap_pos.forget();
             return InsertResult::Success;
         }
 
+        let (key, val) = unsafe { ManuallyDrop::take(&mut key_val) };
+        key_val.forget();
         InsertResult::Full(key, val)
+    }
+
+    /// Reserves a vacant slot, synchronizing with previous failed insertion attempts.
+    #[inline]
+    fn reserve_slot(&self, bitmap_pos: &mut u8) -> bool {
+        #[allow(clippy::cast_possible_truncation, deprecated)]
+        self.bitmap
+            .fetch_update(AcqRel, Acquire, |bitmap| {
+                *bitmap_pos = bitmap.trailing_ones() as u8;
+                (*bitmap_pos != DIMENSION.len).then_some(bitmap | (1 << *bitmap_pos))
+            })
+            .is_ok()
     }
 
     /// Inserts into an exclusively owned, unpublished frozen array.

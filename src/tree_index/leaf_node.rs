@@ -14,7 +14,7 @@ use super::leaf::{
 use super::node::Node;
 use crate::exit_guard::ExitGuard;
 use crate::utils::{
-    LockPager, deref_unchecked, drop_in_place, fake_ref, get_owned, retire, snapshot, undefined,
+    LockPager, deref_unchecked, drop_in_place, fake_ref, get_owned, retire, undefined,
     unwrap_unchecked,
 };
 use crate::{Comparable, Guard};
@@ -595,12 +595,12 @@ where
                     let low_key_leaf = low_key_leaf.get_or_insert_with(|| unsafe {
                         Owned::new_with_unchecked(Leaf::new_frozen)
                     });
-                    boundary_pos = low_key_leaf.insert_unchecked(snapshot(k), snapshot(v), i, 0);
+                    boundary_pos = low_key_leaf.insert_unchecked_snapshot(k, v, i, 0);
                 } else {
                     let high_key_leaf = high_key_leaf.get_or_insert_with(|| unsafe {
                         Owned::new_with_unchecked(Leaf::new_frozen)
                     });
-                    high_key_leaf.insert_unchecked(snapshot(k), snapshot(v), i - boundary, 0);
+                    high_key_leaf.insert_unchecked_snapshot(k, v, i - boundary, 0);
                 }
             },
         ) {

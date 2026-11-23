@@ -3,6 +3,10 @@
 
 ## Version 3
 
+## 3.9.3
+
+* Fix a `Miri` issue in `TreeIndex`: [`#238`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/238) by [`qqq1`](https://codeberg.org/qqq1).
+
 ## 3.9.2
 
 * Minor optimization.

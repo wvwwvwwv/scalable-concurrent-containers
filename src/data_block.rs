@@ -48,6 +48,17 @@ impl<K, V, const LEN: usize> DataBlock<K, V, LEN> {
         }
     }
 
+    /// Copies a key-value snapshot without transferring ownership.
+    ///
+    /// The caller must ensure that the destination is vacant and that exactly one copy is dropped.
+    #[inline]
+    pub(crate) const fn write_snapshot(&self, pos: usize, key: &K, val: &V) {
+        unsafe {
+            std::ptr::copy_nonoverlapping(key, self.key_ptr(pos).cast_mut(), 1);
+            std::ptr::copy_nonoverlapping(val, self.val_ptr(pos).cast_mut(), 1);
+        }
+    }
+
     /// Drops the key-value at the specified position.
     #[inline]
     pub(crate) fn drop_in_place(&self, pos: usize) {

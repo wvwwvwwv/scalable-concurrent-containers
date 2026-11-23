@@ -3225,6 +3225,59 @@ mod treeindex {
     }
 
     #[test]
+    fn boxed_insert() {
+        let tree = TreeIndex::new();
+        assert!(tree.insert_sync(1_u32, Box::new(0_u8)).is_ok());
+        drop(tree);
+
+        let tree = TreeIndex::new();
+        assert!(tree.insert_sync(Box::new(1_u32), Box::new(2_u32)).is_ok());
+        let cloned = tree.clone();
+        assert_eq!(
+            cloned.peek_with(&Box::new(1), |key, val| (**key, **val)),
+            Some((1, 2))
+        );
+        assert_eq!(
+            tree.insert_sync(Box::new(1), Box::new(3)),
+            Err((Box::new(1), Box::new(3)))
+        );
+        tree.upsert_sync(Box::new(1), Box::new(4));
+        assert_eq!(tree.peek_with(&Box::new(1), |_, val| **val), Some(4));
+    }
+
+    #[test]
+    fn boxed_node_split() {
+        const LEAF_LEN: u32 = if usize::BITS == 64 { 15 } else { 7 };
+
+        let count = (LEAF_LEN + 1) * (LEAF_LEN + 1);
+        let tree = TreeIndex::new();
+        let guard = Guard::new();
+        assert!(
+            tree.insert_sync(Box::new(count - 1), Box::new(count))
+                .is_ok()
+        );
+        let retained = tree.peek_entry(&Box::new(count - 1), &guard).unwrap();
+        for key in (0..count - 1).rev() {
+            assert!(tree.insert_sync(Box::new(key), Box::new(key + 1)).is_ok());
+        }
+        assert_eq!((**retained.0, **retained.1), (count - 1, count));
+        let cloned = tree.clone();
+        for tree in [&tree, &cloned] {
+            assert_eq!(tree.len(), count as usize);
+            for (expected, (key, val)) in tree.iter(&guard).enumerate() {
+                let expected = u32::try_from(expected).unwrap();
+                assert_eq!((**key, **val), (expected, expected + 1));
+            }
+            for key in 0..count {
+                assert_eq!(
+                    tree.peek_with(&Box::new(key), |_, val| **val),
+                    Some(key + 1)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn leaf_split_cmp_panic() {
         const LEAF_LEN: usize = if usize::BITS == 64 { 15 } else { 7 };
         static CMP_UNTIL_PANIC: AtomicUsize = AtomicUsize::new(0);
