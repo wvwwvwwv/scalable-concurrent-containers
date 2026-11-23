@@ -24,7 +24,7 @@ pub(crate) fn emulate_panic() {
     }
 }
 
-mod panic_tests {
+mod emulated_panic {
     use std::cmp::Ordering;
     use std::hash::{Hash, Hasher};
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -133,8 +133,9 @@ mod panic_tests {
                     run(|live| {
                         let table = $container::<Key, Payload>::default();
                         let mut key = Key::new(0, live);
+                        let max_key = if cfg!(miri) { 64 } else { 1024 };
                         let mut inserted = [false; 1024];
-                        for (k, expected) in inserted.iter_mut().enumerate() {
+                        for (k, expected) in inserted.iter_mut().enumerate().take(max_key) {
                             key.0 = k;
                             let success = attempt(|| {
                                 let entry = if asynchronous {
@@ -156,7 +157,7 @@ mod panic_tests {
                         }
                         // Failed cloning must leave the original table unchanged.
                         attempt(|| drop(table.clone()));
-                        for (k, expected) in inserted.into_iter().enumerate() {
+                        for (k, expected) in inserted.into_iter().enumerate().take(max_key) {
                             key.0 = k;
                             attempt(|| {
                                 table.read_sync(&key, |_, _| emulate_panic());
@@ -201,7 +202,8 @@ mod panic_tests {
             run(|live| {
                 let cache = HashCache::<Key, Payload>::default();
                 let mut key = Key::new(0, live);
-                for k in 0..1024 {
+                let max_key = if cfg!(miri) { 64 } else { 1024 };
+                for k in 0..max_key {
                     key.0 = k;
                     let success = attempt(|| {
                         let result = if asynchronous {
@@ -223,10 +225,11 @@ mod panic_tests {
             run(|live| {
                 let tree = TreeIndex::<Key, Payload>::default();
                 let mut key = Key::new(0, live);
+                let max_key = if cfg!(miri) { 64 } else { 4096 };
                 let mut inserted = [false; 4096];
                 // Visit each key once in a nonmonotonic order.
-                for i in 0..4096 {
-                    let k = (i * 2053) % 4096;
+                for i in 0..max_key {
+                    let k = (i * 2053) % max_key;
                     key.0 = k;
                     let success = attempt(|| {
                         let result = if asynchronous {
@@ -239,7 +242,7 @@ mod panic_tests {
                     inserted[k] = success;
                     assert_eq!(tree.peek_with(&key, |_, _| ()).is_some(), success);
                 }
-                for (k, expected) in inserted.into_iter().enumerate() {
+                for (k, expected) in inserted.into_iter().enumerate().take(max_key) {
                     key.0 = k;
                     assert_eq!(tree.peek_with(&key, |_, _| ()).is_some(), expected);
                 }
@@ -253,13 +256,14 @@ mod panic_tests {
             run(|live| {
                 let tree = TreeIndex::<Key, Payload>::default();
                 let mut key = Key::new(0, live);
-                for k in 0..4096 {
+                let max_key = if cfg!(miri) { 64 } else { 4096 };
+                for k in 0..max_key {
                     assert!(
                         tree.insert_sync(Key::new(k, live), Payload::new(live))
                             .is_ok()
                     );
                 }
-                for k in 0..4096 {
+                for k in 0..max_key {
                     key.0 = k;
                     let success = attempt(|| {
                         if asynchronous {
@@ -271,7 +275,7 @@ mod panic_tests {
                     assert!(!success || tree.peek_with(&key, |_, _| ()).is_none());
                 }
                 // Finish failed removals with injection disabled, checking the tree remains usable.
-                for k in 0..4096 {
+                for k in 0..max_key {
                     key.0 = k;
                     tree.remove_sync(&key);
                     assert!(tree.peek_with(&key, |_, _| ()).is_none());
