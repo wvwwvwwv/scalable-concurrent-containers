@@ -1949,7 +1949,7 @@ where
     /// ```
     #[inline]
     #[must_use]
-    pub fn key(&self) -> &K {
+    pub const fn key(&self) -> &K {
         self.locked_bucket.entry(&self.entry_ptr).0
     }
 
@@ -1993,7 +1993,7 @@ where
     /// ```
     #[inline]
     #[must_use]
-    pub fn get(&self) -> &V {
+    pub const fn get(&self) -> &V {
         self.locked_bucket.entry(&self.entry_ptr).1
     }
 
@@ -2017,7 +2017,7 @@ where
     /// assert_eq!(hashmap.read_sync(&37, |_, v| *v), Some(29));
     /// ```
     #[inline]
-    pub fn get_mut(&mut self) -> &mut V {
+    pub const fn get_mut(&mut self) -> &mut V {
         self.locked_bucket.entry_mut(&mut self.entry_ptr).1
     }
 
@@ -2302,7 +2302,7 @@ where
     /// assert_eq!(hashmap.entry_sync(11).key(), &11);
     /// ```
     #[inline]
-    pub fn key(&self) -> &K {
+    pub const fn key(&self) -> &K {
         &self.key
     }
 
@@ -2422,7 +2422,7 @@ impl<K, V> ConsumableEntry<'_, K, V> {
     /// ```
     #[inline]
     #[must_use]
-    pub fn key(&self) -> &K {
+    pub const fn key(&self) -> &K {
         self.entry_ptr.key(self.locked_bucket.data_block)
     }
 }
@@ -2455,7 +2455,7 @@ where
     /// Returns the number of reserved slots.
     #[inline]
     #[must_use]
-    pub fn additional_capacity(&self) -> usize {
+    pub const fn additional_capacity(&self) -> usize {
         self.additional
     }
 }

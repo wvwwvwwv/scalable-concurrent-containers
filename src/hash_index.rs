@@ -1280,7 +1280,7 @@ where
     /// }
     /// ```
     #[inline]
-    pub fn iter<'h>(&'h self, guard: &'h Guard) -> Iter<'h, K, V, H> {
+    pub const fn iter<'h>(&'h self, guard: &'h Guard) -> Iter<'h, K, V, H> {
         Iter {
             hashindex: self,
             bucket_array: None,
@@ -1666,7 +1666,7 @@ where
     /// ```
     #[inline]
     #[must_use]
-    pub fn key(&self) -> &K {
+    pub const fn key(&self) -> &K {
         self.locked_bucket.entry(&self.entry_ptr).0
     }
 
@@ -1711,7 +1711,7 @@ where
     /// ```
     #[inline]
     #[must_use]
-    pub fn get(&self) -> &V {
+    pub const fn get(&self) -> &V {
         self.locked_bucket.entry(&self.entry_ptr).1
     }
 
@@ -1743,7 +1743,7 @@ where
     /// assert_eq!(hashindex.peek_with(&37, |_, v| *v), Some(29));
     /// ```
     #[inline]
-    pub unsafe fn get_mut(&mut self) -> &mut V {
+    pub const unsafe fn get_mut(&mut self) -> &mut V {
         self.locked_bucket.entry_mut(&mut self.entry_ptr).1
     }
 
@@ -2014,7 +2014,7 @@ where
     /// assert_eq!(hashindex.entry_sync(11).key(), &11);
     /// ```
     #[inline]
-    pub fn key(&self) -> &K {
+    pub const fn key(&self) -> &K {
         &self.key
     }
 
@@ -2084,7 +2084,7 @@ where
     /// Returns the number of reserved slots.
     #[inline]
     #[must_use]
-    pub fn additional_capacity(&self) -> usize {
+    pub const fn additional_capacity(&self) -> usize {
         self.additional
     }
 }

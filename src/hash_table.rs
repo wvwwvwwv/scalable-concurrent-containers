@@ -1551,7 +1551,7 @@ impl<K, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> {
 
     /// Gets a mutable reference to the entry.
     #[inline]
-    pub(crate) fn entry(&self, entry_ptr: &EntryPtr<K, V, TYPE>) -> (&K, &V) {
+    pub(crate) const fn entry(&self, entry_ptr: &EntryPtr<K, V, TYPE>) -> (&K, &V) {
         unsafe {
             (
                 entry_ptr.key_ptr(self.data_block).as_ref(),
@@ -1562,7 +1562,7 @@ impl<K, V, L: LruList, const TYPE: char> LockedBucket<K, V, L, TYPE> {
 
     /// Gets a mutable reference to the entry.
     #[inline]
-    pub(crate) fn entry_mut<'b>(
+    pub(crate) const fn entry_mut<'b>(
         &'b mut self,
         entry_ptr: &'b mut EntryPtr<K, V, TYPE>,
     ) -> (&'b mut K, &'b mut V) {
