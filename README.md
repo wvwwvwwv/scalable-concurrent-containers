@@ -1,6 +1,7 @@
 # Scalable Concurrent Containers
 
 [![Cargo](https://img.shields.io/crates/v/scc)](https://crates.io/crates/scc)
+[![SCC](https://github.com/wvwwvwwv/scalable-concurrent-containers/actions/workflows/scc.yml/badge.svg)](https://github.com/wvwwvwwv/scalable-concurrent-containers/actions/workflows/scc.yml)
 ![Crates.io](https://img.shields.io/crates/l/scc)
 
 A collection of high-performance asynchronous/concurrent containers with both asynchronous and synchronous interfaces.
@@ -381,9 +382,9 @@ The expected tail latency for 1,048,576 insertion operations (`K = u64, V = u64`
 
 ### [`HashMap`](#hashmap), [`HashIndex`](#hashindex), and [`TreeIndex`](#treeindex) Multi-threaded Throughput
 
-Multi-threaded throughput test results are available [here](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/src/branch/main/extended_benches/README.md).
+Multi-threaded throughput test results are available [here](extended_benches/README.md).
 
-## [Changelog](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/src/branch/main/CHANGELOG.md)
+## [Changelog](CHANGELOG.md)
 
 [^1]: Uses SSE2 or AVX2 on `x86_64`, and NEON on `aarch64`. AVX2 requires `RUSTFLAGS='-C target_feature=+avx2'`.
 [^2]: [`Loom`](https://github.com/tokio-rs/loom) requires a deterministic hash function and is incompatible with [`RandomState`](https://doc.rust-lang.org/beta/std/hash/struct.RandomState.html).

@@ -1,0 +1,132 @@
+name: SCC
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        rust: [stable, nightly]
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    env:
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup default ${{ matrix.rust }}
+      - run: |
+          cargo test
+          cargo test -p examples
+          cargo test -p extended_benches
+          cargo test --release
+          cargo test --release -p examples
+
+  avx2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup default stable
+      - run: RUSTFLAGS='-C target_feature=+avx2' cargo test --release
+
+  test-32-bit:
+    name: 32-bit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes gcc-multilib
+          rustup default stable
+          rustup target add i686-unknown-linux-gnu
+      - run: |
+          cargo test --target i686-unknown-linux-gnu
+          cargo test --target i686-unknown-linux-gnu -p examples
+
+  linter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          rustup default stable
+          rustup component add rustfmt clippy
+      - run: |
+          cargo fmt --check
+          cargo fmt -p examples --check
+          cargo clippy --all
+          cargo clippy -p scc --all-targets -- -D warnings
+          cargo clippy -p examples --all
+          cargo doc --document-private-items
+
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup default stable
+      - run: |
+          cargo install cargo-msrv --locked
+          cargo msrv verify
+
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MIRIFLAGS: "-Zmiri-strict-provenance"
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          rustup default nightly
+          rustup component add miri
+      - run: cargo miri test
+
+  loom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup default stable
+      - run: cargo test --features loom --release --lib
+
+  equivalent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup default stable
+      - run: cargo test --features equivalent --release --lib
+
+  serde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup default stable
+      - run: cargo test --features serde --release --lib
+
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup default stable
+      - run: cargo bench
