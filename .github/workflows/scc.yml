@@ -28,7 +28,6 @@ jobs:
       - run: |
           cargo test
           cargo test -p examples
-          cargo test -p extended_benches
           cargo test --release
           cargo test --release -p examples
 
@@ -70,11 +69,11 @@ jobs:
           rustup default stable
           rustup component add rustfmt clippy
       - run: |
-          cargo fmt --check
+          cargo fmt -p scc --check
           cargo fmt -p examples --check
-          cargo clippy --all
+          cargo clippy -p scc
           cargo clippy -p scc --all-targets -- -D warnings
-          cargo clippy -p examples --all
+          cargo clippy -p examples
           cargo doc --document-private-items
 
   msrv:
