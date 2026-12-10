@@ -51,8 +51,10 @@ use super::{Equivalent, Guard};
 ///
 /// ## Unwind safety
 ///
-/// Panics in user-specified code do not compromise the memory safety of [`HashIndex`], provided
-/// `K::drop` and `V::drop` do not panic. Allocation failure may abort the process.
+/// Panics in user-specified code, including `K::drop` and `V::drop`, do not compromise the memory
+/// safety or structural consistency of [`HashIndex`]. A panic in user-defined `K::drop` or `V::drop`
+/// during unwinding from another user-code panic or memory allocation failure may cause a double
+/// panic and abort the process.
 pub struct HashIndex<K, V, H = RandomState>
 where
     H: BuildHasher,

@@ -28,6 +28,7 @@ mod emulated_panic {
     use std::cmp::Ordering;
     use std::hash::{Hash, Hasher};
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::ptr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::thread;
@@ -38,6 +39,10 @@ mod emulated_panic {
     use super::{PANIC_COUNT, PANIC_ENABLED, PANIC_RANDOM, emulate_panic};
     use crate::exit_guard::ExitGuard;
     use crate::{Guard, HashCache, HashIndex, HashMap, TreeIndex, hash_index, hash_map};
+
+    thread_local! {
+        static PANIC_ON_DROP: super::Cell<*const AtomicUsize> = const { super::Cell::new(ptr::null()) };
+    }
 
     struct Payload(Arc<AtomicUsize>);
     impl Payload {
@@ -55,6 +60,10 @@ mod emulated_panic {
     impl Drop for Payload {
         fn drop(&mut self) {
             self.0.fetch_sub(1, Relaxed);
+            if PANIC_ON_DROP.get() == Arc::as_ptr(&self.0) {
+                PANIC_ON_DROP.set(ptr::null());
+                panic!("emulated destructor panic");
+            }
         }
     }
 
@@ -195,6 +204,51 @@ mod emulated_panic {
         hash_index::Entry::Vacant,
         true
     );
+
+    #[test]
+    fn retain_drop_panic() {
+        macro_rules! check {
+            ($table:expr, $insert:ident) => {
+                for asynchronous in [false, true] {
+                    for key_drop in [false, true] {
+                        let keys = Arc::new(AtomicUsize::new(0));
+                        let values = Arc::new(AtomicUsize::new(0));
+                        let table = $table;
+                        for k in 0..16 {
+                            assert!(
+                                table
+                                    .$insert(Key::new(k, &keys), Payload::new(&values))
+                                    .is_ok()
+                            );
+                        }
+                        PANIC_ON_DROP.set(Arc::as_ptr(if key_drop { &keys } else { &values }));
+                        let result = catch_unwind(AssertUnwindSafe(|| {
+                            if asynchronous {
+                                block_on(table.retain_async(|k, _| k.0 != 0));
+                            } else {
+                                table.retain_sync(|k, _| k.0 != 0);
+                            }
+                        }));
+                        PANIC_ON_DROP.set(ptr::null());
+                        assert!(result.is_err());
+                        assert_eq!(table.len(), 15);
+                        for k in 0..16 {
+                            assert_eq!(table.contains_sync(&Key::new(k, &keys)), k != 0);
+                        }
+                        assert!(
+                            table
+                                .$insert(Key::new(0, &keys), Payload::new(&values))
+                                .is_ok()
+                        );
+                        table.retain_sync(|_, _| false);
+                        assert!(table.is_empty());
+                    }
+                }
+            };
+        }
+        check!(HashMap::<Key, Payload>::with_capacity(64), insert_sync);
+        check!(HashCache::<Key, Payload>::with_capacity(64, 64), put_sync);
+    }
 
     #[test]
     fn hash_cache() {

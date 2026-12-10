@@ -17,6 +17,13 @@ use super::{Equivalent, HashMap};
 /// Scalable asynchronous/concurrent hash set.
 ///
 /// [`HashSet`] is an asynchronous/concurrent hash set based on [`HashMap`].
+///
+/// ## Unwind safety
+///
+/// Panics in user-specified code, including `K::drop`, do not compromise the memory safety or
+/// structural consistency of [`HashSet`]. A panic in user-defined `K::drop` during unwinding from
+/// another user-code panic or memory allocation failure may cause a double panic and abort the
+/// process.
 pub struct HashSet<K, H = RandomState>
 where
     H: BuildHasher,
