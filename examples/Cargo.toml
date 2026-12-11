@@ -1,8 +1,0 @@
-[package]
-name = "examples"
-version = "0.0.1"
-authors = ["wvwwvwwv <wvwwvwwv@proton.me>"]
-edition = "2024"
-
-[dependencies]
-scc = { path = ".."}

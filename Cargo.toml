@@ -3,7 +3,7 @@ name = "scc"
 description = "A collection of high-performance asynchronous/concurrent containers with both asynchronous and synchronous interfaces"
 documentation = "https://docs.rs/scc"
 version = "3.9.4"
-authors = ["wvwwvwwv <wvwwvwwv@proton.me>"]
+authors = ["wvwwvwwv <wvwwvwwv@me.com>"]
 edition = "2024"
 rust-version = "1.85.0"
 readme = "README.md"
@@ -13,7 +13,7 @@ categories = ["asynchronous", "caching", "concurrency", "data-structures"]
 keywords = ["async", "cache", "concurrent", "hashmap", "tree"]
 
 [workspace]
-members = [".", "examples", "extended_benches"]
+members = [".", "extended_benches"]
 
 [dependencies]
 equivalent = { version = "1.0", optional = true }

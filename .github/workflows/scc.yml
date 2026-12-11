@@ -27,9 +27,7 @@ jobs:
       - run: rustup default ${{ matrix.rust }}
       - run: |
           cargo test
-          cargo test -p examples
           cargo test --release
-          cargo test --release -p examples
 
   avx2:
     runs-on: ubuntu-latest
@@ -56,7 +54,6 @@ jobs:
           rustup target add i686-unknown-linux-gnu
       - run: |
           cargo test --target i686-unknown-linux-gnu
-          cargo test --target i686-unknown-linux-gnu -p examples
 
   linter:
     runs-on: ubuntu-latest
@@ -70,10 +67,8 @@ jobs:
           rustup component add rustfmt clippy
       - run: |
           cargo fmt -p scc --check
-          cargo fmt -p examples --check
           cargo clippy -p scc
           cargo clippy -p scc --all-targets -- -D warnings
-          cargo clippy -p examples
           cargo doc --document-private-items
 
   msrv:
