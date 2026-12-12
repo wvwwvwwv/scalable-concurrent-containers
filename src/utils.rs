@@ -96,10 +96,7 @@ pub(crate) const fn snapshot<T>(v: &T) -> T {
     unsafe { ptr::from_ref(v).read() }
 }
 
-/// Returns `true` for explicitly recognized types without interior mutability.
-///
-/// This is a conservative read-to-peek dispatch heuristic, not a proof of type identity:
-/// `type_name` is not guaranteed to be unique. Unrecognized types use the locking path.
+/// Returns `true` for explicitly recognized types in [`std`] without interior mutability.
 #[inline]
 pub(crate) fn is_known_immutable<T: ?Sized>() -> bool {
     let name = type_name::<T>();
