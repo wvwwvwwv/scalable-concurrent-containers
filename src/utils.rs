@@ -96,30 +96,61 @@ pub(crate) const fn snapshot<T>(v: &T) -> T {
     unsafe { ptr::from_ref(v).read() }
 }
 
-/// Returns `true` if the type is primitive.
+/// Returns `true` for explicitly recognized types without interior mutability.
 ///
-/// It may return a false negative result.
+/// This is a conservative read-to-peek dispatch heuristic, not a proof of type identity:
+/// `type_name` is not guaranteed to be unique. Unrecognized types use the locking path.
 #[inline]
-pub(crate) fn is_primitive<T: ?Sized>() -> bool {
-    matches!(
-        type_name::<T>(),
-        "i8" | "i16"
-            | "i32"
-            | "i64"
-            | "i128"
-            | "isize"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "u128"
-            | "usize"
-            | "f32"
-            | "f64"
-            | "char"
-            | "bool"
-            | "()"
-    )
+pub(crate) fn is_known_immutable<T: ?Sized>() -> bool {
+    let name = type_name::<T>();
+    name == type_name::<i8>()
+        || name == type_name::<i16>()
+        || name == type_name::<i32>()
+        || name == type_name::<i64>()
+        || name == type_name::<i128>()
+        || name == type_name::<isize>()
+        || name == type_name::<u8>()
+        || name == type_name::<u16>()
+        || name == type_name::<u32>()
+        || name == type_name::<u64>()
+        || name == type_name::<u128>()
+        || name == type_name::<usize>()
+        || name == type_name::<f32>()
+        || name == type_name::<f64>()
+        || name == type_name::<char>()
+        || name == type_name::<bool>()
+        || name == type_name::<()>()
+        || name == type_name::<std::num::NonZeroI8>()
+        || name == type_name::<std::num::NonZeroI16>()
+        || name == type_name::<std::num::NonZeroI32>()
+        || name == type_name::<std::num::NonZeroI64>()
+        || name == type_name::<std::num::NonZeroI128>()
+        || name == type_name::<std::num::NonZeroIsize>()
+        || name == type_name::<std::num::NonZeroU8>()
+        || name == type_name::<std::num::NonZeroU16>()
+        || name == type_name::<std::num::NonZeroU32>()
+        || name == type_name::<std::num::NonZeroU64>()
+        || name == type_name::<std::num::NonZeroU128>()
+        || name == type_name::<std::num::NonZeroUsize>()
+        || name == type_name::<std::cmp::Ordering>()
+        || name == type_name::<std::time::Duration>()
+        || name == type_name::<String>()
+        || name == type_name::<std::net::Ipv4Addr>()
+        || name == type_name::<std::net::Ipv6Addr>()
+        || name == type_name::<std::net::IpAddr>()
+        || name == type_name::<std::net::SocketAddrV4>()
+        || name == type_name::<std::net::SocketAddrV6>()
+        || name == type_name::<std::net::SocketAddr>()
+        || name == type_name::<std::path::PathBuf>()
+        || name == type_name::<std::ffi::OsString>()
+        || name == type_name::<std::ffi::CString>()
+        || name == type_name::<std::time::Instant>()
+        || name == type_name::<std::time::SystemTime>()
+        || name == type_name::<&str>()
+        || name == type_name::<&std::path::Path>()
+        || name == type_name::<&std::ffi::OsStr>()
+        || name == type_name::<&std::ffi::CStr>()
+        || name == type_name::<&[u8]>()
 }
 
 /// Gets an [`Owned`] from a [`RawPtr`].
@@ -334,7 +365,7 @@ impl LockPager for () {
 
 #[cfg(test)]
 mod tests {
-    use super::is_primitive;
+    use super::is_known_immutable;
 
     #[cfg(not(feature = "loom"))]
     mod future_mapping {
@@ -417,24 +448,57 @@ mod tests {
     }
 
     #[test]
-    fn primitive_checker() {
-        assert!(is_primitive::<i8>());
-        assert!(is_primitive::<i16>());
-        assert!(is_primitive::<i32>());
-        assert!(is_primitive::<i64>());
-        assert!(is_primitive::<i128>());
-        assert!(is_primitive::<isize>());
-        assert!(is_primitive::<u8>());
-        assert!(is_primitive::<u16>());
-        assert!(is_primitive::<u32>());
-        assert!(is_primitive::<u64>());
-        assert!(is_primitive::<u128>());
-        assert!(is_primitive::<usize>());
-        assert!(is_primitive::<f32>());
-        assert!(is_primitive::<f64>());
-        assert!(is_primitive::<char>());
-        assert!(is_primitive::<bool>());
-        assert!(is_primitive::<()>());
-        assert!(!is_primitive::<((), ())>());
+    fn known_immutable() {
+        assert!(is_known_immutable::<i8>());
+        assert!(is_known_immutable::<i16>());
+        assert!(is_known_immutable::<i32>());
+        assert!(is_known_immutable::<i64>());
+        assert!(is_known_immutable::<i128>());
+        assert!(is_known_immutable::<isize>());
+        assert!(is_known_immutable::<u8>());
+        assert!(is_known_immutable::<u16>());
+        assert!(is_known_immutable::<u32>());
+        assert!(is_known_immutable::<u64>());
+        assert!(is_known_immutable::<u128>());
+        assert!(is_known_immutable::<usize>());
+        assert!(is_known_immutable::<f32>());
+        assert!(is_known_immutable::<f64>());
+        assert!(is_known_immutable::<char>());
+        assert!(is_known_immutable::<bool>());
+        assert!(is_known_immutable::<()>());
+        assert!(is_known_immutable::<std::num::NonZeroI8>());
+        assert!(is_known_immutable::<std::num::NonZeroI16>());
+        assert!(is_known_immutable::<std::num::NonZeroI32>());
+        assert!(is_known_immutable::<std::num::NonZeroI64>());
+        assert!(is_known_immutable::<std::num::NonZeroI128>());
+        assert!(is_known_immutable::<std::num::NonZeroIsize>());
+        assert!(is_known_immutable::<std::num::NonZeroU8>());
+        assert!(is_known_immutable::<std::num::NonZeroU16>());
+        assert!(is_known_immutable::<std::num::NonZeroU32>());
+        assert!(is_known_immutable::<std::num::NonZeroU64>());
+        assert!(is_known_immutable::<std::num::NonZeroU128>());
+        assert!(is_known_immutable::<std::num::NonZeroUsize>());
+        assert!(is_known_immutable::<std::cmp::Ordering>());
+        assert!(is_known_immutable::<std::time::Duration>());
+        assert!(is_known_immutable::<String>());
+        assert!(is_known_immutable::<std::net::Ipv4Addr>());
+        assert!(is_known_immutable::<std::net::Ipv6Addr>());
+        assert!(is_known_immutable::<std::net::IpAddr>());
+        assert!(is_known_immutable::<std::net::SocketAddrV4>());
+        assert!(is_known_immutable::<std::net::SocketAddrV6>());
+        assert!(is_known_immutable::<std::net::SocketAddr>());
+        assert!(is_known_immutable::<std::path::PathBuf>());
+        assert!(is_known_immutable::<std::ffi::OsString>());
+        assert!(is_known_immutable::<std::ffi::CString>());
+        assert!(is_known_immutable::<std::time::Instant>());
+        assert!(is_known_immutable::<std::time::SystemTime>());
+        assert!(is_known_immutable::<&str>());
+        assert!(is_known_immutable::<&std::path::Path>());
+        assert!(is_known_immutable::<&std::ffi::OsStr>());
+        assert!(is_known_immutable::<&std::ffi::CStr>());
+        assert!(is_known_immutable::<&[u8]>());
+        assert!(!is_known_immutable::<std::cell::Cell<u32>>());
+        assert!(!is_known_immutable::<std::sync::atomic::AtomicUsize>());
+        assert!(!is_known_immutable::<&std::sync::atomic::AtomicUsize>());
     }
 }

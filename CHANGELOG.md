@@ -3,7 +3,11 @@
 
 ## Version 3
 
-* 3.9.4
+## 3.9.5
+
+* More immutable types are automatically routed to `*Index::peek*`.
+
+## 3.9.4
 
 * Harden user-code panic handling.
 

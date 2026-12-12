@@ -18,8 +18,8 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire};
 use sdd::{AtomicRaw, PrivateCollector, RawPtr};
 
 use super::utils::{
-    AsyncPager, deref_unchecked, drop_in_place, fake_ref, get_owned, is_primitive, likely, retire,
-    undefined,
+    AsyncPager, deref_unchecked, drop_in_place, fake_ref, get_owned, is_known_immutable, likely,
+    retire, undefined,
 };
 use super::{Comparable, Guard};
 use leaf::Iter as LeafIter;
@@ -866,8 +866,9 @@ where
     ///
     /// # Note
     ///
-    /// This method acquires a shared lock on the leaf node if the key or value type is non-scalar
-    /// or not a primitive, ensuring observation of any side effects resulting from operations under
+    /// This method uses lock-free lookup when both the key and value types are primitive types
+    /// or recognized immutable types defined in [`std`]. Otherwise, it acquires a shared lock on
+    /// the leaf node, ensuring observation of any side effects resulting from operations under
     /// interior mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`TreeIndex::peek`] and
     /// [`TreeIndex::peek_with`] are recommended as an alternative.
@@ -895,7 +896,7 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        if is_primitive::<K>() && is_primitive::<V>() {
+        if is_known_immutable::<K>() && is_known_immutable::<V>() {
             return self.peek_with(key, reader);
         }
         let mut pinned_pager = pin!(AsyncPager::default());
@@ -921,10 +922,12 @@ where
     ///
     /// # Note
     ///
-    /// This method acquires a shared lock on the leaf node if the key or value type is non-scalar
-    /// or not a primitive, ensuring observation of any side effects resulting from operations under
-    /// interior mutability. For scenarios where read-only access is sufficient and where reading a
-    /// potentially stale snapshot of the entry is acceptable, [`TreeIndex::peek`] and
+    /// This method uses lock-free lookup when both the key and value types are primitive types
+    /// or recognized immutable types defined in `std`.
+    /// Otherwise, it acquires a shared lock on the leaf node, ensuring observation of any side effects
+    /// resulting from operations under interior mutability. For scenarios where read-only access
+    /// is sufficient and where reading a potentially stale snapshot of the entry is acceptable,
+    /// [`TreeIndex::peek`] and
     /// [`TreeIndex::peek_with`] are recommended as an alternative.
     ///
     /// # Examples
@@ -943,7 +946,7 @@ where
     where
         Q: Comparable<K> + ?Sized,
     {
-        if is_primitive::<K>() && is_primitive::<V>() {
+        if is_known_immutable::<K>() && is_known_immutable::<V>() {
             return self.peek_with(key, reader);
         }
         let guard = Guard::new();

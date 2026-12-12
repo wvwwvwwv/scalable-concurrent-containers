@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use loom::sync::atomic::AtomicUsize;
 use sdd::{AtomicRaw, Owned, PrivateCollector};
 
-use crate::utils::is_primitive;
+use crate::utils::is_known_immutable;
 
 use super::hash_table::bucket::{Bucket, EntryPtr, INDEX};
 use super::hash_table::bucket_array::BucketArray;
@@ -859,9 +859,10 @@ where
     ///
     /// # Note
     ///
-    /// This method acquires a shared lock on the bucket if the key or value type is non-scalar or not
-    /// a primitive, ensuring observation of any side effects resulting from operations under interior
-    /// mutability. For scenarios where read-only access is sufficient and where reading a
+    /// This method uses lock-free lookup when both the key and value types are primitive types
+    /// or recognized immutable types defined in [`std`]. Otherwise, it acquires a shared lock on
+    /// the bucket, ensuring observation of any side effects resulting from operations under
+    /// interior mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`HashIndex::peek`] and
     /// [`HashIndex::peek_with`] are recommended as an alternative.
     ///
@@ -884,7 +885,7 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        if is_primitive::<K>() && is_primitive::<V>() {
+        if is_known_immutable::<K>() && is_known_immutable::<V>() {
             return self.peek_with(key, reader);
         }
         self.reader_async(key, reader).await
@@ -899,9 +900,10 @@ where
     ///
     /// # Note
     ///
-    /// This method acquires a shared lock on the bucket if the key or value type is non-scalar or not
-    /// a primitive, ensuring observation of any side effects resulting from operations under interior
-    /// mutability. For scenarios where read-only access is sufficient and where reading a
+    /// This method uses lock-free lookup when both the key and value types are primitive types
+    /// or recognized immutable types defined in [`std`]. Otherwise, it acquires a shared lock on
+    /// the bucket, ensuring observation of any side effects resulting from operations under
+    /// interior mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`HashIndex::peek`] and
     /// [`HashIndex::peek_with`] are recommended as an alternative.
     ///
@@ -921,7 +923,7 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        if is_primitive::<K>() && is_primitive::<V>() {
+        if is_known_immutable::<K>() && is_known_immutable::<V>() {
             return self.peek_with(key, reader);
         }
         self.reader_sync(key, reader)
