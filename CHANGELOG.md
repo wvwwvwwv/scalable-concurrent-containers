@@ -5,7 +5,7 @@
 
 ## 3.9.5
 
-* More immutable types are automatically routed to `*Index::peek*`.
+* Automatically route `*Index::read*` calls to `*Index::peek_with` for additional recognized immutable types.
 
 ## 3.9.4
 
@@ -45,7 +45,7 @@
 
 ## 3.8.7
 
-* Minor read performance improvement of `Hash*` containers.
+* Minor read performance improvement for `Hash*` containers.
 
 ## 3.8.6
 
@@ -61,7 +61,7 @@
 
 ## 3.8.3
 
-* Automatically route calls to `*Index::read*` to `*Index::peek_with` if both the key and value types are primitives and scalar types.
+* Automatically route calls to `*Index::read*` to `*Index::peek_with` if both the key and value types are scalar primitives.
 
 ## 3.8.2
 
@@ -101,7 +101,7 @@
 ## 3.6.11
 
 * Doc updates.
-* Minor improvement on branch prediction hints.
+* Minor improvement to branch prediction hints.
 * Minor `TreeIndex::{drop, upsert}` optimization.
 
 ## 3.6.10
@@ -405,7 +405,7 @@
 
 ## 2.2.1
 
-* Fix a minor Miri specific assertion failure.
+* Fix a minor Miri-specific assertion failure.
 
 ## 2.2.0
 

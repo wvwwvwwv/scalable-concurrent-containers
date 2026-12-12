@@ -66,7 +66,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
                 .cast::<Bucket<K, V, L, TYPE>>();
             let bucket_array_ptr_offset = u16::try_from(bucket_array_ptr_offset).unwrap_or(0);
 
-            // In case the below data block allocation fails, deallocate the bucket array.
+            // If the data block allocation below fails, deallocate the bucket array.
             let alloc_guard = ExitGuard::new((), |()| {
                 dealloc(unaligned_bucket_array_ptr.cast::<u8>().as_ptr(), layout);
             });
@@ -124,7 +124,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
     #[allow(clippy::cast_possible_truncation)] // Intended truncation.
     #[inline]
     pub(crate) const fn bucket_index(&self, hash: u64) -> usize {
-        // Take the upper n-bits to make sure that a single bucket is spread across a few adjacent
+        // Take the upper n bits to make sure that a single bucket is spread across a few adjacent
         // buckets when the hash table is resized.
         (hash >> self.hash_offset) as usize
     }
@@ -218,7 +218,7 @@ impl<K, V, L: LruList, const TYPE: char> BucketArray<K, V, L, TYPE> {
         // `1 + Log2(next_power_of_two(Log2(len)))`, rounded up to a power of two:
         // a cheap preliminary resize check.
         //
-        // `2 -> 1`, `4-> 2`, `8 -> 4`, `1024 -> 8`, `1048576 -> 8`, and `2^58 -> 8`.
+        // `2 -> 1`, `4 -> 2`, `8 -> 4`, `1024 -> 8`, `1048576 -> 8`, and `2^58 -> 8`.
         (1 + self.sample_size.trailing_zeros()).next_power_of_two() as usize
     }
 

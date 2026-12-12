@@ -19,7 +19,7 @@ use crate::utils::{
 };
 use crate::{Comparable, Guard};
 
-/// [`InternalNode`] is a parent of [`Node`].
+/// [`InternalNode`] is a parent of child [`Node`] instances.
 pub struct InternalNode<K, V> {
     /// A child [`Node`] that has no upper key bound.
     ///
@@ -460,7 +460,7 @@ where
                 }
                 RemoveRangeState::MaybeAbove => {
                     if valid_upper_min_node.is_some() {
-                        // `valid_upper_min_node` is not in this sub-tree.
+                        // `valid_upper_min_node` is not in this subtree.
                         self.children
                             .remove_unchecked(self.children.metadata(), pos);
                         let node_ptr = node.load(Acquire, guard);

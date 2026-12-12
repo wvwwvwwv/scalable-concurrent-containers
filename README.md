@@ -80,7 +80,7 @@ hashmap.entry_sync(4).and_modify(|v| { *v += 1 }).or_insert(5);
 assert_eq!(hashmap.read_sync(&4, |_, v| *v), Some(5));
 ```
 
-[`HashMap`](#hashmap) does not provide an [`Iterator`](https://doc.rust-lang.org/std/iter/trait.Iterator.html) since it is impossible to confine the lifetime of [`Iterator::Item`](https://doc.rust-lang.org/std/iter/trait.Iterator.html#associatedtype.Item) to the [Iterator](https://doc.rust-lang.org/std/iter/trait.Iterator.html). The limitation can be circumvented by relying on interior mutability, for example, letting the returned reference hold a lock. However, this may lead to a deadlock if not used correctly, and frequent acquisition of locks may impact performance. Therefore, [`Iterator`](https://doc.rust-lang.org/std/iter/trait.Iterator.html) is not implemented; instead, [`HashMap`](#hashmap) provides several methods to iterate over entries synchronously or asynchronously: `iter_{async|sync}`, `iter_mut_{async|sync}`, `retain_{async|sync}`, `begin_{async|sync}`, `OccupiedEntry::next_{async|sync}`, and `OccupiedEntry::remove_and_{async|sync}`.
+[`HashMap`](#hashmap) does not provide an implementation of [`Iterator`](https://doc.rust-lang.org/std/iter/trait.Iterator.html) for lock-protected entry references, because [`Iterator::Item`](https://doc.rust-lang.org/std/iter/trait.Iterator.html#associatedtype.Item) cannot borrow from an individual call to `next`. An iterator could instead return a guard that holds a lock, but this can lead to deadlocks if used incorrectly, and frequent lock acquisition may affect performance. Instead, [`HashMap`](#hashmap) provides several methods to iterate over entries synchronously or asynchronously: `iter_{async|sync}`, `iter_mut_{async|sync}`, `retain_{async|sync}`, `begin_{async|sync}`, `OccupiedEntry::next_{async|sync}`, and `OccupiedEntry::remove_and_{async|sync}`.
 
 ```rust
 use futures::executor::block_on;
@@ -109,7 +109,7 @@ assert!(!hashmap.iter_sync(|k, _| *k == 3));
 // Multiple entries can be removed through `retain_sync`.
 hashmap.retain_sync(|k, v| *k == 1 && *v == 2);
 
-// `hash_map::OccupiedEntry` also can return the next closest occupied entry.
+// `hash_map::OccupiedEntry` can also return the next occupied entry.
 let first_entry = hashmap.begin_sync();
 assert_eq!(*first_entry.as_ref().unwrap().key(), 1);
 let second_entry = first_entry.and_then(|e| e.next_sync());
@@ -241,7 +241,7 @@ let hashindex: HashIndex<u64, u32> = HashIndex::default();
 
 assert!(hashindex.insert_sync(1, 0).is_ok());
 
-// Existing values can be replaced with a new one.
+// Existing values can be replaced with new ones.
 hashindex.get_sync(&1).unwrap().update(1);
 
 let guard = Guard::new();
@@ -277,7 +277,7 @@ assert!(hashcache.put_sync(2, 0).is_ok());
 // `1` becomes the most recently accessed entry in the bucket.
 assert!(hashcache.get_sync(&1).is_some());
 
-// An entry can be normally removed.
+// An entry can be removed normally.
 assert_eq!(hashcache.remove_sync(&2).unwrap(), (2, 0));
 
 block_on(async {
@@ -295,7 +295,7 @@ block_on(async {
 
 ### Locking behavior
 
-Read access is lock-free and non-blocking with an exception; unlike `peek` and `peek_with`, `read_async` and `read_sync` operations may acquire a shared lock on the target leaf node to prevent the entry from being moved by concurrent split operations. Write access to an entry is lock-free and non-blocking as long as no structural changes are required. However, when nodes are split or truncated by a write operation, other write operations on keys in the affected range are blocked.
+Read access through `peek`, `peek_with`, and iteration is lock-free and non-blocking. The `read_async` and `read_sync` methods use lock-free lookup for primitive types and recognized immutable types defined in `std`; otherwise, they acquire a shared lock on the target leaf node to synchronize access involving interior mutability. Write access to an entry is lock-free and non-blocking as long as no structural changes are required. However, when nodes are split or truncated by a write operation, other write operations on keys in the affected range are blocked.
 
 ### Entry lifetime
 
@@ -380,12 +380,12 @@ assert_eq!(treeindex.range(4..=8, &guard).count(), 5);
 
 The expected tail latency for 1,048,576 insertion operations (`K = u64, V = u64`) is less than 50 microseconds on Apple M4 Pro.
 
-### [`HashMap`](#hashmap), [`HashIndex`](#hashindex), and [`TreeIndex`](#treeindex) Multi-threaded Throughput
+### [`HashMap`](#hashmap), [`HashIndex`](#hashindex), and [`TreeIndex`](#treeindex) Multithreaded Throughput
 
-Multi-threaded throughput test results are available [here](extended_benches/README.md).
+Multithreaded throughput test results are available [here](extended_benches/README.md).
 
 ## [Changelog](CHANGELOG.md)
 
-[^1]: Uses SSE2 or AVX2 on `x86_64`, and NEON on `aarch64`. AVX2 requires `RUSTFLAGS='-C target_feature=+avx2'`.
+[^1]: Uses SSE2 or AVX2 on `x86_64`, and NEON on `aarch64`. AVX2 requires `RUSTFLAGS='-C target-feature=+avx2'`.
 [^2]: [`Loom`](https://github.com/tokio-rs/loom) requires a deterministic hash function and is incompatible with [`RandomState`](https://doc.rust-lang.org/beta/std/hash/struct.RandomState.html).
 [^3]: `features = ["equivalent", "loom", "serde"]`.

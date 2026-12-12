@@ -333,7 +333,7 @@ where
 
     /// Puts a key-value pair into the [`HashCache`].
     ///
-    /// Returns `Some` if an entry was evicted for the new key-value pair.
+    /// Returns `Ok(Some((key, value)))` if an entry was evicted for the new key-value pair.
     ///
     /// # Note
     ///
@@ -372,7 +372,7 @@ where
 
     /// Puts a key-value pair into the [`HashCache`].
     ///
-    /// Returns `Some` if an entry was evicted for the new key-value pair.
+    /// Returns `Ok(Some((key, value)))` if an entry was evicted for the new key-value pair.
     ///
     /// # Note
     ///
@@ -1358,7 +1358,7 @@ where
 {
     /// Iterates over all the entries in the [`HashCache`] to print them.
     ///
-    /// ## Locking behavior
+    /// # Locking behavior
     ///
     /// Shared locks on buckets are acquired during iteration; therefore, any [`Entry`],
     /// [`OccupiedEntry`], or [`VacantEntry`] owned by the current thread will lead to a deadlock.
@@ -1450,7 +1450,7 @@ where
 {
     /// Compares two [`HashCache`] instances.
     ///
-    /// ## Locking behavior
+    /// # Locking behavior
     ///
     /// Shared locks on buckets are acquired when comparing two instances of [`HashCache`]; therefore,
     /// this may lead to a deadlock if the instances are being modified by another thread.
@@ -1737,7 +1737,7 @@ where
         self.locked_bucket.entry_mut(&mut self.entry_ptr).1
     }
 
-    /// Sets the value of the entry, and returns the old value.
+    /// Sets the value of the entry and returns the old value.
     ///
     /// # Examples
     ///
@@ -1760,7 +1760,7 @@ where
         replace(self.get_mut(), val)
     }
 
-    /// Takes the value out of the entry, and returns it.
+    /// Takes the value out of the entry and returns it.
     ///
     /// # Examples
     ///
@@ -1944,7 +1944,7 @@ impl<K, V> ConsumableEntry<'_, K, V> {
             .remove(self.locked_bucket.data_block, self.entry_ptr)
     }
 
-    /// Returns a reference to the entry.
+    /// Returns a reference to the key.
     ///
     /// # Examples
     ///

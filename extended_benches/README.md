@@ -1,16 +1,16 @@
-# Multi-threaded Throughput Tests for SCC
+# Multithreaded Throughput Tests for SCC
 
 The benchmark tests are based on [`conc-map-bench`](https://github.com/xacrimon/conc-map-bench).
 
 ## Intel
 
 ```
-Rust: 1.100.0 (RUSTFLAGS='-C target_feature=+avx2')
+Rust: 1.100.0 (RUSTFLAGS='-C target-feature=+avx2')
 OS: SLES 15 SP7
 CPU: Intel(R) Xeon(R) Gold 6448H (24 cores, 48 threads)
 ```
 
-### Read Heavy
+### Read-heavy workload
 
 ```
 read  insert remove update
@@ -32,7 +32,7 @@ read  insert remove update
 :-------------------------:|:-------------------------:
 ![](results_intel/Exchange.throughput.svg) | ![](results_intel/Exchange.latency.svg)
 
-### Rapid Grow
+### Rapid-growth workload
 
 ```
 read  insert remove update
@@ -52,7 +52,7 @@ OS: macOS 27.2.1
 CPU: Apple M4 Pro
 ```
 
-### Read Heavy
+### Read-heavy workload
 
 ```
 read  insert remove update
@@ -74,7 +74,7 @@ read  insert remove update
 :-------------------------:|:-------------------------:
 ![](results/Exchange.throughput.svg) | ![](results/Exchange.latency.svg)
 
-### Rapid Grow
+### Rapid-growth workload
 
 ```
 read  insert remove update

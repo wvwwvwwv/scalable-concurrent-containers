@@ -19,7 +19,7 @@ use crate::utils::{
 };
 use crate::{Comparable, Guard};
 
-/// [`LeafNode`] is an ordered collection of [`Leaf`].
+/// [`LeafNode`] is an ordered collection of [`Leaf`] instances.
 #[repr(C)]
 pub struct LeafNode<K, V> {
     /// A child [`Leaf`] that has no upper key bound.
@@ -189,7 +189,7 @@ where
         Ok(None)
     }
 
-    /// Returns an [`Iter`] pointing to the left-most leaf in the entire tree.
+    /// Returns an [`Iter`] pointing to the leftmost leaf in the entire tree.
     #[inline]
     pub(super) fn min<'g>(&self, guard: &'g Guard) -> Option<Iter<'g, K, V>> {
         let mut min_leaf = None;
@@ -216,7 +216,7 @@ where
         Some(rev_iter.rev())
     }
 
-    /// Returns a [`RevIter`] pointing to the right-most leaf in the entire tree.
+    /// Returns a [`RevIter`] pointing to the rightmost leaf in the entire tree.
     #[inline]
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
         if let Some(unbounded) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {

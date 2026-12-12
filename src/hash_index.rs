@@ -34,7 +34,7 @@ use super::{Equivalent, Guard};
 /// [`HashMap`](super::HashMap) except its [`peek`](Self::peek), [`peek_with`](Self::peek_with), and
 /// scan operations are lock-free.
 ///
-/// ## The key differences between [`HashIndex`] and [`HashMap`](crate::HashMap).
+/// ## The key differences between [`HashIndex`] and [`HashMap`](crate::HashMap)
 ///
 /// * Lock-free read: [`peek`](Self::peek), [`peek_with`](Self::peek_with), and scan operations are
 ///   never blocked and do not modify shared data.
@@ -210,16 +210,14 @@ where
 {
     /// Temporarily increases the minimum capacity of the [`HashIndex`].
     ///
-    /// A [`Reserve`] is returned if the [`HashIndex`] could increase the minimum capacity while
-    /// the increased capacity is not exclusively owned by the returned [`Reserve`], allowing
-    /// others to benefit from it. The memory for the additional space may not be immediately
-    /// allocated if the [`HashIndex`] is empty or currently being resized; however, once the memory
-    /// is reserved eventually, the capacity will not shrink below the additional capacity until
-    /// the returned [`Reserve`] is dropped.
+    /// A [`Reserve`] is returned if the [`HashIndex`] can increase the minimum capacity. The
+    /// increased capacity is shared by all users of the index. Additional bucket storage may not
+    /// be allocated immediately if the index is empty or currently being resized. Once allocated,
+    /// the capacity will not shrink below the increased minimum until the [`Reserve`] is dropped.
     ///
     /// # Errors
     ///
-    /// Returns `None` if a too-large number is given.
+    /// Returns `None` if the requested additional capacity exceeds the supported limit.
     ///
     /// # Examples
     ///
@@ -547,7 +545,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error along with the supplied key-value pair if the key exists.
+    /// Returns an error containing the supplied key-value pair if the key exists.
     ///
     /// # Examples
     ///
@@ -573,10 +571,8 @@ where
 
     /// Removes a key-value pair if the key exists.
     ///
-    /// Returns `false` if the key does not exist.
-    ///
-    /// Returns `true` if the key existed and the condition was met after marking the entry
-    /// unreachable; the memory will be reclaimed later.
+    /// Returns `false` if the key does not exist. Otherwise, marks the entry unreachable and
+    /// returns `true`; the memory will be reclaimed later.
     ///
     /// # Examples
     ///
@@ -603,10 +599,8 @@ where
 
     /// Removes a key-value pair if the key exists.
     ///
-    /// Returns `false` if the key does not exist.
-    ///
-    /// Returns `true` if the key existed and the condition was met after marking the entry
-    /// unreachable; the memory will be reclaimed later.
+    /// Returns `false` if the key does not exist. Otherwise, marks the entry unreachable and
+    /// returns `true`; the memory will be reclaimed later.
     ///
     /// # Examples
     ///
@@ -629,10 +623,8 @@ where
 
     /// Removes a key-value pair if the key exists and the given condition is met.
     ///
-    /// Returns `false` if the key does not exist or the condition was not met.
-    ///
-    /// Returns `true` if the key existed and the condition was met after marking the entry
-    /// unreachable; the memory will be reclaimed later.
+    /// Returns `false` if the key does not exist or the condition is not met. Otherwise, marks
+    /// the entry unreachable and returns `true`; the memory will be reclaimed later.
     ///
     /// # Examples
     ///
@@ -670,10 +662,8 @@ where
 
     /// Removes a key-value pair if the key exists and the given condition is met.
     ///
-    /// Returns `false` if the key does not exist or the condition was not met.
-    ///
-    /// Returns `true` if the key existed and the condition was met after marking the entry
-    /// unreachable; the memory will be reclaimed later.
+    /// Returns `false` if the key does not exist or the condition is not met. Otherwise, marks
+    /// the entry unreachable and returns `true`; the memory will be reclaimed later.
     ///
     /// # Examples
     ///
@@ -864,7 +854,7 @@ where
     /// the bucket, ensuring observation of any side effects resulting from operations under
     /// interior mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`HashIndex::peek`] and
-    /// [`HashIndex::peek_with`] are recommended as an alternative.
+    /// [`HashIndex::peek_with`] are recommended as alternatives.
     ///
     /// # Examples
     ///
@@ -905,7 +895,7 @@ where
     /// the bucket, ensuring observation of any side effects resulting from operations under
     /// interior mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`HashIndex::peek`] and
-    /// [`HashIndex::peek_with`] are recommended as an alternative.
+    /// [`HashIndex::peek_with`] are recommended as alternatives.
     ///
     /// # Examples
     ///
@@ -2041,7 +2031,7 @@ where
         self.key
     }
 
-    /// Sets the value of the entry with its key, and returns an [`OccupiedEntry`].
+    /// Sets the value of the entry with its key and returns an [`OccupiedEntry`].
     ///
     /// # Examples
     ///

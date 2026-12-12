@@ -159,7 +159,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         self.len.load(Relaxed)
     }
 
-    /// Reserves memory for insertion and then constructs the key-value pair in-place.
+    /// Reserves memory for insertion and then constructs the key-value pair in place.
     #[inline]
     pub(crate) fn insert(
         &self,
@@ -873,7 +873,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         self.find_entry::<Q, false>(data_block, key, hash)
     }
 
-    /// Searches an entry containing the key.
+    /// Searches for an entry containing the key.
     #[inline]
     fn find_entry<'g, Q, const LOCKED: bool>(
         &self,
@@ -1720,7 +1720,7 @@ fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_
         }
     }
 
-    // Fall back to compiler-optimization.
+    // Fall back to compiler optimization.
     //
     // The loop is expected to be vectorized by the compiler (https://godbolt.org/z/bcWYsaPbY).
     let mut bitmap = 0_u32;

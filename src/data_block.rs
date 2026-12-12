@@ -33,13 +33,13 @@ impl<K, V, const LEN: usize> DataBlock<K, V, LEN> {
         unsafe { self.vals.get().cast::<V>().add(pos) }
     }
 
-    /// Reads the key-value at the specified position.
+    /// Reads the key-value pair at the specified position.
     #[inline]
     pub(crate) const fn read(&self, pos: usize) -> (K, V) {
         unsafe { (self.key_ptr(pos).read(), self.val_ptr(pos).read()) }
     }
 
-    /// Writes the key-value at the specified position.
+    /// Writes the key-value pair at the specified position.
     #[inline]
     pub(crate) const fn write(&self, pos: usize, key: K, val: V) {
         unsafe {
@@ -59,7 +59,7 @@ impl<K, V, const LEN: usize> DataBlock<K, V, LEN> {
         }
     }
 
-    /// Drops the key-value at the specified position.
+    /// Drops the key-value pair at the specified position.
     #[inline]
     pub(crate) fn drop_in_place(&self, pos: usize) {
         unsafe {

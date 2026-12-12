@@ -141,7 +141,7 @@ where
         }
     }
 
-    /// Returns a [`RevIter`] pointing to the right-most leaf in the entire tree.
+    /// Returns a [`RevIter`] pointing to the rightmost leaf in the entire tree.
     #[inline]
     pub(super) fn max<'g>(&self, guard: &'g Guard) -> Option<RevIter<'g, K, V>> {
         match &self {

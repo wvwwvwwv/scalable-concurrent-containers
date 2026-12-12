@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup default stable
-      - run: RUSTFLAGS='-C target_feature=+avx2' cargo test --release
+      - run: RUSTFLAGS='-C target-feature=+avx2' cargo test --release
 
   test-32-bit:
     name: 32-bit

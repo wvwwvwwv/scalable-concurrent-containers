@@ -110,8 +110,9 @@ where
 
     /// Reserves the specified capacity.
     ///
-    /// Returns the actually allocated capacity. Returns `0` if the sum of the current minimum
-    /// capacity and the additional capacity exceeds [`Self::maximum_capacity`].
+    /// Returns the additional reserved capacity, which may not be allocated immediately.
+    /// Returns `0` if the sum of the current minimum capacity and the additional capacity exceeds
+    /// [`Self::maximum_capacity`].
     fn reserve_capacity(&self, additional_capacity: usize) -> usize {
         let mut current_minimum_capacity = self.minimum_capacity_var().load(Relaxed);
         loop {
@@ -1516,7 +1517,7 @@ where
 pub(super) const MAXIMUM_CAPACITY_LIMIT: usize =
     (1_usize << (usize::BITS - REF_COUNT_BITS - 1)) * REHASHING_UNIT_LEN * BUCKET_LEN;
 
-/// Number of buckets to rehash per each [`HashTable::incremental_rehash_sync`] or
+/// Number of buckets to rehash per [`HashTable::incremental_rehash_sync`] or
 /// [`HashTable::incremental_rehash_async`] call.
 pub(super) const REHASHING_UNIT_LEN: usize = BUCKET_LEN * 2;
 

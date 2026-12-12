@@ -69,7 +69,7 @@ pub(crate) trait LockPager {
     /// Registers the [`Pager`] in the [`Lock`], or synchronously waits for the [`Lock`] to be
     /// available.
     ///
-    /// Returns `true` if the thread can retry the operation in-place.
+    /// Returns `true` if the thread can retry the operation in place.
     #[must_use]
     fn try_wait<const READ: bool>(&mut self, lock: &Lock) -> bool;
 
@@ -290,7 +290,7 @@ unsafe impl Send for AsyncGuard {}
 unsafe impl Sync for AsyncGuard {}
 
 impl AsyncPager {
-    /// Awaits the [`Lock`] to be available.
+    /// Waits asynchronously for the [`Lock`] to become available.
     #[inline]
     pub async fn wait(self: &mut Pin<&mut Self>) {
         let this = unsafe { ptr::read(self) };

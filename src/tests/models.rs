@@ -314,7 +314,7 @@ fn tree_index_remove_leaf_node() {
     });
 }
 
-// Check if keys are visible while a node is being deallocated.
+// Check whether keys are visible while a node is being deallocated.
 #[test]
 fn tree_index_remove_internal_node() {
     let _guard = SERIALIZER.lock().unwrap();

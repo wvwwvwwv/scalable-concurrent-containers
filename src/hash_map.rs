@@ -244,15 +244,13 @@ where
     /// Temporarily increases the minimum capacity of the [`HashMap`] to prevent shrinking.
     ///
     /// A [`Reserve`] is returned if the [`HashMap`] can increase the minimum capacity. The
-    /// increased capacity is not exclusively owned by the returned [`Reserve`], allowing others to
-    /// benefit from it. The memory for the additional space may not be immediately allocated if
-    /// the [`HashMap`] is empty or currently being resized; however, once the memory is eventually reserved,
-    /// the capacity will not shrink below the additional capacity until the returned
-    /// [`Reserve`] is dropped.
+    /// increased capacity is shared by all users of the map. Additional bucket storage may not
+    /// be allocated immediately if the map is empty or currently being resized. Once allocated,
+    /// the capacity will not shrink below the increased minimum until the [`Reserve`] is dropped.
     ///
     /// # Errors
     ///
-    /// Returns `None` if a too-large number is given.
+    /// Returns `None` if the requested additional capacity exceeds the supported limit.
     ///
     /// # Examples
     ///
@@ -604,7 +602,7 @@ where
 
     /// Upserts a key-value pair into the [`HashMap`].
     ///
-    /// Returns the old value if the [`HashMap`] has this key present, or returns `None`.
+    /// Returns the old value if the key exists, or `None` otherwise.
     ///
     /// # Examples
     ///
@@ -632,7 +630,7 @@ where
 
     /// Upserts a key-value pair into the [`HashMap`].
     ///
-    /// Returns the old value if the [`HashMap`] has this key present, or returns `None`.
+    /// Returns the old value if the key exists, or `None` otherwise.
     ///
     /// # Examples
     ///
@@ -656,7 +654,7 @@ where
         }
     }
 
-    /// Updates an existing key-value pair in-place.
+    /// Updates an existing key-value pair in place.
     ///
     /// Returns `None` if the key does not exist.
     ///
@@ -691,7 +689,7 @@ where
         }
     }
 
-    /// Updates an existing key-value pair in-place.
+    /// Updates an existing key-value pair in place.
     ///
     /// Returns `None` if the key does not exist.
     ///
@@ -2023,7 +2021,7 @@ where
         self.locked_bucket.entry_mut(&mut self.entry_ptr).1
     }
 
-    /// Sets the value of the entry, and returns the old value.
+    /// Sets the value of the entry and returns the old value.
     ///
     /// # Examples
     ///
@@ -2046,7 +2044,7 @@ where
         replace(self.get_mut(), val)
     }
 
-    /// Takes the value out of the entry, and returns it.
+    /// Takes the value out of the entry and returns it.
     ///
     /// # Examples
     ///
@@ -2327,7 +2325,7 @@ where
         self.key
     }
 
-    /// Sets the value of the entry with its key, and returns an [`OccupiedEntry`].
+    /// Sets the value of the entry with its key and returns an [`OccupiedEntry`].
     ///
     /// # Examples
     ///

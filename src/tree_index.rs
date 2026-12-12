@@ -36,9 +36,8 @@ use node::Node;
 ///
 /// ## Note
 ///
-/// [`TreeIndex`] methods are linearizable. However, its iterator methods are not; [`Iter`] and
-/// [`Range`] are only guaranteed to observe events that happened before the first call to
-/// [`Iterator::next`].
+/// Individual [`TreeIndex`] operations are linearizable, but iteration does not provide an atomic
+/// snapshot. [`Iter`] and [`Range`] may observe concurrent insertions and removals.
 ///
 /// ## The key features of [`TreeIndex`]
 ///
@@ -58,10 +57,10 @@ use node::Node;
 ///
 /// Read access through [`peek`](Self::peek), [`peek_with`](Self::peek_with), and iteration is
 /// lock-free and non-blocking. [`read_async`](Self::read_async) and [`read_sync`](Self::read_sync)
-/// acquire a shared lock unless both key and value types are primitive. Write access to an entry
-/// is also lock-free and non-blocking as long as no structural changes are required. However,
-/// when nodes are split or merged by a write operation, other write operations on keys in the
-/// affected range are blocked.
+/// acquire a shared lock unless both the key and value types are primitive types or recognized
+/// immutable types defined in [`std`]. Write access to an entry is also lock-free and non-blocking
+/// as long as no structural changes are required. However, when nodes are split or merged by a
+/// write operation, other write operations on keys in the affected range are blocked.
 ///
 /// ### Synchronous methods in an asynchronous code block
 ///
@@ -447,8 +446,8 @@ where
 
     /// Removes a key-value pair.
     ///
-    /// Returns `false` if the key does not exist. Returns `true` if the key existed and the
-    /// condition was met after marking the entry unreachable; the memory will be reclaimed later.
+    /// Returns `false` if the key does not exist. Otherwise, marks the entry unreachable and
+    /// returns `true`; the memory will be reclaimed later.
     ///
     /// # Examples
     ///
@@ -474,10 +473,8 @@ where
 
     /// Removes a key-value pair.
     ///
-    /// Returns `false` if the key does not exist.
-    ///
-    /// Returns `true` if the key existed and the condition was met after marking the entry
-    /// unreachable; the memory will be reclaimed later.
+    /// Returns `false` if the key does not exist. Otherwise, marks the entry unreachable and
+    /// returns `true`; the memory will be reclaimed later.
     ///
     /// # Examples
     ///
@@ -500,9 +497,8 @@ where
 
     /// Removes a key-value pair if the given condition is met.
     ///
-    /// Returns `false` if the key does not exist or the condition was not met. Returns `true` if
-    /// the key existed and the condition was met after marking the entry unreachable; the memory
-    /// will be reclaimed later.
+    /// Returns `false` if the key does not exist or the condition is not met. Otherwise, marks
+    /// the entry unreachable and returns `true`; the memory will be reclaimed later.
     ///
     /// # Examples
     ///
@@ -560,10 +556,8 @@ where
 
     /// Removes a key-value pair if the given condition is met.
     ///
-    /// Returns `false` if the key does not exist or the condition was not met.
-    ///
-    /// Returns `true` if the key existed and the condition was met after marking the entry
-    /// unreachable; the memory will be reclaimed later.
+    /// Returns `false` if the key does not exist or the condition is not met. Otherwise, marks
+    /// the entry unreachable and returns `true`; the memory will be reclaimed later.
     ///
     /// # Examples
     ///
@@ -604,8 +598,8 @@ where
 
     /// Removes keys in the specified range.
     ///
-    /// This method removes internal nodes that are definitely contained in the specified range
-    /// first, and then removes remaining entries individually.
+    /// Removes internal nodes fully contained in the specified range first, then removes the
+    /// remaining entries individually.
     ///
     /// # Note
     ///
@@ -683,8 +677,8 @@ where
 
     /// Removes keys in the specified range.
     ///
-    /// This method removes internal nodes that are definitely contained in the specified range
-    /// first, and then removes remaining entries individually.
+    /// Removes internal nodes fully contained in the specified range first, then removes the
+    /// remaining entries individually.
     ///
     /// # Note
     ///
@@ -742,8 +736,8 @@ where
 
     /// Returns a guarded reference to the value for the specified key without acquiring locks.
     ///
-    /// Returns `None` if the key does not exist. The returned reference can survive as long as the
-    /// associated [`Guard`] is alive.
+    /// Returns `None` if the key does not exist. The returned reference remains valid only while
+    /// both this [`TreeIndex`] and the associated [`Guard`] are borrowed.
     ///
     /// # Note
     ///
@@ -817,8 +811,8 @@ where
 
     /// Returns a guarded reference to the key-value pair for the specified key without acquiring locks.
     ///
-    /// Returns `None` if the key does not exist. The returned reference can survive as long as the
-    /// associated [`Guard`] is alive.
+    /// Returns `None` if the key does not exist. The returned reference remains valid only while
+    /// both this [`TreeIndex`] and the associated [`Guard`] are borrowed.
     ///
     /// # Note
     ///
@@ -871,7 +865,7 @@ where
     /// the leaf node, ensuring observation of any side effects resulting from operations under
     /// interior mutability. For scenarios where read-only access is sufficient and where reading a
     /// potentially stale snapshot of the entry is acceptable, [`TreeIndex::peek`] and
-    /// [`TreeIndex::peek_with`] are recommended as an alternative.
+    /// [`TreeIndex::peek_with`] are recommended as alternatives.
     ///
     /// # Examples
     ///
@@ -923,12 +917,11 @@ where
     /// # Note
     ///
     /// This method uses lock-free lookup when both the key and value types are primitive types
-    /// or recognized immutable types defined in `std`.
-    /// Otherwise, it acquires a shared lock on the leaf node, ensuring observation of any side effects
-    /// resulting from operations under interior mutability. For scenarios where read-only access
-    /// is sufficient and where reading a potentially stale snapshot of the entry is acceptable,
-    /// [`TreeIndex::peek`] and
-    /// [`TreeIndex::peek_with`] are recommended as an alternative.
+    /// or recognized immutable types defined in [`std`]. Otherwise, it acquires a shared lock on
+    /// the leaf node, ensuring observation of any side effects resulting from operations under
+    /// interior mutability. For scenarios where read-only access is sufficient and where reading a
+    /// potentially stale snapshot of the entry is acceptable, [`TreeIndex::peek`] and
+    /// [`TreeIndex::peek_with`] are recommended as alternatives.
     ///
     /// # Examples
     ///
@@ -1018,9 +1011,8 @@ where
     /// Returns an [`Iter`].
     ///
     /// The returned [`Iter`] is a [`DoubleEndedIterator`] that allows scanning in both ascending
-    /// and descending order. [`Iter`] may miss newly inserted key-value pairs after the invocation
-    /// of this method, because [`Self::iter`] is the linearization point whereas [`Iter::next`] and
-    /// [`Iter::next_back`] are not.
+    /// and descending order. Iteration does not provide an atomic snapshot: it may miss entries
+    /// inserted after this method is called and may yield entries removed concurrently.
     ///
     /// # Examples
     ///
@@ -1406,7 +1398,7 @@ impl<'t, K, V> Iter<'t, K, V>
 where
     K: Ord,
 {
-    /// Checks if both ends of the iterators collide.
+    /// Checks whether the forward and backward iterators meet.
     fn check_collision<const FORWARD: bool>(
         &self,
         entry: (&'t K, &'t V),
@@ -1795,19 +1787,19 @@ where
         None
     }
 
-    /// Moves to the prev entry without checking the bounds.
+    /// Moves to the previous entry without checking the bounds.
     #[inline]
     fn backward_unbounded(&mut self) -> Option<(&'t K, &'t V)> {
         if self.backward.is_none() {
             return self.start_backward();
         }
 
-        // Go to the next entry.
+        // Go to the previous entry.
         if let Some(leaf_iter) = self.backward.as_mut() {
             if let Some(result) = leaf_iter.next() {
                 return Some(result);
             }
-            // Go to the next leaf node.
+            // Go to the previous leaf.
             if let Some(entry) = leaf_iter.jump(self.guard) {
                 let min_key = leaf_iter.min_key();
                 self.set_check_lower_bound(min_key);
@@ -1831,7 +1823,7 @@ where
         };
     }
 
-    /// Sets whether to check the upper bound.
+    /// Sets whether to check the lower bound.
     #[inline]
     fn set_check_lower_bound(&mut self, min_key: Option<&'t K>) {
         self.check_lower_bound = match self.bounds.start_bound() {
@@ -1841,7 +1833,7 @@ where
         };
     }
 
-    /// Checks if both ends of the iterators collide.
+    /// Checks whether the forward and backward iterators meet.
     fn check_collision<const FORWARD: bool>(
         &self,
         entry: (&'t K, &'t V),

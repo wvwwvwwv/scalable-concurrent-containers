@@ -113,16 +113,14 @@ where
 {
     /// Temporarily increases the minimum capacity of the [`HashSet`].
     ///
-    /// A [`Reserve`] is returned if the [`HashSet`] could increase the minimum capacity while the
-    /// increased capacity is not exclusively owned by the returned [`Reserve`], allowing others to
-    /// benefit from it. The memory for the additional space may not be immediately allocated if
-    /// the [`HashSet`] is empty or currently being resized; however, once the memory is reserved
-    /// eventually, the capacity will not shrink below the additional capacity until the returned
-    /// [`Reserve`] is dropped.
+    /// A [`Reserve`] is returned if the [`HashSet`] can increase the minimum capacity. The
+    /// increased capacity is shared by all users of the set. Additional bucket storage may not
+    /// be allocated immediately if the set is empty or currently being resized. Once allocated,
+    /// the capacity will not shrink below the increased minimum until the [`Reserve`] is dropped.
     ///
     /// # Errors
     ///
-    /// Returns `None` if a too-large number is given.
+    /// Returns `None` if the requested additional capacity exceeds the supported limit.
     ///
     /// # Examples
     ///
@@ -1067,7 +1065,7 @@ where
 {
     /// Compares two [`HashSet`] instances.
     ///
-    /// ### Locking behavior
+    /// # Locking behavior
     ///
     /// Shared locks on buckets are acquired when comparing two instances of [`HashSet`]; therefore,
     /// it may lead to a deadlock if the instances are being modified by another thread.
@@ -1085,7 +1083,7 @@ where
     K: Eq + Hash,
     H: BuildHasher,
 {
-    /// Takes ownership of the value from the [`HashSet`].
+    /// Takes ownership of the key from the [`HashSet`].
     ///
     /// # Examples
     ///
@@ -1103,7 +1101,7 @@ where
         self.occupied.remove_entry().0
     }
 
-    /// Gets a reference to the value in the entry.
+    /// Gets a reference to the key in the entry.
     ///
     /// # Examples
     ///
