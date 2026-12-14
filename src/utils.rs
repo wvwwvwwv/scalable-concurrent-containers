@@ -132,6 +132,13 @@ pub(crate) fn is_known_immutable<T: ?Sized>() -> bool {
         || name == type_name::<std::cmp::Ordering>()
         || name == type_name::<std::time::Duration>()
         || name == type_name::<String>()
+        || name == type_name::<Box<[u8]>>()
+        || name == type_name::<Box<str>>()
+        || name == type_name::<std::sync::Arc<[u8]>>()
+        || name == type_name::<std::sync::Arc<str>>()
+        || name == type_name::<std::rc::Rc<[u8]>>()
+        || name == type_name::<std::rc::Rc<str>>()
+        || name == type_name::<Vec<u8>>()
         || name == type_name::<std::net::Ipv4Addr>()
         || name == type_name::<std::net::Ipv6Addr>()
         || name == type_name::<std::net::IpAddr>()
@@ -478,6 +485,13 @@ mod tests {
         assert!(is_known_immutable::<std::cmp::Ordering>());
         assert!(is_known_immutable::<std::time::Duration>());
         assert!(is_known_immutable::<String>());
+        assert!(is_known_immutable::<Box<[u8]>>());
+        assert!(is_known_immutable::<Box<str>>());
+        assert!(is_known_immutable::<std::sync::Arc<[u8]>>());
+        assert!(is_known_immutable::<std::sync::Arc<str>>());
+        assert!(is_known_immutable::<std::rc::Rc<[u8]>>());
+        assert!(is_known_immutable::<std::rc::Rc<str>>());
+        assert!(is_known_immutable::<Vec<u8>>());
         assert!(is_known_immutable::<std::net::Ipv4Addr>());
         assert!(is_known_immutable::<std::net::Ipv6Addr>());
         assert!(is_known_immutable::<std::net::IpAddr>());

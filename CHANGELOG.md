@@ -3,7 +3,7 @@
 
 ## Version 3
 
-## 3.9.5
+## 3.9.5 - 3.9.6
 
 * Automatically route `*Index::read*` calls to `*Index::peek_with` for additional recognized immutable types.
 
