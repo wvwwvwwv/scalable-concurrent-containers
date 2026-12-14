@@ -8,9 +8,9 @@ A collection of high-performance asynchronous/concurrent containers with both as
 
 #### Features
 
-- Leverages the PAX storage format for optimized read/write performance.
 - Provides both asynchronous and synchronous interfaces.
 - SIMD lookup to scan multiple entries in parallel. [^1]
+- Uses the PAX storage format for balanced read/write performance.
 - [`Equivalent`](https://github.com/indexmap-rs/equivalent), [`Loom`](https://github.com/tokio-rs/loom) [^2] and [`Serde`](https://github.com/serde-rs/serde) support. [^3]
 
 #### Concurrent Containers
