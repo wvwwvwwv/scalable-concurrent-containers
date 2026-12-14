@@ -3,7 +3,11 @@
 
 ## Version 3
 
-## 3.9.5 - 3.9.6
+## 3.9.6
+
+* Fix a `Miri` aliasing issue in `HashIndex` when `peek*` keeps a reference to a `Box<T>` after resizing.
+
+## 3.9.5
 
 * Automatically route `*Index::read*` calls to `*Index::peek_with` for additional recognized immutable types.
 

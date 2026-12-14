@@ -616,12 +616,12 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                 .store(removed | (1_u32 << pos), Relaxed);
         }
 
-        let entry = if let Some(link) = link_ref(from_entry_ptr.link_ptr) {
-            link.data_block.read(from_entry_ptr.pos as usize)
-        } else {
-            data_block_ref(from_data_block).read(from_entry_ptr.pos as usize)
-        };
-        data_block.write(pos as usize, entry.0, entry.1);
+        // Copy through references without moving values for `Miri`.
+        data_block.write_snapshot(
+            pos as usize,
+            from_entry_ptr.key(from_data_block),
+            from_entry_ptr.val(from_data_block),
+        );
         if TYPE != INDEX {
             metadata
                 .occupied_bitmap

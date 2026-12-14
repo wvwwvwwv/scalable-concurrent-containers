@@ -2199,6 +2199,7 @@ mod hashindex {
     use std::hash::{BuildHasherDefault, Hasher};
     use std::hint::black_box;
     use std::panic::UnwindSafe;
+    use std::ptr;
     use std::rc::Rc;
     use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
     use std::sync::atomic::{AtomicU64, AtomicUsize, fence};
@@ -2221,6 +2222,38 @@ mod hashindex {
     static_assertions::assert_impl_all!(Iter<'static, String, String>: UnwindSafe);
     static_assertions::assert_not_impl_any!(HashIndex<String, *const String>: Send, Sync);
     static_assertions::assert_not_impl_any!(Iter<'static, String, *const String>: Send, Sync);
+
+    #[test]
+    fn boxed_peek_resize() {
+        const COUNT: usize = 256;
+
+        let hashindex = HashIndex::<Box<usize>, Box<usize>>::new();
+        assert!(hashindex.insert_sync(Box::new(0), Box::new(1)).is_ok());
+        let guard = Guard::new();
+        let retained = hashindex.iter(&guard).next().unwrap();
+        let initial_capacity = hashindex.capacity();
+        let _reserve = hashindex.reserve(COUNT).unwrap();
+        for key in 1..COUNT {
+            assert!(
+                hashindex
+                    .insert_sync(Box::new(key), Box::new(key + 1))
+                    .is_ok()
+            );
+        }
+        assert!(hashindex.capacity() > initial_capacity);
+
+        let current = hashindex.iter(&guard).find(|(key, _)| ***key == 0).unwrap();
+        assert!(!ptr::eq(retained.0, current.0));
+        assert!(!ptr::eq(retained.1, current.1));
+        // Reading an old snapshot must not invalidate the relocated owning pointers.
+        assert_eq!((**retained.0, **retained.1), (0, 1));
+        assert_eq!((**current.0, **current.1), (0, 1));
+        assert_eq!(
+            hashindex.peek_with(&Box::new(0), |key, val| (**key, **val)),
+            Some((0, 1))
+        );
+        assert_eq!(hashindex.len(), COUNT);
+    }
 
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
