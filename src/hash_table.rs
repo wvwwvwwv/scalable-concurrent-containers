@@ -988,9 +988,9 @@ where
         let (target_index, end_target_index) =
             from_index_to_range(old_array.len(), current_array.len(), old_index);
         let mut unlock = ExitGuard::new(
-            (current_array, target_index, target_index),
+            (current_array, target_index, target_index, async_guard),
             #[inline]
-            |(current_array, target_index, end_target_index)| {
+            |(current_array, target_index, end_target_index, async_guard)| {
                 // Keep the array alive while releasing the acquired locks, including on cancellation.
                 async_guard.guard();
                 for i in target_index..end_target_index {
@@ -1001,13 +1001,13 @@ where
         );
         while unlock.2 < end_target_index {
             let writer =
-                unwrap_unchecked(Writer::lock_async(unlock.0.bucket(unlock.2), async_guard).await);
+                unwrap_unchecked(Writer::lock_async(unlock.0.bucket(unlock.2), unlock.3).await);
             unlock.2 += 1;
             forget(writer);
         }
 
         // Reload the old array after awaiting, since the async guard may have been reset.
-        let Some(old_array) = current_array.linked_array(async_guard.guard()) else {
+        let Some(old_array) = unlock.0.linked_array(unlock.3.guard()) else {
             return;
         };
 
