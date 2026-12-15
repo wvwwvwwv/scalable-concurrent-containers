@@ -3581,6 +3581,20 @@ mod treeindex {
         }
 
         let guard = Guard::new();
+        let keys = tree
+            .range("B".."Y", &guard)
+            .fold(Vec::new(), |mut keys, (key, _)| {
+                keys.push(key.0.as_str());
+                keys
+            });
+        assert_eq!(keys, ["B", "C", "X"]);
+        let keys = tree
+            .range("B".."Y", &guard)
+            .rfold(Vec::new(), |mut keys, (key, _)| {
+                keys.push(key.0.as_str());
+                keys
+            });
+        assert_eq!(keys, ["X", "C", "B"]);
         let mut range = tree.range("C".."Y", &guard);
         assert_eq!(range.next().unwrap().0.0, "C");
         assert_eq!(range.next_back().unwrap().0.0, "X");
@@ -4048,6 +4062,12 @@ mod treeindex {
                 assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
                 let keys = tree.iter(&guard).rfold(Vec::new(), append);
                 assert!(keys.windows(2).all(|pair| pair[0] > pair[1]));
+                let keys = tree.range(32..224, &guard).fold(Vec::new(), append);
+                assert!(keys.iter().all(|key| (32..224).contains(key)));
+                assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+                let keys = tree.range(32..224, &guard).rfold(Vec::new(), append);
+                assert!(keys.iter().all(|key| (32..224).contains(key)));
+                assert!(keys.windows(2).all(|pair| pair[0] > pair[1]));
             }
         });
     }
@@ -4129,6 +4149,186 @@ mod treeindex {
                 assert!(de_iter.next_back().is_none());
                 assert!(!de_iter.flip());
             }
+        }
+    }
+
+    #[test]
+    fn fold_range() {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        use std::ops::RangeBounds;
+
+        fn remaining<R: RangeBounds<usize>>(
+            mut range: Range<'_, usize, usize, usize, R>,
+            reverse: bool,
+        ) -> Vec<(usize, usize)> {
+            let mut entries = Vec::new();
+            loop {
+                let entry = if reverse {
+                    range.next_back()
+                } else {
+                    range.next()
+                };
+                let Some((key, value)) = entry else {
+                    return entries;
+                };
+                entries.push((*key, *value));
+            }
+        }
+
+        for len in [0, 1, 15, 64, 257] {
+            let tree = TreeIndex::new();
+            for key in (0..len).rev() {
+                assert!(tree.insert_sync(key, key * 2).is_ok());
+            }
+            for sparse in [false, true] {
+                if sparse {
+                    for key in (0..len).filter(|key| key % 3 != 0) {
+                        assert!(tree.remove_sync(&key));
+                    }
+                }
+                let guard = Guard::new();
+                let bounds = [
+                    Unbounded,
+                    Included(0),
+                    Excluded(0),
+                    Included(7),
+                    Excluded(15),
+                    Included(63),
+                    Excluded(256),
+                    Included(300),
+                ];
+                for lower in bounds {
+                    for upper in bounds {
+                        for (front, back) in
+                            [(0, 0), (1, 0), (0, 1), (3, 4), (len + 1, 0), (0, len + 1)]
+                        {
+                            for flip in [false, true] {
+                                let mut range = tree.range((lower, upper), &guard);
+                                for _ in 0..front {
+                                    range.next();
+                                }
+                                for _ in 0..back {
+                                    range.next_back();
+                                }
+                                if flip {
+                                    range.flip();
+                                }
+                                for reverse in [false, true] {
+                                    let expected = remaining(range.clone(), reverse);
+                                    let append =
+                                        |mut entries: Vec<_>, (key, value): (&usize, &usize)| {
+                                            entries.push((*key, *value));
+                                            entries
+                                        };
+                                    let actual = if reverse {
+                                        range.clone().rfold(Vec::new(), append)
+                                    } else {
+                                        range.clone().fold(Vec::new(), append)
+                                    };
+                                    assert_eq!(
+                                        actual, expected,
+                                        "len={len}, sparse={sparse}, bounds={lower:?}..{upper:?}, front={front}, back={back}, flip={flip}, reverse={reverse}"
+                                    );
+                                    if front == 0 && back == 0 && !flip {
+                                        let mut expected: Vec<_> = (0..len)
+                                            .filter(|key| {
+                                                (!sparse || key % 3 == 0)
+                                                    && (lower, upper).contains(key)
+                                            })
+                                            .map(|key| (key, key * 2))
+                                            .collect();
+                                        if reverse {
+                                            expected.reverse();
+                                        }
+                                        assert_eq!(actual, expected);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fold_range_mutation() {
+        fn scan(reverse: bool, fold: bool) -> Vec<usize> {
+            let tree = TreeIndex::new();
+            for key in (0..=512).step_by(2) {
+                assert!(tree.insert_sync(key, key).is_ok());
+            }
+            let guard = Guard::new();
+            let mut range = tree.range(64..448, &guard);
+            let mut first = true;
+            let mut append = |mut entries: Vec<_>, (key, _): (&usize, &usize)| {
+                entries.push(*key);
+                if first {
+                    first = false;
+                    for new_key in (1..512).step_by(2) {
+                        assert!(tree.insert_sync(new_key, new_key).is_ok());
+                    }
+                    tree.remove_range_sync(200..300);
+                    for new_key in 200..300 {
+                        assert!(tree.insert_sync(new_key, new_key).is_ok());
+                    }
+                }
+                entries
+            };
+            if fold {
+                if reverse {
+                    range.rfold(Vec::new(), append)
+                } else {
+                    range.fold(Vec::new(), append)
+                }
+            } else {
+                let mut entries = Vec::new();
+                loop {
+                    let entry = if reverse {
+                        range.next_back()
+                    } else {
+                        range.next()
+                    };
+                    let Some(entry) = entry else {
+                        return entries;
+                    };
+                    entries = append(entries, entry);
+                }
+            }
+        }
+
+        for reverse in [false, true] {
+            let expected = scan(reverse, false);
+            assert_ne!(expected, Vec::<usize>::new());
+            assert!(expected.iter().all(|key| (64..448).contains(key)));
+            assert_eq!(scan(reverse, true), expected);
+        }
+    }
+
+    #[test]
+    fn fold_range_panic() {
+        for reverse in [false, true] {
+            let tree = TreeIndex::new();
+            for key in 0..64 {
+                assert!(tree.insert_sync(key, key).is_ok());
+            }
+            let guard = Guard::new();
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let panic_at = if reverse { 32 } else { 31 };
+                let callback = |count, (key, _): (&usize, &usize)| {
+                    assert_ne!(*key, panic_at);
+                    count + 1
+                };
+                if reverse {
+                    tree.range(16..48, &guard).rfold(0, callback)
+                } else {
+                    tree.range(16..48, &guard).fold(0, callback)
+                }
+            }));
+            assert!(result.is_err());
+            assert!(tree.remove_sync(&32));
+            assert!(tree.insert_sync(32, 32).is_ok());
+            assert_eq!(tree.range(16..48, &guard).fold(0, |count, _| count + 1), 32);
         }
     }
 

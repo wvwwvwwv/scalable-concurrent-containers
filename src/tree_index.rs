@@ -1481,15 +1481,15 @@ where
     }
 
     #[inline]
-    fn rfold<B, F>(mut self, mut accum: B, mut f: F) -> B
+    fn rfold<B, F>(mut self, mut acc: B, mut f: F) -> B
     where
         F: FnMut(B, Self::Item) -> B,
     {
         if self.forward.is_some() {
             while let Some(entry) = self.next_back() {
-                accum = f(accum, entry);
+                acc = f(acc, entry);
             }
-            return accum;
+            return acc;
         }
 
         let Some(mut iter) = self
@@ -1497,16 +1497,16 @@ where
             .take()
             .or_else(|| deref_unchecked(self.root.load(Acquire, self.guard))?.max(self.guard))
         else {
-            return accum;
+            return acc;
         };
         loop {
             for entry in iter.by_ref() {
-                accum = f(accum, entry);
+                acc = f(acc, entry);
             }
             let Some(entry) = iter.jump(self.guard) else {
-                return accum;
+                return acc;
             };
-            accum = f(accum, entry);
+            acc = f(acc, entry);
         }
     }
 }
@@ -1551,15 +1551,15 @@ where
     }
 
     #[inline]
-    fn fold<B, F>(mut self, mut accum: B, mut f: F) -> B
+    fn fold<B, F>(mut self, mut acc: B, mut f: F) -> B
     where
         F: FnMut(B, Self::Item) -> B,
     {
         if self.backward.is_some() {
             for entry in self.by_ref() {
-                accum = f(accum, entry);
+                acc = f(acc, entry);
             }
-            return accum;
+            return acc;
         }
 
         let Some(mut iter) = self
@@ -1567,16 +1567,16 @@ where
             .take()
             .or_else(|| deref_unchecked(self.root.load(Acquire, self.guard))?.min(self.guard))
         else {
-            return accum;
+            return acc;
         };
         loop {
             for entry in iter.by_ref() {
-                accum = f(accum, entry);
+                acc = f(acc, entry);
             }
             let Some(entry) = iter.jump(self.guard) else {
-                return accum;
+                return acc;
             };
-            accum = f(accum, entry);
+            acc = f(acc, entry);
         }
     }
 }
@@ -1983,6 +1983,49 @@ where
         }
         None
     }
+
+    #[inline]
+    fn rfold<B, F>(mut self, mut acc: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        if self.forward.is_some() {
+            while let Some(entry) = self.next_back() {
+                acc = f(acc, entry);
+            }
+            return acc;
+        }
+
+        let Some(entry) = self.next_back() else {
+            return acc;
+        };
+        acc = f(acc, entry);
+        let Some(mut iter) = self.backward.take() else {
+            return acc;
+        };
+        loop {
+            if self.check_lower_bound {
+                for entry in iter.by_ref() {
+                    if !self.check_lower_bound(entry.0) {
+                        return acc;
+                    }
+                    acc = f(acc, entry);
+                }
+            } else {
+                for entry in iter.by_ref() {
+                    acc = f(acc, entry);
+                }
+            }
+            let Some(entry) = iter.jump(self.guard) else {
+                return acc;
+            };
+            self.set_check_lower_bound(iter.min_key());
+            if self.check_lower_bound && !self.check_lower_bound(entry.0) {
+                return acc;
+            }
+            acc = f(acc, entry);
+        }
+    }
 }
 impl<'t, K, V, Q, R> Iterator for Range<'t, K, V, Q, R>
 where
@@ -2004,6 +2047,49 @@ where
             return self.check_collision::<true>(entry);
         }
         None
+    }
+
+    #[inline]
+    fn fold<B, F>(mut self, mut acc: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        if self.backward.is_some() {
+            for entry in self.by_ref() {
+                acc = f(acc, entry);
+            }
+            return acc;
+        }
+
+        let Some(entry) = self.next() else {
+            return acc;
+        };
+        acc = f(acc, entry);
+        let Some(mut iter) = self.forward.take() else {
+            return acc;
+        };
+        loop {
+            if self.check_upper_bound {
+                for entry in iter.by_ref() {
+                    if !self.check_upper_bound(entry.0) {
+                        return acc;
+                    }
+                    acc = f(acc, entry);
+                }
+            } else {
+                for entry in iter.by_ref() {
+                    acc = f(acc, entry);
+                }
+            }
+            let Some(entry) = iter.jump(self.guard) else {
+                return acc;
+            };
+            self.set_check_upper_bound(iter.max_key());
+            if self.check_upper_bound && !self.check_upper_bound(entry.0) {
+                return acc;
+            }
+            acc = f(acc, entry);
+        }
     }
 }
 
