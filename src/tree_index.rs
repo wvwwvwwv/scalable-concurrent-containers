@@ -1479,6 +1479,36 @@ where
 
         None
     }
+
+    #[inline]
+    fn rfold<B, F>(mut self, mut accum: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        if self.forward.is_some() {
+            while let Some(entry) = self.next_back() {
+                accum = f(accum, entry);
+            }
+            return accum;
+        }
+
+        let Some(mut iter) = self
+            .backward
+            .take()
+            .or_else(|| deref_unchecked(self.root.load(Acquire, self.guard))?.max(self.guard))
+        else {
+            return accum;
+        };
+        loop {
+            for entry in iter.by_ref() {
+                accum = f(accum, entry);
+            }
+            let Some(entry) = iter.jump(self.guard) else {
+                return accum;
+            };
+            accum = f(accum, entry);
+        }
+    }
 }
 
 impl<'t, K, V> Iterator for Iter<'t, K, V>
@@ -1518,6 +1548,36 @@ where
         }
 
         None
+    }
+
+    #[inline]
+    fn fold<B, F>(mut self, mut accum: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        if self.backward.is_some() {
+            for entry in self.by_ref() {
+                accum = f(accum, entry);
+            }
+            return accum;
+        }
+
+        let Some(mut iter) = self
+            .forward
+            .take()
+            .or_else(|| deref_unchecked(self.root.load(Acquire, self.guard))?.min(self.guard))
+        else {
+            return accum;
+        };
+        loop {
+            for entry in iter.by_ref() {
+                accum = f(accum, entry);
+            }
+            let Some(entry) = iter.jump(self.guard) else {
+                return accum;
+            };
+            accum = f(accum, entry);
+        }
     }
 }
 

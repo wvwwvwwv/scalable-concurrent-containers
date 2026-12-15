@@ -6,6 +6,7 @@
 ## 3.9.6
 
 * Fix a `Miri` aliasing issue in `HashIndex` when `peek*` keeps a reference to a `Box<T>` after resizing.
+* Optimize `tree_index::Iter::{fold, rfold}`.
 
 ## 3.9.5
 

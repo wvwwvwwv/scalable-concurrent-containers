@@ -3965,6 +3965,121 @@ mod treeindex {
     }
 
     #[test]
+    fn fold_iter() {
+        fn scan(reverse: bool, fold: bool) -> Vec<usize> {
+            let tree = TreeIndex::new();
+            for key in (0..=512).step_by(2) {
+                assert!(tree.insert_sync(key, key).is_ok());
+            }
+            let guard = Guard::new();
+            let mut iter = tree.iter(&guard);
+            let mut first = true;
+            let mut append = |mut entries: Vec<_>, (key, _): (&usize, &usize)| {
+                entries.push(*key);
+                if first {
+                    first = false;
+                    for new_key in (1..512).step_by(2) {
+                        assert!(tree.insert_sync(new_key, new_key).is_ok());
+                    }
+                    tree.remove_range_sync(200..300);
+                    for new_key in 200..300 {
+                        assert!(tree.insert_sync(new_key, new_key).is_ok());
+                    }
+                }
+                entries
+            };
+            if fold {
+                if reverse {
+                    iter.rfold(Vec::new(), append)
+                } else {
+                    iter.fold(Vec::new(), append)
+                }
+            } else {
+                let mut entries = Vec::new();
+                loop {
+                    let entry = if reverse {
+                        iter.next_back()
+                    } else {
+                        iter.next()
+                    };
+                    let Some(entry) = entry else {
+                        return entries;
+                    };
+                    entries = append(entries, entry);
+                }
+            }
+        }
+
+        for reverse in [false, true] {
+            let expected = scan(reverse, false);
+            assert_ne!(expected, Vec::<usize>::new());
+            assert!(expected.windows(2).all(|pair| if reverse {
+                pair[0] > pair[1]
+            } else {
+                pair[0] < pair[1]
+            }));
+            assert_eq!(scan(reverse, true), expected);
+        }
+    }
+
+    #[test]
+    fn fold_iter_concurrent() {
+        let tree = TreeIndex::new();
+        for key in 0..256 {
+            assert!(tree.insert_sync(key, key).is_ok());
+        }
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..8 {
+                    tree.remove_range_sync(64..192);
+                    for key in (64..192).rev() {
+                        assert!(tree.insert_sync(key, key).is_ok());
+                    }
+                }
+            });
+            for _ in 0..32 {
+                let guard = Guard::new();
+                let append = |mut keys: Vec<_>, (key, value): (&usize, &usize)| {
+                    assert_eq!(key, value);
+                    keys.push(*key);
+                    keys
+                };
+                let keys = tree.iter(&guard).fold(Vec::new(), append);
+                assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+                let keys = tree.iter(&guard).rfold(Vec::new(), append);
+                assert!(keys.windows(2).all(|pair| pair[0] > pair[1]));
+            }
+        });
+    }
+
+    #[test]
+    fn fold_iter_panic() {
+        for reverse in [false, true] {
+            let tree = TreeIndex::new();
+            for key in 0..64 {
+                assert!(tree.insert_sync(key, key).is_ok());
+            }
+            let guard = Guard::new();
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let panic_at = if reverse { 32 } else { 31 };
+                let callback = |count, (key, _): (&usize, &usize)| {
+                    assert_ne!(*key, panic_at);
+                    count + 1
+                };
+                if reverse {
+                    tree.iter(&guard).rfold(0, callback)
+                } else {
+                    tree.iter(&guard).fold(0, callback)
+                }
+            }));
+            assert!(result.is_err());
+            assert!(tree.remove_sync(&32));
+            assert!(tree.insert_sync(32, 32).is_ok());
+            assert_eq!(tree.iter(&guard).fold(0, |count, _| count + 1), 64);
+        }
+    }
+
+    #[test]
     fn double_ended_iter() {
         let workload_size = if cfg!(miri) { 1024 } else { 16384 };
         let tree: TreeIndex<usize, ()> = TreeIndex::default();

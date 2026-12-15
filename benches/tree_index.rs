@@ -69,6 +69,7 @@ fn insert_rev(c: &mut Criterion) {
     group.finish();
 }
 
+#[allow(clippy::while_let_on_iterator)]
 fn iter(c: &mut Criterion) {
     let treeindex = populated_tree();
     let mut group = c.benchmark_group("TreeIndex: iter");
@@ -82,7 +83,83 @@ fn iter(c: &mut Criterion) {
             black_box(sum)
         });
     });
+    group.bench_function("full scan next", |b| {
+        b.iter(|| {
+            let guard = Guard::new();
+            let mut iter = treeindex.iter(&guard);
+            let mut sum = 0_u64;
+            while let Some((_, value)) = iter.next() {
+                sum = sum.wrapping_add(*black_box(value));
+            }
+            black_box(sum)
+        });
+    });
+    group.bench_function("reverse scan", |b| {
+        b.iter(|| {
+            let guard = Guard::new();
+            let sum = treeindex
+                .iter(&guard)
+                .rfold(0_u64, |sum, (_, value)| sum.wrapping_add(*black_box(value)));
+            black_box(sum)
+        });
+    });
+    group.bench_function("reverse scan next_back", |b| {
+        b.iter(|| {
+            let guard = Guard::new();
+            let mut iter = treeindex.iter(&guard);
+            let mut sum = 0_u64;
+            while let Some((_, value)) = iter.next_back() {
+                sum = sum.wrapping_add(*black_box(value));
+            }
+            black_box(sum)
+        });
+    });
     group.finish();
+
+    for workload in ["descending", "shuffled", "sparse"] {
+        let treeindex = TreeIndex::new();
+        for i in 0..KEYS {
+            let key = if workload == "descending" {
+                KEYS - i - 1
+            } else {
+                // A permutation of the power-of-two key space.
+                (i * 257) % KEYS
+            };
+            assert!(treeindex.insert_sync(key, key).is_ok());
+        }
+        let count = if workload == "sparse" {
+            for key in (0..KEYS).filter(|key| key % 4 != 0) {
+                assert!(treeindex.remove_sync(&key));
+            }
+            KEYS / 4
+        } else {
+            KEYS
+        };
+        let mut group = c.benchmark_group(format!("TreeIndex: iter {workload}"));
+        group.throughput(Throughput::Elements(count));
+        group.bench_function("fold", |b| {
+            b.iter(|| {
+                let guard = Guard::new();
+                black_box(
+                    treeindex
+                        .iter(&guard)
+                        .fold(0_u64, |sum, (_, value)| sum.wrapping_add(*black_box(value))),
+                )
+            });
+        });
+        group.bench_function("next", |b| {
+            b.iter(|| {
+                let guard = Guard::new();
+                let mut iter = treeindex.iter(&guard);
+                let mut sum = 0_u64;
+                while let Some((_, value)) = iter.next() {
+                    sum = sum.wrapping_add(*black_box(value));
+                }
+                black_box(sum)
+            });
+        });
+        group.finish();
+    }
 }
 
 fn validate_range(tree: &TreeIndex<u64, u64>, length: u64) {
