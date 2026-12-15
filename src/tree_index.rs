@@ -218,52 +218,56 @@ where
     ///     assert_eq!(treeindex.peek_with(&1, |_, v| *v), Some(10));
     /// });
     /// ```
+    #[allow(clippy::manual_async_fn)]
     #[inline]
-    pub async fn insert_async(&self, mut key: K, mut val: V) -> Result<(), (K, V)> {
-        let mut pinned_pager = pin!(AsyncPager::default());
-        loop {
-            {
-                let guard = Guard::new();
-                let root_ptr = self.root.load(Acquire, &guard);
-                if let Some(root) = deref_unchecked(root_ptr) {
-                    match root.insert::<_, false>(
-                        key,
-                        val,
-                        &self.private_collector,
-                        &mut pinned_pager,
-                        &guard,
-                    ) {
-                        Ok(r) => match r {
-                            InsertResult::Success => return Ok(()),
-                            InsertResult::Duplicate(k, v) => {
-                                return Err((k, v));
-                            }
-                            InsertResult::Full(k, v) => {
-                                (key, val) = (k, v);
-                                Node::split_root(
-                                    root_ptr,
-                                    &self.root,
-                                    &self.private_collector,
-                                    &mut pinned_pager,
-                                    &guard,
-                                );
-                            }
-                        },
-                        Err((k, v)) => (key, val) = (k, v),
+    pub fn insert_async(&self, mut key: K, mut val: V) -> impl Future<Output = Result<(), (K, V)>> {
+        // Capture arguments directly to reduce `Future` sizes.
+        async move {
+            let mut pinned_pager = pin!(AsyncPager::default());
+            loop {
+                {
+                    let guard = Guard::new();
+                    let root_ptr = self.root.load(Acquire, &guard);
+                    if let Some(root) = deref_unchecked(root_ptr) {
+                        match root.insert::<_, false>(
+                            key,
+                            val,
+                            &self.private_collector,
+                            &mut pinned_pager,
+                            &guard,
+                        ) {
+                            Ok(r) => match r {
+                                InsertResult::Success => return Ok(()),
+                                InsertResult::Duplicate(k, v) => {
+                                    return Err((k, v));
+                                }
+                                InsertResult::Full(k, v) => {
+                                    (key, val) = (k, v);
+                                    Node::split_root(
+                                        root_ptr,
+                                        &self.root,
+                                        &self.private_collector,
+                                        &mut pinned_pager,
+                                        &guard,
+                                    );
+                                }
+                            },
+                            Err((k, v)) => (key, val) = (k, v),
+                        }
+                    } else {
+                        let new_root_ptr = Node::new_leaf_node().into_raw();
+                        if self
+                            .root
+                            .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
+                            .is_err()
+                        {
+                            drop(get_owned(new_root_ptr));
+                            continue;
+                        }
                     }
-                } else {
-                    let new_root_ptr = Node::new_leaf_node().into_raw();
-                    if self
-                        .root
-                        .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
-                        .is_err()
-                    {
-                        drop(get_owned(new_root_ptr));
-                        continue;
-                    }
-                }
-            };
-            pinned_pager.wait().await;
+                };
+                pinned_pager.wait().await;
+            }
         }
     }
 
@@ -342,50 +346,54 @@ where
     ///     assert_eq!(treeindex.len(), 1);
     /// });
     /// ```
+    #[allow(clippy::manual_async_fn)]
     #[inline]
-    pub async fn upsert_async(&self, mut key: K, mut val: V) {
-        let mut pinned_pager = pin!(AsyncPager::default());
-        loop {
-            {
-                let guard = Guard::new();
-                let root_ptr = self.root.load(Acquire, &guard);
-                if let Some(root) = deref_unchecked(root_ptr) {
-                    match root.insert::<_, true>(
-                        key,
-                        val,
-                        &self.private_collector,
-                        &mut pinned_pager,
-                        &guard,
-                    ) {
-                        Ok(r) => match r {
-                            InsertResult::Success => return,
-                            InsertResult::Full(k, v) => {
-                                (key, val) = (k, v);
-                                Node::split_root(
-                                    root_ptr,
-                                    &self.root,
-                                    &self.private_collector,
-                                    &mut pinned_pager,
-                                    &guard,
-                                );
-                            }
-                            InsertResult::Duplicate(..) => undefined(),
-                        },
-                        Err((k, v)) => (key, val) = (k, v),
+    pub fn upsert_async(&self, mut key: K, mut val: V) -> impl Future<Output = ()> {
+        // Capture arguments directly to reduce `Future` sizes.
+        async move {
+            let mut pinned_pager = pin!(AsyncPager::default());
+            loop {
+                {
+                    let guard = Guard::new();
+                    let root_ptr = self.root.load(Acquire, &guard);
+                    if let Some(root) = deref_unchecked(root_ptr) {
+                        match root.insert::<_, true>(
+                            key,
+                            val,
+                            &self.private_collector,
+                            &mut pinned_pager,
+                            &guard,
+                        ) {
+                            Ok(r) => match r {
+                                InsertResult::Success => return,
+                                InsertResult::Full(k, v) => {
+                                    (key, val) = (k, v);
+                                    Node::split_root(
+                                        root_ptr,
+                                        &self.root,
+                                        &self.private_collector,
+                                        &mut pinned_pager,
+                                        &guard,
+                                    );
+                                }
+                                InsertResult::Duplicate(..) => undefined(),
+                            },
+                            Err((k, v)) => (key, val) = (k, v),
+                        }
+                    } else {
+                        let new_root_ptr = Node::new_leaf_node().into_raw();
+                        if self
+                            .root
+                            .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
+                            .is_err()
+                        {
+                            drop(get_owned(new_root_ptr));
+                            continue;
+                        }
                     }
-                } else {
-                    let new_root_ptr = Node::new_leaf_node().into_raw();
-                    if self
-                        .root
-                        .compare_exchange(RawPtr::null(), new_root_ptr, AcqRel, Acquire, &guard)
-                        .is_err()
-                    {
-                        drop(get_owned(new_root_ptr));
-                        continue;
-                    }
-                }
-            };
-            pinned_pager.wait().await;
+                };
+                pinned_pager.wait().await;
+            }
         }
     }
 
@@ -515,42 +523,50 @@ where
     ///     assert!(!treeindex.remove_if_async(&1, |_| true).await);
     /// });
     /// ```
+    #[allow(clippy::manual_async_fn)]
     #[inline]
-    pub async fn remove_if_async<Q, F: FnMut(&V) -> bool>(&self, key: &Q, mut condition: F) -> bool
+    pub fn remove_if_async<Q, F: FnMut(&V) -> bool>(
+        &self,
+        key: &Q,
+        mut condition: F,
+    ) -> impl Future<Output = bool>
     where
         Q: Comparable<K> + ?Sized,
     {
-        let mut pinned_pager = pin!(AsyncPager::default());
-        let mut removed = false;
-        loop {
-            {
-                let guard = Guard::new();
-                if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
-                    if let Ok(result) = root.remove_if(
-                        key,
-                        &mut condition,
-                        &self.private_collector,
-                        &mut pinned_pager,
-                        &guard,
-                    ) {
-                        removed |=
-                            result == RemoveResult::Success || result == RemoveResult::Retired;
-                        if !root.cleanup_needed()
-                            || Node::cleanup_root(
-                                &self.root,
-                                &self.private_collector,
-                                &mut pinned_pager,
-                                &guard,
-                            )
-                        {
-                            return removed;
+        // Capture arguments directly to reduce `Future` sizes.
+        async move {
+            let mut pinned_pager = pin!(AsyncPager::default());
+            let mut removed = false;
+            loop {
+                {
+                    let guard = Guard::new();
+                    if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
+                        if let Ok(result) = root.remove_if(
+                            key,
+                            &mut condition,
+                            &self.private_collector,
+                            &mut pinned_pager,
+                            &guard,
+                        ) {
+                            removed |=
+                                result == RemoveResult::Success || result == RemoveResult::Retired;
+                            if !root.cleanup_needed()
+                                || Node::cleanup_root(
+                                    &self.root,
+                                    &self.private_collector,
+                                    &mut pinned_pager,
+                                    &guard,
+                                )
+                            {
+                                return removed;
+                            }
                         }
+                    } else {
+                        return removed;
                     }
-                } else {
-                    return removed;
                 }
+                pinned_pager.wait().await;
             }
-            pinned_pager.wait().await;
         }
     }
 
@@ -626,52 +642,61 @@ where
     ///     }
     /// });
     /// ```
+    #[allow(clippy::manual_async_fn)]
     #[inline]
-    pub async fn remove_range_async<Q, R: RangeBounds<Q>>(&self, range: R)
+    pub fn remove_range_async<Q, R: RangeBounds<Q>>(&self, range: R) -> impl Future<Output = ()>
     where
         Q: Comparable<K> + ?Sized,
     {
-        let mut pinned_pager = pin!(AsyncPager::default());
-        let start_unbounded = matches!(range.start_bound(), Unbounded);
+        // Capture arguments directly to reduce `Future` sizes.
+        async move {
+            let mut pinned_pager = pin!(AsyncPager::default());
+            let start_unbounded = matches!(range.start_bound(), Unbounded);
 
-        loop {
-            {
-                let guard = Guard::new();
+            loop {
+                {
+                    let guard = Guard::new();
 
-                // Remove internal nodes, and individual entries in affected leaves.
-                //
-                // It takes O(N) to traverse sub-trees on the range border.
-                if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
-                    if let Ok(num_children) = root.remove_range(
-                        &range,
-                        start_unbounded,
-                        None,
-                        None,
-                        &self.private_collector,
-                        &mut pinned_pager,
-                        &guard,
-                    ) {
-                        if num_children >= 2
-                            || Node::cleanup_root(
+                    // Remove internal nodes, and individual entries in affected leaves.
+                    //
+                    // It takes O(N) to traverse sub-trees on the range border.
+                    if let Some(root) = deref_unchecked(self.root.load(Acquire, &guard)) {
+                        if let Ok(num_children) = root.remove_range(
+                            &range,
+                            start_unbounded,
+                            None,
+                            None,
+                            &self.private_collector,
+                            &mut pinned_pager,
+                            &guard,
+                        ) {
+                            if num_children >= 2
+                                || Node::cleanup_root(
+                                    &self.root,
+                                    &self.private_collector,
+                                    &mut pinned_pager,
+                                    &guard,
+                                )
+                            {
+                                // Completed removal and cleaning up the root.
+                                return;
+                            }
+                        } else {
+                            // The entire root node may have been retired.
+                            Node::cleanup_root(
                                 &self.root,
                                 &self.private_collector,
-                                &mut pinned_pager,
+                                &mut (),
                                 &guard,
-                            )
-                        {
-                            // Completed removal and cleaning up the root.
-                            return;
+                            );
                         }
                     } else {
-                        // The entire root node may have been retired.
-                        Node::cleanup_root(&self.root, &self.private_collector, &mut (), &guard);
+                        // Nothing to remove.
+                        return;
                     }
-                } else {
-                    // Nothing to remove.
-                    return;
                 }
+                pinned_pager.wait().await;
             }
-            pinned_pager.wait().await;
         }
     }
 
@@ -881,29 +906,33 @@ where
     ///     assert_eq!(treeindex.read_async(&11, |_, v| *v).await, Some(17));
     /// });
     /// ```
+    #[allow(clippy::manual_async_fn)]
     #[inline]
-    pub async fn read_async<Q, R, F: FnOnce(&K, &V) -> R>(
+    pub fn read_async<Q, R, F: FnOnce(&K, &V) -> R>(
         &self,
         key: &Q,
         mut reader: F,
-    ) -> Option<R>
+    ) -> impl Future<Output = Option<R>>
     where
         Q: Comparable<K> + ?Sized,
     {
-        if is_known_immutable::<K>() && is_known_immutable::<V>() {
-            return self.peek_with(key, reader);
-        }
-        let mut pinned_pager = pin!(AsyncPager::default());
-        loop {
-            {
-                let guard = Guard::new();
-                let root = deref_unchecked(self.root.load(Acquire, &guard))?;
-                match root.read_entry(key, reader, &mut pinned_pager, &guard) {
-                    Ok(r) => return r,
-                    Err(f) => reader = f,
-                }
+        // Capture arguments directly to reduce `Future` sizes.
+        async move {
+            if is_known_immutable::<K>() && is_known_immutable::<V>() {
+                return self.peek_with(key, reader);
             }
-            pinned_pager.wait().await;
+            let mut pinned_pager = pin!(AsyncPager::default());
+            loop {
+                {
+                    let guard = Guard::new();
+                    let root = deref_unchecked(self.root.load(Acquire, &guard))?;
+                    match root.read_entry(key, reader, &mut pinned_pager, &guard) {
+                        Ok(r) => return r,
+                        Err(f) => reader = f,
+                    }
+                }
+                pinned_pager.wait().await;
+            }
         }
     }
 

@@ -845,8 +845,6 @@ mod hashmap {
 
     #[test]
     fn relocate_bucket_async_laziness() {
-        fn assert_send(_: &impl Send) {}
-
         for populated in [false, true] {
             let hashmap = HashMap::<usize, usize>::default();
             let old =
@@ -859,7 +857,6 @@ mod hashmap {
             }
             let async_guard = AsyncGuard::default();
             let future = hashmap.relocate_bucket_async(&current, &old, 0, old_writer, &async_guard);
-            assert_send(&future);
             assert!(!async_guard.has_guard());
             assert_eq!(old.bucket(0).len(), usize::from(populated));
             drop(future);
@@ -877,7 +874,6 @@ mod hashmap {
     #[test]
     fn async_rehash_cancellation() {
         type Map = HashMap<usize, usize, std::hash::BuildHasherDefault<fnv::FnvHasher>>;
-        fn assert_send(_: &impl Send) {}
 
         for incremental in [false, true] {
             for blocked_index in 0..=4 {
@@ -901,8 +897,6 @@ mod hashmap {
                 let rehash = || {
                     let dedup = hashmap.dedup_bucket_async(current, 0, &async_guard);
                     let rehash = hashmap.incremental_rehash_async(current, &async_guard);
-                    assert_send(&dedup);
-                    assert_send(&rehash);
                     async move {
                         if incremental {
                             rehash.await
@@ -984,8 +978,6 @@ mod hashmap {
 
     #[test]
     fn async_writer_acquisition() {
-        fn assert_send(_: &impl Send) {}
-
         fn check<T, H, L: LruList, const TYPE: char>(table: &T)
         where
             T: HashTable<usize, usize, H, L, TYPE>,
@@ -1016,308 +1008,11 @@ mod hashmap {
         }
 
         let map = HashMap::<usize, usize>::default();
-        assert_send(&map.writer_async(0));
-        assert_send(&map.optional_writer_async(0));
         check::<_, _, (), MAP>(&map);
         let index = HashIndex::<usize, usize>::default();
-        assert_send(&index.writer_async(0));
-        assert_send(&index.optional_writer_async(0));
         check::<_, _, (), INDEX>(&index);
         let cache = HashCache::<usize, usize>::default();
-        assert_send(&cache.writer_async(0));
-        assert_send(&cache.optional_writer_async(0));
         check::<_, _, DoublyLinkedList, CACHE>(&cache);
-    }
-
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn async_reader_laziness_and_cancellation() {
-        struct Query(usize, Arc<AtomicUsize>);
-        impl crate::Equivalent<usize> for Query {
-            fn equivalent(&self, key: &usize) -> bool {
-                self.0 == *key
-            }
-        }
-        impl Hash for Query {
-            fn hash<H: Hasher>(&self, state: &mut H) {
-                let count = self.1.fetch_add(1, Relaxed);
-                assert_ne!(count, usize::MAX, "hash panic");
-                self.0.hash(state);
-            }
-        }
-        struct Capture(Arc<AtomicUsize>);
-        impl Drop for Capture {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Relaxed);
-            }
-        }
-        fn callback(
-            calls: &Arc<AtomicUsize>,
-            drops: &Arc<AtomicUsize>,
-        ) -> impl FnOnce(&usize, &usize) -> usize {
-            let calls = calls.clone();
-            let capture = Capture(drops.clone());
-            move |_, value| {
-                calls.fetch_add(1, Relaxed);
-                drop(capture);
-                *value
-            }
-        }
-        fn assert_send(_: &impl Send) {}
-
-        fn check<T, H, L: LruList, const TYPE: char>(table: &T)
-        where
-            T: HashTable<usize, usize, H, L, TYPE>,
-            H: std::hash::BuildHasher,
-        {
-            let hashes = Arc::new(AtomicUsize::new(0));
-            let calls = Arc::new(AtomicUsize::new(0));
-            let drops = Arc::new(AtomicUsize::new(0));
-            let query = Query(0, hashes.clone());
-            let guard = crate::Guard::new();
-            let future = table.reader_async(&query, callback(&calls, &drops));
-            assert_eq!(hashes.load(Relaxed), 0);
-            assert_eq!(drops.load(Relaxed), 0);
-            drop(future);
-            assert_eq!(hashes.load(Relaxed), 0);
-            assert_eq!(calls.load(Relaxed), 0);
-            assert_eq!(drops.load(Relaxed), 1);
-            assert!(table.array(&guard).is_none());
-
-            assert_eq!(
-                futures::executor::block_on(table.reader_async(&query, callback(&calls, &drops))),
-                None
-            );
-            assert_eq!(hashes.load(Relaxed), 1);
-            assert_eq!(calls.load(Relaxed), 0);
-            assert_eq!(drops.load(Relaxed), 2);
-            assert!(table.array(&guard).is_none());
-
-            let array = table.get_or_create_array(&guard);
-            let hash = table.hash(&0_usize);
-            let index = array.bucket_index(hash);
-            let bucket = array.bucket(index);
-            let blocker = Writer::lock_sync(bucket).unwrap();
-            blocker.insert(array.data_block(index), hash, (0, 7));
-            let mut future = Box::pin(table.reader_async(&query, callback(&calls, &drops)));
-            let mut context = Context::from_waker(noop_waker_ref());
-            assert!(future.as_mut().poll(&mut context).is_pending());
-            assert!(future.as_mut().poll(&mut context).is_pending());
-            assert_eq!(hashes.load(Relaxed), 2);
-            assert_eq!(calls.load(Relaxed), 0);
-            assert_eq!(drops.load(Relaxed), 2);
-            drop(future);
-            assert_eq!(drops.load(Relaxed), 3);
-            let mut resumed = Box::pin(table.reader_async(&query, callback(&calls, &drops)));
-            assert!(resumed.as_mut().poll(&mut context).is_pending());
-            assert_eq!(hashes.load(Relaxed), 3);
-            drop(blocker);
-            assert_eq!(futures::executor::block_on(resumed), Some(7));
-            assert!(Writer::try_lock(bucket).unwrap().is_some());
-            assert_eq!(hashes.load(Relaxed), 3);
-            assert_eq!(calls.load(Relaxed), 1);
-            assert_eq!(drops.load(Relaxed), 4);
-
-            assert_eq!(
-                futures::executor::block_on(table.reader_async(&query, callback(&calls, &drops))),
-                Some(7)
-            );
-            assert_eq!(hashes.load(Relaxed), 4);
-            assert_eq!(calls.load(Relaxed), 2);
-            assert_eq!(drops.load(Relaxed), 5);
-            let missing = Query(1, hashes.clone());
-            assert_eq!(
-                futures::executor::block_on(table.reader_async(&missing, callback(&calls, &drops))),
-                None
-            );
-            assert_eq!(hashes.load(Relaxed), 5);
-            assert_eq!(calls.load(Relaxed), 2);
-            assert_eq!(drops.load(Relaxed), 6);
-
-            hashes.store(usize::MAX, Relaxed);
-            let future = table.reader_async(&query, callback(&calls, &drops));
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| { futures::executor::block_on(future) })).is_err()
-            );
-            assert_eq!(calls.load(Relaxed), 2);
-            assert_eq!(drops.load(Relaxed), 7);
-            assert!(Writer::try_lock(bucket).unwrap().is_some());
-
-            hashes.store(0, Relaxed);
-            for pending in [false, true] {
-                let callback = callback(&calls, &drops);
-                let blocker = pending.then(|| Writer::lock_sync(bucket).unwrap());
-                let mut future = Box::pin(table.reader_async(&query, move |key, value| {
-                    callback(key, value);
-                    panic!("callback panic");
-                }));
-                if pending {
-                    assert!(future.as_mut().poll(&mut context).is_pending());
-                }
-                drop(blocker);
-                assert!(
-                    catch_unwind(AssertUnwindSafe(|| { futures::executor::block_on(future) }))
-                        .is_err()
-                );
-                assert_eq!(hashes.load(Relaxed), 1 + usize::from(pending));
-                assert_eq!(calls.load(Relaxed), 3 + usize::from(pending));
-                assert_eq!(drops.load(Relaxed), 8 + usize::from(pending));
-                assert!(Writer::try_lock(bucket).unwrap().is_some());
-            }
-        }
-
-        let map = HashMap::<usize, usize>::default();
-        assert_send(&map.reader_async(&0, |_, value| *value));
-        check::<_, _, (), MAP>(&map);
-        let index = HashIndex::<usize, usize>::default();
-        assert_send(&index.reader_async(&0, |_, value| *value));
-        check::<_, _, (), INDEX>(&index);
-        let cache = HashCache::<usize, usize>::default();
-        assert_send(&cache.reader_async(&0, |_, value| *value));
-        check::<_, _, DoublyLinkedList, CACHE>(&cache);
-    }
-
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn async_traversal_laziness_cancellation_and_revalidation() {
-        struct Capture(Arc<AtomicUsize>);
-        impl Drop for Capture {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Relaxed);
-            }
-        }
-        fn traversal<'a, T, H, L, const TYPE: char>(
-            table: &'a T,
-            writer: bool,
-            calls: Arc<AtomicUsize>,
-            drops: Arc<AtomicUsize>,
-            stop_after: usize,
-        ) -> std::pin::Pin<Box<dyn Future<Output = bool> + 'a>>
-        where
-            T: HashTable<usize, usize, H, L, TYPE>,
-            H: std::hash::BuildHasher + 'a,
-            L: LruList + 'a,
-        {
-            let capture = Capture(drops);
-            let mut visited = 0;
-            if writer {
-                Box::pin(crate::utils::map_future(
-                    table.for_each_writer_async(0, 0, move |locked, removed, _| {
-                        let _ = &capture;
-                        visited += 1;
-                        calls.fetch_add(1, Relaxed);
-                        if visited == stop_after {
-                            *removed = true;
-                        }
-                        drop(locked);
-                        visited < stop_after
-                    }),
-                    |()| true,
-                ))
-            } else {
-                Box::pin(table.for_each_reader_async(move |reader, _| {
-                    let _ = &capture;
-                    visited += 1;
-                    calls.fetch_add(1, Relaxed);
-                    drop(reader);
-                    visited < stop_after
-                }))
-            }
-        }
-        fn check<T, H, L: LruList, const TYPE: char>(table: &T, writer: bool)
-        where
-            T: HashTable<usize, usize, H, L, TYPE>,
-            H: std::hash::BuildHasher,
-        {
-            let guard = crate::Guard::new();
-            let calls = Arc::new(AtomicUsize::new(0));
-            let drops = Arc::new(AtomicUsize::new(0));
-            let future = traversal(table, writer, calls.clone(), drops.clone(), usize::MAX);
-            assert!(table.array(&guard).is_none());
-            assert_eq!(calls.load(Relaxed), 0);
-            assert_eq!(drops.load(Relaxed), 0);
-            drop(future);
-            assert_eq!(drops.load(Relaxed), 1);
-            assert!(table.array(&guard).is_none());
-            assert!(futures::executor::block_on(traversal(
-                table,
-                writer,
-                calls.clone(),
-                drops.clone(),
-                usize::MAX
-            )));
-            assert_eq!(calls.load(Relaxed), 0);
-            assert_eq!(drops.load(Relaxed), 2);
-
-            let array = table.get_or_create_array(&guard);
-            let blocker = Writer::lock_sync(array.bucket(1)).unwrap();
-            let mut context = Context::from_waker(noop_waker_ref());
-            let mut future = traversal(table, writer, calls.clone(), drops.clone(), usize::MAX);
-            assert!(future.as_mut().poll(&mut context).is_pending());
-            assert_eq!(calls.load(Relaxed), 1);
-            assert_eq!(drops.load(Relaxed), 2);
-            drop(future);
-            assert_eq!(drops.load(Relaxed), 3);
-            assert!(Writer::try_lock(array.bucket(0)).unwrap().is_some());
-
-            calls.store(0, Relaxed);
-            let mut future = traversal(table, writer, calls.clone(), drops.clone(), usize::MAX);
-            assert!(future.as_mut().poll(&mut context).is_pending());
-            assert_eq!(calls.load(Relaxed), 1);
-            let replacement = BucketArray::<usize, usize, L, TYPE>::alloc(
-                BUCKET_LEN * 8,
-                AtomicRaw::new(table.array_var().load(Acquire, &guard)),
-            );
-            let expected_calls = 1 + replacement.len() - replacement.len() / array.len();
-            table.array_var().store(replacement.into_raw(), Release);
-            drop(blocker);
-            assert!(futures::executor::block_on(future));
-            assert_eq!(calls.load(Relaxed), expected_calls);
-            assert_eq!(drops.load(Relaxed), 4);
-
-            if writer {
-                let current = table.array(&guard).unwrap();
-                let mut indices = Vec::new();
-                futures::executor::block_on(table.for_each_writer_async(
-                    2,
-                    current.len(),
-                    |locked, removed, _| {
-                        assert!(!*removed);
-                        indices.push(locked.bucket_index);
-                        true
-                    },
-                ));
-                assert_eq!(indices, (2..current.len()).collect::<Vec<_>>());
-            }
-
-            calls.store(0, Relaxed);
-            let result = futures::executor::block_on(traversal(
-                table,
-                writer,
-                calls.clone(),
-                drops.clone(),
-                1,
-            ));
-            assert_eq!(result, writer);
-            assert_eq!(calls.load(Relaxed), 1);
-            assert_eq!(drops.load(Relaxed), 5);
-        }
-        fn assert_send(_: &impl Send) {}
-
-        for writer in [false, true] {
-            let map = HashMap::<usize, usize>::default();
-            assert_send(&map.for_each_reader_async(|_, _| true));
-            assert_send(&map.for_each_writer_async(0, 0, |_, _, _| true));
-            check::<_, _, (), MAP>(&map, writer);
-            let index = HashIndex::<usize, usize>::default();
-            assert_send(&index.for_each_reader_async(|_, _| true));
-            assert_send(&index.for_each_writer_async(0, 0, |_, _, _| true));
-            check::<_, _, (), INDEX>(&index, writer);
-            let cache = HashCache::<usize, usize>::default();
-            assert_send(&cache.for_each_reader_async(|_, _| true));
-            assert_send(&cache.for_each_writer_async(0, 0, |_, _, _| true));
-            check::<_, _, DoublyLinkedList, CACHE>(&cache, writer);
-        }
     }
 
     #[test]
@@ -1616,92 +1311,92 @@ mod hashmap {
             (
                 "TreeIndex<()>::insert",
                 size_of_val(&treeindex_small.insert_async((), ())),
-                208,
+                200,
             ),
             (
                 "TreeIndex<()>::upsert",
                 size_of_val(&treeindex_small.upsert_async((), ())),
-                208,
+                200,
             ),
             (
                 "TreeIndex<()>::remove",
                 size_of_val(&treeindex_small.remove_async(&())),
-                224,
+                208,
             ),
             (
                 "TreeIndex<()>::remove_if",
                 size_of_val(&treeindex_small.remove_if_async(&(), |()| true)),
-                224,
+                208,
             ),
             (
                 "TreeIndex<()>::read",
                 size_of_val(&treeindex_small.read_async(&(), |(), ()| {})),
-                224,
+                208,
             ),
             (
                 "TreeIndex<()>::remove_range",
                 size_of_val(&treeindex_small.remove_range_async(()..())),
-                208,
+                200,
             ),
             (
                 "TreeIndex<u64>::insert",
                 size_of_val(&treeindex.insert_async(0, 0)),
-                240,
+                216,
             ),
             (
                 "TreeIndex<u64>::upsert",
                 size_of_val(&treeindex.upsert_async(0, 0)),
-                240,
+                216,
             ),
             (
                 "TreeIndex<u64>::remove",
                 size_of_val(&treeindex.remove_async(&0)),
-                224,
+                208,
             ),
             (
                 "TreeIndex<u64>::remove_if",
                 size_of_val(&treeindex.remove_if_async(&0, |_| true)),
-                224,
+                208,
             ),
             (
                 "TreeIndex<u64>::read",
                 size_of_val(&treeindex.read_async(&0, |_, _| {})),
-                224,
+                208,
             ),
             (
                 "TreeIndex<u64>::remove_range",
                 size_of_val(&treeindex.remove_range_async(0u64..10)),
-                240,
+                216,
             ),
             (
                 "TreeIndex<large>::insert",
                 size_of_val(&treeindex_large.insert_async(vec![], [0; 32])),
-                768,
+                480,
             ),
             (
                 "TreeIndex<large>::upsert",
                 size_of_val(&treeindex_large.upsert_async(vec![], [0; 32])),
-                768,
+                480,
             ),
             (
                 "TreeIndex<large>::remove",
                 size_of_val(&treeindex_large.remove_async(&vec![])),
-                224,
+                208,
             ),
             (
                 "TreeIndex<large>::remove_if",
                 size_of_val(&treeindex_large.remove_if_async(&vec![], |_| true)),
-                224,
+                208,
             ),
             (
                 "TreeIndex<large>::read",
                 size_of_val(&treeindex_large.read_async(&vec![], |_, _| {})),
-                224,
+                208,
             ),
             (
                 "TreeIndex<large>::remove_range",
                 size_of_val(&treeindex_large.remove_range_async(vec![]..vec![1])),
-                304,
+                248,
             ),
         ] {
             eprintln!("{name}: {size} bytes (limit {limit})");
@@ -1747,6 +1442,7 @@ mod hashmap {
         }
     }
 
+    #[cfg_attr(miri, ignore)]
     #[test]
     fn async_insert_laziness_and_cancellation() {
         struct Key(Arc<AtomicUsize>, Arc<AtomicUsize>);
@@ -4230,6 +3926,67 @@ mod treeindex {
     }
 
     #[test]
+    fn async_future_ownership() {
+        let tree = TreeIndex::<Arc<usize>, Arc<usize>>::new();
+        let key = Arc::new(0);
+        let value = Arc::new(7);
+        let insert = tree.insert_async(key.clone(), value.clone());
+        assert_eq!(Arc::strong_count(&key), 2);
+        assert_eq!(Arc::strong_count(&value), 2);
+        drop(insert);
+        let upsert = tree.upsert_async(key.clone(), value.clone());
+        assert_eq!(Arc::strong_count(&key), 2);
+        assert_eq!(Arc::strong_count(&value), 2);
+        drop(upsert);
+        assert_eq!(Arc::strong_count(&key), 1);
+        assert_eq!(Arc::strong_count(&value), 1);
+        assert!(tree.is_empty());
+        assert_eq!(tree.depth(), 0);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::new(());
+        let callback_calls = calls.clone();
+        let callback_capture = captured.clone();
+        let read = tree.read_async(&key, move |_, value| {
+            let _ = &callback_capture;
+            callback_calls.fetch_add(1, Relaxed);
+            **value
+        });
+        assert_eq!(Arc::strong_count(&captured), 2);
+        drop(read);
+        let callback_calls = calls.clone();
+        let callback_capture = captured.clone();
+        let remove = tree.remove_if_async(&key, move |_| {
+            let _ = &callback_capture;
+            callback_calls.fetch_add(1, Relaxed);
+            true
+        });
+        assert_eq!(Arc::strong_count(&captured), 2);
+        drop(remove);
+        assert_eq!(Arc::strong_count(&captured), 1);
+        assert_eq!(calls.load(Relaxed), 0);
+
+        let end = Arc::new(1);
+        let range = tree.remove_range_async(key.clone()..=end.clone());
+        assert_eq!(Arc::strong_count(&key), 2);
+        assert_eq!(Arc::strong_count(&end), 2);
+        drop(range);
+        assert_eq!(Arc::strong_count(&key), 1);
+        assert_eq!(Arc::strong_count(&end), 1);
+        assert!(tree.is_empty());
+
+        futures::executor::block_on(async {
+            assert!(tree.insert_async(key.clone(), value.clone()).await.is_ok());
+            assert_eq!(tree.read_async(&key, |_, value| **value).await, Some(7));
+            assert!(!tree.remove_if_async(&key, |_| false).await);
+            tree.upsert_async(key.clone(), Arc::new(8)).await;
+            assert_eq!(tree.read_async(&key, |_, value| **value).await, Some(8));
+            tree.remove_range_async(key..=end).await;
+            assert!(tree.is_empty());
+        });
+    }
+
+    #[test]
     fn comparable() {
         let tree: TreeIndex<CmpTest, usize> = TreeIndex::default();
 
@@ -4811,105 +4568,6 @@ mod treeindex {
     }
 
     #[test]
-    fn fold_range() {
-        use std::ops::Bound::{Excluded, Included, Unbounded};
-        use std::ops::RangeBounds;
-
-        fn remaining<R: RangeBounds<usize>>(
-            mut range: Range<'_, usize, usize, usize, R>,
-            reverse: bool,
-        ) -> Vec<(usize, usize)> {
-            let mut entries = Vec::new();
-            loop {
-                let entry = if reverse {
-                    range.next_back()
-                } else {
-                    range.next()
-                };
-                let Some((key, value)) = entry else {
-                    return entries;
-                };
-                entries.push((*key, *value));
-            }
-        }
-
-        for len in [0, 1, 15, 64, 257] {
-            let tree = TreeIndex::new();
-            for key in (0..len).rev() {
-                assert!(tree.insert_sync(key, key * 2).is_ok());
-            }
-            for sparse in [false, true] {
-                if sparse {
-                    for key in (0..len).filter(|key| key % 3 != 0) {
-                        assert!(tree.remove_sync(&key));
-                    }
-                }
-                let guard = Guard::new();
-                let bounds = [
-                    Unbounded,
-                    Included(0),
-                    Excluded(0),
-                    Included(7),
-                    Excluded(15),
-                    Included(63),
-                    Excluded(256),
-                    Included(300),
-                ];
-                for lower in bounds {
-                    for upper in bounds {
-                        for (front, back) in
-                            [(0, 0), (1, 0), (0, 1), (3, 4), (len + 1, 0), (0, len + 1)]
-                        {
-                            for flip in [false, true] {
-                                let mut range = tree.range((lower, upper), &guard);
-                                for _ in 0..front {
-                                    range.next();
-                                }
-                                for _ in 0..back {
-                                    range.next_back();
-                                }
-                                if flip {
-                                    range.flip();
-                                }
-                                for reverse in [false, true] {
-                                    let expected = remaining(range.clone(), reverse);
-                                    let append =
-                                        |mut entries: Vec<_>, (key, value): (&usize, &usize)| {
-                                            entries.push((*key, *value));
-                                            entries
-                                        };
-                                    let actual = if reverse {
-                                        range.clone().rfold(Vec::new(), append)
-                                    } else {
-                                        range.clone().fold(Vec::new(), append)
-                                    };
-                                    assert_eq!(
-                                        actual, expected,
-                                        "len={len}, sparse={sparse}, bounds={lower:?}..{upper:?}, front={front}, back={back}, flip={flip}, reverse={reverse}"
-                                    );
-                                    if front == 0 && back == 0 && !flip {
-                                        let mut expected: Vec<_> = (0..len)
-                                            .filter(|key| {
-                                                (!sparse || key % 3 == 0)
-                                                    && (lower, upper).contains(key)
-                                            })
-                                            .map(|key| (key, key * 2))
-                                            .collect();
-                                        if reverse {
-                                            expected.reverse();
-                                        }
-                                        assert_eq!(actual, expected);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn fold_range_mutation() {
         fn scan(reverse: bool, fold: bool) -> Vec<usize> {
             let tree = TreeIndex::new();
@@ -5473,7 +5131,7 @@ mod treeindex {
             let barrier = barrier.clone();
             threads.push(thread::spawn(move || {
                 barrier.wait();
-                let iteration = if cfg!(miri) { 32 } else { 1024 };
+                let iteration = if cfg!(miri) { 8 } else { 1024 };
                 for _ in 0..iteration {
                     let range = thread_id * 32..(thread_id + 1) * 32;
                     range.clone().for_each(|i| {

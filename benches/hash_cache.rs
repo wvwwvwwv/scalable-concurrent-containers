@@ -5,31 +5,31 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use scc::HashCache;
 
 fn saturated_cache() -> HashCache<u64, u64> {
-    let hashcache = HashCache::with_capacity(64, 64);
+    let cache = HashCache::with_capacity(64, 64);
     for key in 0..256 {
-        assert!(hashcache.put_sync(key, key).is_ok());
+        assert!(cache.put_sync(key, key).is_ok());
     }
-    hashcache
+    cache
 }
 
-fn get_saturated(c: &mut Criterion) {
-    let hashcache = saturated_cache();
+fn saturated(c: &mut Criterion) {
+    let cache = saturated_cache();
     let residents: Vec<_> = (0..256)
-        .filter(|key| hashcache.get_sync(key).is_some())
+        .filter(|key| cache.get_sync(key).is_some())
         .collect();
     assert_eq!(residents.len(), 64);
     for key in &residents {
-        assert_eq!(*hashcache.get_sync(key).unwrap().get(), *key);
+        assert_eq!(*cache.get_sync(key).unwrap().get(), *key);
     }
-    assert!(hashcache.get_sync(&256).is_none());
+    assert!(cache.get_sync(&256).is_none());
 
-    let mut group = c.benchmark_group("HashCache: get, saturated");
-    for (workload, hit_every) in [
-        ("hits and LRU promotion", 1),
-        ("misses", 0),
-        ("mixed 50% hits", 2),
+    let mut group = c.benchmark_group("HashCache: saturated");
+    for (name, hit_every) in [
+        ("get/hits and LRU promotion", 1),
+        ("get/misses", 0),
+        ("get/mixed 50% hits", 2),
     ] {
-        group.bench_function(workload, |b| {
+        group.bench_function(name, |b| {
             b.iter_custom(|iters| {
                 let start = Instant::now();
                 for i in 0..iters {
@@ -38,29 +38,26 @@ fn get_saturated(c: &mut Criterion) {
                     } else {
                         256 + i % 256
                     };
-                    black_box(hashcache.get_sync(black_box(&key)));
+                    black_box(cache.get_sync(black_box(&key)));
                 }
                 start.elapsed()
             });
         });
     }
-    group.finish();
-}
-
-fn put_saturated(c: &mut Criterion) {
-    let hashcache = saturated_cache();
+    let cache = saturated_cache();
     let mut max_key = 256;
-    c.bench_function("HashCache: put, saturated", |b| {
+    group.bench_function("put/eviction", |b| {
         b.iter_custom(|iters| {
             let start = Instant::now();
-            for i in max_key..(max_key + iters) {
-                assert!(hashcache.put_sync(i, i).is_ok());
+            for key in max_key..max_key + iters {
+                assert!(cache.put_sync(key, key).is_ok());
             }
             max_key += iters;
             start.elapsed()
-        })
+        });
     });
+    group.finish();
 }
 
-criterion_group!(hash_cache, get_saturated, put_saturated);
+criterion_group!(hash_cache, saturated);
 criterion_main!(hash_cache);
