@@ -1,4 +1,5 @@
 use std::cell::UnsafeCell;
+use std::future::Future;
 use std::mem::{forget, needs_drop, replace, size_of};
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
@@ -9,7 +10,9 @@ use saa::{Lock, TryLockError};
 use sdd::{AtomicRaw, Owned, RawPtr, Tag};
 
 use crate::data_block::DataBlock;
-use crate::utils::{AsyncGuard, deref_unchecked, fake_ref, get_owned, into_non_null, likely};
+use crate::utils::{
+    AsyncGuard, deref_unchecked, fake_ref, get_owned, into_non_null, likely, map_future,
+};
 use crate::{Equivalent, Guard};
 
 /// [`Bucket`] is a lock-protected fixed-size entry array.
@@ -959,17 +962,21 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
 
     /// Locks the [`Bucket`] asynchronously.
     #[inline]
-    pub(crate) async fn lock_async<'g>(
+    pub(crate) fn lock_async<'g>(
         bucket: &'g Bucket<K, V, L, TYPE>,
         async_guard: &'g AsyncGuard,
-    ) -> Option<Writer<K, V, L, TYPE>> {
-        if likely(bucket.rw_lock.lock_async_with(|| async_guard.reset()).await) {
-            // The `bucket` was not killed, and will not be killed until the `Writer` is dropped.
-            // This guarantees that the `BucketArray` will survive as long as the `Writer` is alive.
-            Some(Self::from_bucket(bucket))
-        } else {
-            None
-        }
+    ) -> impl Future<Output = Option<Writer<K, V, L, TYPE>>> {
+        map_future(
+            bucket.rw_lock.lock_async_with(|| async_guard.reset()),
+            move |acquired| {
+                if likely(acquired) {
+                    // The bucket and its array survive while the Writer holds the lock.
+                    Some(Self::from_bucket(bucket))
+                } else {
+                    None
+                }
+            },
+        )
     }
 
     /// Locks the [`Bucket`] synchronously.
@@ -1085,24 +1092,23 @@ impl<'g, K, V, L: LruList, const TYPE: char> Reader<K, V, L, TYPE> {
 
     /// Locks the [`Bucket`] asynchronously.
     #[inline]
-    pub(crate) async fn lock_async(
+    pub(crate) fn lock_async(
         bucket: &'g Bucket<K, V, L, TYPE>,
         async_guard: &AsyncGuard,
-    ) -> Option<Reader<K, V, L, TYPE>> {
-        if likely(
-            bucket
-                .rw_lock
-                .share_async_with(|| async_guard.reset())
-                .await,
-        ) {
-            // The `bucket` was not killed, and will not be killed until the `Reader` is dropped.
-            // This guarantees that the `BucketArray` will survive as long as the `Reader` is alive.
-            Some(Reader {
-                bucket_ptr: into_non_null(bucket),
-            })
-        } else {
-            None
-        }
+    ) -> impl Future<Output = Option<Reader<K, V, L, TYPE>>> {
+        map_future(
+            bucket.rw_lock.share_async_with(|| async_guard.reset()),
+            move |acquired| {
+                if likely(acquired) {
+                    // The bucket and its array survive while the Reader holds the lock.
+                    Some(Reader {
+                        bucket_ptr: into_non_null(bucket),
+                    })
+                } else {
+                    None
+                }
+            },
+        )
     }
 
     /// Locks the [`Bucket`] synchronously.

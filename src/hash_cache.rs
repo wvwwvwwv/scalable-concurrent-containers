@@ -357,17 +357,24 @@ where
     /// });
     /// ```
     #[inline]
-    pub async fn put_async(&self, key: K, val: V) -> Result<EvictedEntry<K, V>, (K, V)> {
-        let hash = self.hash(&key);
-        let locked_bucket = self.writer_async(hash).await;
-        if locked_bucket.search(&key, hash).is_valid() {
-            Err((key, val))
-        } else {
-            let evicted = locked_bucket.evict_lru_head(locked_bucket.data_block);
-            let entry_ptr = locked_bucket.insert(hash, (key, val));
-            locked_bucket.update_lru_tail(&entry_ptr);
-            Ok(evicted)
-        }
+    pub fn put_async(
+        &self,
+        key: K,
+        val: V,
+    ) -> impl Future<Output = Result<EvictedEntry<K, V>, (K, V)>> {
+        map_future(
+            self.writer_async_for_key(key),
+            move |(locked_bucket, key, hash)| {
+                if locked_bucket.search(&key, hash).is_valid() {
+                    Err((key, val))
+                } else {
+                    let evicted = locked_bucket.evict_lru_head(locked_bucket.data_block);
+                    let entry_ptr = locked_bucket.insert(hash, (key, val));
+                    locked_bucket.update_lru_tail(&entry_ptr);
+                    Ok(evicted)
+                }
+            },
+        )
     }
 
     /// Puts a key-value pair into the [`HashCache`].

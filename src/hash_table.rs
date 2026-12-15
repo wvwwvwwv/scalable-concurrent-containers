@@ -428,6 +428,14 @@ where
         }
     }
 
+    /// Lazily hashes the key and returns it together with its [`LockedBucket`].
+    #[inline]
+    async fn writer_async_for_key(&self, key: K) -> (LockedBucket<K, V, L, TYPE>, K, u64) {
+        let hash = self.hash(&key);
+        let locked_bucket = self.writer_async(hash).await;
+        (locked_bucket, key, hash)
+    }
+
     /// Returns a [`LockedBucket`] for writing an entry synchronously.
     ///
     /// If the container is empty, a new bucket array is allocated.
@@ -1780,123 +1788,5 @@ const fn from_index_to_range(from_len: usize, to_len: usize, from_index: usize) 
         let start_index = from_index / ratio;
         debug_assert!(start_index < to_len,);
         (start_index, start_index + 1)
-    }
-}
-
-#[cfg(not(feature = "loom"))]
-#[cfg(test)]
-mod tests {
-    use std::hash::BuildHasher;
-    use std::sync::atomic::Ordering::Relaxed;
-    use std::task::Poll;
-
-    use futures::executor::block_on;
-    use futures::poll;
-    use static_assertions::const_assert_eq;
-
-    use super::bucket::{CACHE, DoublyLinkedList, INDEX, LruList, MAP, Writer};
-    use super::{HashTable, MAXIMUM_CAPACITY_LIMIT};
-    use crate::{Guard, HashCache, HashIndex, HashMap};
-
-    const_assert_eq!(MAXIMUM_CAPACITY_LIMIT, 1_usize << (usize::BITS - 1));
-
-    #[test]
-    fn sparse_tail_shrink() {
-        check_sparse_tail::<_, _, (), MAP>(&HashMap::<usize, usize>::with_capacity(8192));
-        check_sparse_tail::<_, _, (), INDEX>(&HashIndex::<usize, usize>::with_capacity(8192));
-        check_sparse_tail::<_, _, DoublyLinkedList, CACHE>(
-            &HashCache::<usize, usize>::with_capacity(16384, 16384),
-        );
-    }
-
-    fn check_sparse_tail<T, H, L: LruList, const TYPE: char>(table: &T)
-    where
-        T: HashTable<usize, usize, H, L, TYPE>,
-        H: BuildHasher,
-    {
-        let guard = Guard::new();
-        let array = table.get_or_create_array(&guard);
-        assert_eq!(array.len(), 512);
-        let key = (0..1_000_000_usize)
-            .find(|key| array.bucket_index(table.hash(key)) == 500)
-            .unwrap();
-        let hash = table.hash(&key);
-        let writer = Writer::lock_sync(array.bucket(500)).unwrap();
-        writer.insert(array.data_block(500), hash, (key, 2));
-        drop(writer);
-        assert!((0..array.large_sample_size()).all(|i| array.bucket(i).len() == 0));
-        assert_eq!(array.estimate(0, array.full_sample_size()), 2);
-        table.minimum_capacity_var().store(0, Relaxed);
-
-        let writer = Writer::lock_sync(array.bucket(100)).unwrap();
-        table.try_resize(array, 0, &guard);
-        assert_eq!(table.num_slots(&guard), 16384);
-        drop(writer);
-        assert!(Writer::try_lock(array.bucket(0)).unwrap().is_some());
-
-        table.try_resize(array, 0, &guard);
-        assert_eq!(table.num_slots(&guard), 64);
-        assert_eq!(table.num_entries(&guard), 1);
-        assert!(table.has_entry(&guard));
-        let current = table.array(&guard).unwrap();
-        let index = current.bucket_index(hash);
-        if let Some(old) = current.linked_array(&guard) {
-            assert!(table.dedup_bucket_sync::<true>(current, old, index));
-        }
-        let writer = Writer::lock_sync(current.bucket(index)).unwrap();
-        assert_eq!(
-            writer.search_entry(current.data_block(index), &key, hash),
-            Some((&key, &2)),
-        );
-        drop(writer);
-        for i in 0..current.len() {
-            assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
-        }
-    }
-
-    #[test]
-    fn empty_sample_drop() {
-        let table = HashMap::<usize, usize>::with_capacity(16384);
-        let guard = Guard::new();
-        let array = table.get_or_create_array(&guard);
-        table.minimum_capacity_var().store(0, Relaxed);
-        table.try_resize(array, usize::MAX, &guard);
-        assert_eq!(table.num_slots(&guard), 0);
-    }
-
-    #[test]
-    fn async_reader_slow_path_and_cancellation() {
-        block_on(async {
-            let map = HashMap::<usize, usize>::with_capacity(64);
-            assert!(map.insert_sync(0, 7).is_ok());
-            check_reader_slow::<_, _, (), MAP>(&map).await;
-            let index = HashIndex::<usize, usize>::with_capacity(64);
-            assert!(index.insert_sync(0, 7).is_ok());
-            check_reader_slow::<_, _, (), INDEX>(&index).await;
-            let cache = HashCache::<usize, usize>::with_capacity(64, 64);
-            assert!(cache.put_sync(0, 7).is_ok());
-            check_reader_slow::<_, _, DoublyLinkedList, CACHE>(&cache).await;
-        });
-    }
-
-    async fn check_reader_slow<T, H, L: LruList, const TYPE: char>(table: &T)
-    where
-        T: HashTable<usize, usize, H, L, TYPE>,
-        H: BuildHasher,
-    {
-        let guard = Guard::new();
-        let array = table.get_or_create_array(&guard);
-        let bucket = array.bucket(array.bucket_index(table.hash(&0_usize)));
-        let writer = Writer::lock_sync(bucket).unwrap();
-        let mut cancelled = Box::pin(table.reader_async(&0, |_, v| *v));
-        assert!(matches!(poll!(&mut cancelled), Poll::Pending));
-        drop(cancelled);
-        let mut waiting = Box::pin(table.reader_async(&0, |_, v| *v));
-        assert!(matches!(poll!(&mut waiting), Poll::Pending));
-        drop(writer);
-        assert_eq!(waiting.await, Some(7));
-        let writer = Writer::try_lock(bucket).unwrap().unwrap();
-        drop(writer);
-        assert_eq!(table.reader_async(&0, |_, v| *v).await, Some(7));
     }
 }

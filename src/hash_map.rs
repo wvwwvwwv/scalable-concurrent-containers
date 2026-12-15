@@ -420,8 +420,8 @@ where
     /// });
     /// ```
     #[inline]
-    pub async fn begin_async(&self) -> Option<OccupiedEntry<'_, K, V, H>> {
-        self.any_async(|_, _| true).await
+    pub fn begin_async(&self) -> impl Future<Output = Option<OccupiedEntry<'_, K, V, H>>> {
+        self.any_async(|_, _| true)
     }
 
     /// Begins iterating over entries by getting the first occupied entry.
@@ -556,15 +556,18 @@ where
     /// });
     /// ```
     #[inline]
-    pub async fn insert_async(&self, key: K, val: V) -> Result<(), (K, V)> {
-        let hash = self.hash(&key);
-        let locked_bucket = self.writer_async(hash).await;
-        if locked_bucket.search(&key, hash).is_valid() {
-            Err((key, val))
-        } else {
-            locked_bucket.insert(hash, (key, val));
-            Ok(())
-        }
+    pub fn insert_async(&self, key: K, val: V) -> impl Future<Output = Result<(), (K, V)>> {
+        map_future(
+            self.writer_async_for_key(key),
+            move |(locked_bucket, key, hash)| {
+                if locked_bucket.search(&key, hash).is_valid() {
+                    Err((key, val))
+                } else {
+                    locked_bucket.insert(hash, (key, val));
+                    Ok(())
+                }
+            },
+        )
     }
 
     /// Inserts a key-value pair into the [`HashMap`].

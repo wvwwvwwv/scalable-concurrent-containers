@@ -782,7 +782,9 @@ mod hashmap {
     use crate::data_block::DataBlock;
     use crate::hash_map::{self, Entry, ReplaceResult, Reserve};
     use crate::hash_table::HashTable;
-    use crate::hash_table::bucket::{BUCKET_LEN, MAP, Writer};
+    use crate::hash_table::bucket::{
+        BUCKET_LEN, CACHE, DoublyLinkedList, INDEX, LruList, MAP, Writer,
+    };
     use crate::hash_table::bucket_array::BucketArray;
     use crate::utils::AsyncGuard;
     use crate::{HashCache, HashIndex, HashMap, HashSet, TreeIndex};
@@ -874,6 +876,69 @@ mod hashmap {
     }
 
     #[test]
+    fn async_future_sizes() {
+        check_future_sizes::<_, _, (), MAP>(&HashMap::<usize, usize>::with_capacity(64));
+        check_future_sizes::<_, _, (), INDEX>(&HashIndex::<usize, usize>::with_capacity(64));
+        check_future_sizes::<_, _, DoublyLinkedList, CACHE>(
+            &HashCache::<usize, usize>::with_capacity(64, 64),
+        );
+    }
+
+    fn check_future_sizes<T, H, L: LruList, const TYPE: char>(table: &T)
+    where
+        T: HashTable<usize, usize, H, L, TYPE>,
+        H: std::hash::BuildHasher,
+    {
+        let guard = crate::Guard::new();
+        let array = table.get_or_create_array(&guard);
+        let async_guard = AsyncGuard::default();
+        let bucket = array.bucket(0);
+        let sizes = [
+            ("writer", size_of_val(&table.writer_async(0))),
+            (
+                "optional_writer",
+                size_of_val(&table.optional_writer_async(0)),
+            ),
+            ("reader", size_of_val(&table.reader_async(&0, |_, v| *v))),
+            (
+                "rehash",
+                size_of_val(&table.incremental_rehash_async(array, &async_guard)),
+            ),
+            (
+                "dedup",
+                size_of_val(&table.dedup_bucket_async(array, 0, &async_guard)),
+            ),
+            (
+                "relocate",
+                size_of_val(&table.relocate_bucket_async(
+                    array,
+                    array,
+                    0,
+                    Writer::try_lock(bucket).unwrap().unwrap(),
+                    &async_guard,
+                )),
+            ),
+            (
+                "lock",
+                size_of_val(&Writer::lock_async(bucket, &async_guard)),
+            ),
+        ];
+        for (name, size) in sizes {
+            let limit = match name {
+                "writer" | "optional_writer" => 448,
+                "reader" => 456,
+                "rehash" => 384,
+                "dedup" => 392,
+                "relocate" => 304,
+                "lock" => 168,
+                _ => unreachable!(),
+            };
+            eprintln!("HashTable<{TYPE}>::{name}: {size} bytes (limit {limit})");
+            assert!(size <= limit, "HashTable<{TYPE}>::{name}: {size} > {limit}");
+        }
+    }
+
+    #[test]
     #[allow(clippy::too_many_lines)]
     fn future_size() {
         let hashmap_small = HashMap::<(), ()>::default();
@@ -889,201 +954,211 @@ mod hashmap {
             (
                 "HashMap<()>::get",
                 size_of_val(&hashmap_small.get_async(&())),
-                520,
+                496,
             ),
             (
                 "HashMap<()>::contains",
                 size_of_val(&hashmap_small.contains_async(&())),
-                488,
+                464,
             ),
             (
                 "HashMap<()>::insert",
                 size_of_val(&hashmap_small.insert_async((), ())),
-                496,
+                480,
             ),
             (
                 "HashMap<()>::entry",
                 size_of_val(&hashmap_small.entry_async(())),
-                504,
+                480,
             ),
             (
                 "HashMap<()>::read",
                 size_of_val(&hashmap_small.read_async(&(), |(), ()| {})),
-                480,
+                456,
             ),
             (
                 "HashMap<()>::remove",
                 size_of_val(&hashmap_small.remove_async(&())),
-                520,
+                496,
             ),
             (
                 "HashMap<()>::iter",
                 size_of_val(&hashmap_small.iter_async(|(), ()| true)),
-                472,
+                448,
             ),
             (
                 "HashMap<u64>::get",
                 size_of_val(&hashmap.get_async(&0)),
-                520,
+                496,
             ),
             (
                 "HashMap<u64>::contains",
                 size_of_val(&hashmap.contains_async(&0)),
-                488,
+                464,
             ),
             (
                 "HashMap<u64>::insert",
                 size_of_val(&hashmap.insert_async(0, 0)),
-                528,
+                504,
             ),
             (
                 "HashMap<u64>::entry",
                 size_of_val(&hashmap.entry_async(0)),
-                520,
+                496,
             ),
             (
                 "HashMap<u64>::read",
                 size_of_val(&hashmap.read_async(&0, |_, _| {})),
-                480,
+                456,
             ),
             (
                 "HashMap<u64>::remove",
                 size_of_val(&hashmap.remove_async(&0)),
-                520,
+                496,
             ),
             (
                 "HashMap<u64>::iter",
                 size_of_val(&hashmap.iter_async(|_, _| true)),
-                472,
+                448,
             ),
             (
                 "HashMap<large>::get",
                 size_of_val(&hashmap_large.get_async(&vec![])),
-                520,
+                496,
             ),
             (
                 "HashMap<large>::contains",
                 size_of_val(&hashmap_large.contains_async(&vec![])),
-                488,
+                464,
             ),
             (
                 "HashMap<large>::insert",
                 size_of_val(&hashmap_large.insert_async(vec![], [0; 32])),
-                1056,
+                784,
             ),
             (
                 "HashMap<large>::entry",
                 size_of_val(&hashmap_large.entry_async(vec![])),
-                552,
+                528,
             ),
             (
                 "HashMap<large>::read",
                 size_of_val(&hashmap_large.read_async(&vec![], |_, _| {})),
-                480,
+                456,
             ),
             (
                 "HashMap<large>::remove",
                 size_of_val(&hashmap_large.remove_async(&vec![])),
-                520,
+                496,
             ),
             (
                 "HashMap<large>::iter",
                 size_of_val(&hashmap_large.iter_async(|_, _| true)),
-                472,
+                448,
             ),
-            ("HashIndex::get", size_of_val(&hashindex.get_async(&0)), 520),
+            (
+                "HashMap<u64>::begin",
+                size_of_val(&hashmap.begin_async()),
+                584,
+            ),
+            (
+                "HashIndex::begin",
+                size_of_val(&hashindex.begin_async()),
+                584,
+            ),
+            ("HashIndex::get", size_of_val(&hashindex.get_async(&0)), 496),
             (
                 "HashIndex::insert",
                 size_of_val(&hashindex.insert_async(0, 0)),
-                528,
+                504,
             ),
             (
                 "HashIndex::entry",
                 size_of_val(&hashindex.entry_async(0)),
-                520,
+                496,
             ),
             (
                 "HashIndex::read",
                 size_of_val(&hashindex.read_async(&0, |_, _| {})),
-                504,
+                480,
             ),
             (
                 "HashIndex::remove",
                 size_of_val(&hashindex.remove_async(&0)),
-                520,
+                496,
             ),
             (
                 "HashIndex::iter",
                 size_of_val(&hashindex.iter_async(|_, _| true)),
-                472,
+                448,
             ),
-            ("HashCache::get", size_of_val(&hashcache.get_async(&0)), 520),
+            ("HashCache::get", size_of_val(&hashcache.get_async(&0)), 496),
             (
                 "HashCache::put",
                 size_of_val(&hashcache.put_async(0, 0)),
-                528,
+                504,
             ),
             (
                 "HashCache::entry",
                 size_of_val(&hashcache.entry_async(0)),
-                520,
+                496,
             ),
             (
                 "HashCache::contains",
                 size_of_val(&hashcache.contains_async(&0)),
-                488,
+                464,
             ),
             (
                 "HashCache::read",
                 size_of_val(&hashcache.read_async(&0, |_, _| {})),
-                480,
+                456,
             ),
             (
                 "HashCache::remove",
                 size_of_val(&hashcache.remove_async(&0)),
-                520,
+                496,
             ),
             (
                 "HashCache::iter",
                 size_of_val(&hashcache.iter_async(|_, _| true)),
-                472,
+                448,
             ),
             (
                 "HashSet::insert",
                 size_of_val(&hashset.insert_async(0)),
-                520,
+                504,
             ),
             (
                 "HashSet::read",
                 size_of_val(&hashset.read_async(&0, |_| {})),
-                480,
+                456,
             ),
             (
                 "HashSet::contains",
                 size_of_val(&hashset.contains_async(&0)),
-                488,
+                464,
             ),
             (
                 "HashSet::remove",
                 size_of_val(&hashset.remove_async(&0)),
-                528,
+                504,
             ),
             (
                 "HashSet::remove_if",
                 size_of_val(&hashset.remove_if_async(&0, || true)),
-                528,
+                504,
             ),
             (
                 "HashSet::iter",
                 size_of_val(&hashset.iter_async(|_| true)),
-                472,
+                448,
             ),
             (
                 "HashSet::retain",
                 size_of_val(&hashset.retain_async(|_| true)),
-                568,
+                544,
             ),
-            ("HashSet::clear", size_of_val(&hashset.clear_async()), 584),
+            ("HashSet::clear", size_of_val(&hashset.clear_async()), 560),
             (
                 "TreeIndex<()>::insert",
                 size_of_val(&treeindex_small.insert_async((), ())),
@@ -1175,8 +1250,137 @@ mod hashmap {
                 304,
             ),
         ] {
+            eprintln!("{name}: {size} bytes (limit {limit})");
             assert!(size <= limit, "{name}: {size} > {limit}");
         }
+    }
+
+    #[test]
+    fn future_size_inputs() {
+        #[derive(Clone, Copy, Eq, Hash, PartialEq)]
+        #[repr(align(64))]
+        struct Aligned(u64);
+
+        let index = HashIndex::<Vec<usize>, [u64; 32]>::default();
+        let cache = HashCache::<Vec<usize>, [u64; 32]>::default();
+        let aligned = HashMap::<Aligned, Aligned>::default();
+        let map = HashMap::<u64, u64>::default();
+        let capture = [0_u8; 128];
+        for (name, size, limit) in [
+            (
+                "HashIndex<large>::insert",
+                size_of_val(&index.insert_async(vec![], [0; 32])),
+                784,
+            ),
+            (
+                "HashCache<large>::put",
+                size_of_val(&cache.put_async(vec![], [0; 32])),
+                784,
+            ),
+            (
+                "HashMap<aligned>::insert",
+                size_of_val(&aligned.insert_async(Aligned(0), Aligned(0))),
+                768,
+            ),
+            (
+                "HashMap<captured>::read",
+                size_of_val(&map.read_async(&0, move |_, _| capture[0])),
+                712,
+            ),
+        ] {
+            eprintln!("{name}: {size} bytes (limit {limit})");
+            assert!(size <= limit, "{name}: {size} > {limit}");
+        }
+    }
+
+    #[test]
+    fn async_insert_laziness_and_cancellation() {
+        struct Key(Arc<AtomicUsize>, Arc<AtomicUsize>);
+        impl PartialEq for Key {
+            fn eq(&self, _: &Self) -> bool {
+                true
+            }
+        }
+        impl Eq for Key {}
+        impl Hash for Key {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                let count = self.0.fetch_add(1, Relaxed);
+                assert_ne!(count, usize::MAX, "hash panic");
+                0_usize.hash(state);
+            }
+        }
+        impl Drop for Key {
+            fn drop(&mut self) {
+                self.1.fetch_add(1, Relaxed);
+            }
+        }
+        struct Value(Arc<AtomicUsize>);
+        impl Drop for Value {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Relaxed);
+            }
+        }
+
+        fn check<T, H, L, F, const TYPE: char>(table: &T, insert: impl Fn(Key, Value) -> F)
+        where
+            T: HashTable<Key, Value, H, L, TYPE>,
+            H: std::hash::BuildHasher,
+            L: crate::hash_table::bucket::LruList,
+            F: Future,
+        {
+            let hashes = Arc::new(AtomicUsize::new(0));
+            let keys = Arc::new(AtomicUsize::new(0));
+            let values = Arc::new(AtomicUsize::new(0));
+            let key = || Key(hashes.clone(), keys.clone());
+            let value = || Value(values.clone());
+            let guard = crate::Guard::new();
+            let array = table.get_or_create_array(&guard);
+            let hash = table.hash(&key());
+            hashes.store(0, Relaxed);
+            keys.store(0, Relaxed);
+            let bucket = array.bucket(array.bucket_index(hash));
+            let writer = Writer::try_lock(bucket).unwrap().unwrap();
+
+            let unpolled = insert(key(), value());
+            assert_eq!(hashes.load(Relaxed), 0);
+            drop(unpolled);
+            assert_eq!(keys.load(Relaxed), 1);
+            assert_eq!(values.load(Relaxed), 1);
+
+            let mut pending = Box::pin(insert(key(), value()));
+            assert_eq!(hashes.load(Relaxed), 0);
+            let mut cx = Context::from_waker(noop_waker_ref());
+            assert!(pending.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(hashes.load(Relaxed), 1);
+            assert_eq!(keys.load(Relaxed), 1);
+            assert_eq!(values.load(Relaxed), 1);
+            drop(pending);
+            assert_eq!(keys.load(Relaxed), 2);
+            assert_eq!(values.load(Relaxed), 2);
+            drop(writer);
+            assert!(Writer::try_lock(bucket).unwrap().is_some());
+            assert_eq!(table.num_entries(&guard), 0);
+
+            hashes.store(usize::MAX, Relaxed);
+            let panic = insert(key(), value());
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| {
+                    let mut panic = Box::pin(panic);
+                    panic.as_mut().poll(&mut cx)
+                }))
+                .is_err()
+            );
+            assert_eq!(keys.load(Relaxed), 3);
+            assert_eq!(values.load(Relaxed), 3);
+            assert!(Writer::try_lock(bucket).unwrap().is_some());
+        }
+
+        let map = HashMap::with_capacity(64);
+        check(&map, |key, value| map.insert_async(key, value));
+        let index = HashIndex::with_capacity(64);
+        check(&index, |key, value| index.insert_async(key, value));
+        let cache = HashCache::with_capacity(64, 64);
+        check(&cache, |key, value| cache.put_async(key, value));
     }
 
     #[cfg_attr(miri, ignore)]
