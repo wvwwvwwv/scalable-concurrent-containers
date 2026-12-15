@@ -844,160 +844,110 @@ mod hashmap {
     }
 
     #[test]
-    fn relocate_bucket_async_cancellation() {
-        for blocked_index in 0..4 {
+    fn relocate_bucket_async_laziness() {
+        fn assert_send(_: &impl Send) {}
+
+        for populated in [false, true] {
             let hashmap = HashMap::<usize, usize>::default();
             let old =
                 BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
             let current =
                 BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 8, AtomicRaw::null());
             let old_writer = Writer::lock_sync(old.bucket(0)).unwrap();
-            old_writer.insert(old.data_block(0), 0, (0, 0));
-            let blocker = Writer::lock_sync(current.bucket(blocked_index)).unwrap();
-            let async_guard = AsyncGuard::default();
-            let mut future = Box::pin(hashmap.relocate_bucket_async(
-                &current,
-                &old,
-                0,
-                old_writer,
-                &async_guard,
-            ));
-            let mut context = Context::from_waker(noop_waker_ref());
-            assert!(future.as_mut().poll(&mut context).is_pending());
-            drop(future);
-            drop(blocker);
-
-            assert!(Writer::try_lock(old.bucket(0)).unwrap().is_some());
-            for i in 0..4 {
-                assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
+            if populated {
+                old_writer.insert(old.data_block(0), 0, (0, 0));
             }
-        }
-    }
-
-    #[test]
-    fn incremental_rehash_async_cancellation() {
-        type Map = HashMap<usize, usize, std::hash::BuildHasherDefault<fnv::FnvHasher>>;
-        fn assert_send(_: &impl Send) {}
-
-        for blocked_index in 0..=4 {
-            let hashmap = Map::default();
-            let old =
-                BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
-            let current = BucketArray::<usize, usize, (), MAP>::alloc(
-                BUCKET_LEN * 8,
-                AtomicRaw::new(old.into_raw()),
-            );
-            let guard = crate::Guard::new();
-            let old = current.linked_array(&guard).unwrap();
-            let key = (0..1024)
-                .find(|key| old.bucket_index(hashmap.hash(key)) == 0)
-                .unwrap();
-            let old_writer = Writer::lock_sync(old.bucket(0)).unwrap();
-            old_writer.insert(old.data_block(0), hashmap.hash(&key), (key, key));
-            drop(old_writer);
             let async_guard = AsyncGuard::default();
-
-            // Creating and dropping an unpolled future must not reserve a rehashing unit.
-            let future = hashmap.incremental_rehash_async(&current, &async_guard);
-            assert_send(&future);
-            assert_eq!(old.rehashing_metadata().load(Relaxed), 0);
-            drop(future);
-            assert_eq!(old.rehashing_metadata().load(Relaxed), 0);
-
-            let blocked_bucket = if blocked_index == 0 {
-                old.bucket(0)
-            } else {
-                current.bucket(blocked_index - 1)
-            };
-            let blocker = Writer::lock_sync(blocked_bucket).unwrap();
-            let mut future = Box::pin(hashmap.incremental_rehash_async(&current, &async_guard));
-            let mut context = Context::from_waker(noop_waker_ref());
-            assert!(future.as_mut().poll(&mut context).is_pending());
-            assert_ne!(old.rehashing_metadata().load(Relaxed), 0);
-            drop(future);
-            drop(blocker);
-
-            // Cancellation rolls back the reservation and releases all acquired locks.
-            assert_eq!(old.rehashing_metadata().load(Relaxed), 0);
-            assert!(current.has_linked_array());
-            assert!(Writer::try_lock(old.bucket(0)).unwrap().is_some());
-            for i in 0..4 {
-                assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
-            }
-
-            assert!(futures::executor::block_on(
-                hashmap.incremental_rehash_async(&current, &async_guard)
-            ));
-            assert!(!current.has_linked_array());
-            assert!(Map::start_incremental_rehash(old).is_none());
-            assert_eq!(
-                (0..current.len())
-                    .map(|i| current.bucket(i).len())
-                    .sum::<usize>(),
-                1
-            );
-        }
-    }
-
-    #[test]
-    fn dedup_bucket_async_cancellation() {
-        type Map = HashMap<usize, usize, std::hash::BuildHasherDefault<fnv::FnvHasher>>;
-        fn assert_send(_: &impl Send) {}
-
-        for blocked_index in 0..=4 {
-            let hashmap = Map::with_capacity_and_hasher(
-                BUCKET_LEN * 8,
-                std::hash::BuildHasherDefault::default(),
-            );
-            let guard = crate::Guard::new();
-            let current = hashmap.get_or_create_array(&guard);
-            let old =
-                BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
-            current.linked_array_var().store(old.into_raw(), Release);
-            let old = current.linked_array(&guard).unwrap();
-            let key = (0..1024)
-                .find(|key| old.bucket_index(hashmap.hash(key)) == 0)
-                .unwrap();
-            let old_writer = Writer::lock_sync(old.bucket(0)).unwrap();
-            old_writer.insert(old.data_block(0), hashmap.hash(&key), (key, key));
-            drop(old_writer);
-            let async_guard = AsyncGuard::default();
-
-            // No validation, locking, or relocation occurs before the future is polled.
-            let future = hashmap.dedup_bucket_async(current, 0, &async_guard);
+            let future = hashmap.relocate_bucket_async(&current, &old, 0, old_writer, &async_guard);
             assert_send(&future);
             assert!(!async_guard.has_guard());
+            assert_eq!(old.bucket(0).len(), usize::from(populated));
             drop(future);
+
             assert!(!async_guard.has_guard());
-            assert_eq!(old.bucket(0).len(), 1);
-
-            let blocked_bucket = if blocked_index == 0 {
-                old.bucket(0)
-            } else {
-                current.bucket(blocked_index - 1)
-            };
-            let blocker = Writer::lock_sync(blocked_bucket).unwrap();
-            let mut future = Box::pin(hashmap.dedup_bucket_async(current, 0, &async_guard));
-            let mut context = Context::from_waker(noop_waker_ref());
-            assert!(future.as_mut().poll(&mut context).is_pending());
-            drop(future);
-            drop(blocker);
-
             assert!(Writer::try_lock(old.bucket(0)).unwrap().is_some());
-            for i in 0..4 {
-                assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
+            assert_eq!(old.bucket(0).len(), usize::from(populated));
+            for i in 0..current.len() {
                 assert_eq!(current.bucket(i).len(), 0);
+                assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
             }
-            assert_eq!(old.bucket(0).len(), 1);
-            assert_eq!(old.rehashing_metadata().load(Relaxed), 0);
+        }
+    }
 
-            assert!(futures::executor::block_on(hashmap.dedup_bucket_async(
-                current,
-                0,
-                &async_guard
-            )));
-            assert!(Writer::try_lock(old.bucket(0)).unwrap().is_none());
-            assert_eq!(hashmap.read_sync(&key, |_, value| *value), Some(key));
+    #[test]
+    fn async_rehash_cancellation() {
+        type Map = HashMap<usize, usize, std::hash::BuildHasherDefault<fnv::FnvHasher>>;
+        fn assert_send(_: &impl Send) {}
+
+        for incremental in [false, true] {
+            for blocked_index in 0..=4 {
+                let hashmap = Map::with_capacity_and_hasher(
+                    BUCKET_LEN * 8,
+                    std::hash::BuildHasherDefault::default(),
+                );
+                let guard = crate::Guard::new();
+                let current = hashmap.get_or_create_array(&guard);
+                let old =
+                    BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
+                current.linked_array_var().store(old.into_raw(), Release);
+                let old = current.linked_array(&guard).unwrap();
+                let key = (0..1024)
+                    .find(|key| old.bucket_index(hashmap.hash(key)) == 0)
+                    .unwrap();
+                let writer = Writer::lock_sync(old.bucket(0)).unwrap();
+                writer.insert(old.data_block(0), hashmap.hash(&key), (key, key));
+                drop(writer);
+                let async_guard = AsyncGuard::default();
+                let rehash = || {
+                    let dedup = hashmap.dedup_bucket_async(current, 0, &async_guard);
+                    let rehash = hashmap.incremental_rehash_async(current, &async_guard);
+                    assert_send(&dedup);
+                    assert_send(&rehash);
+                    async move {
+                        if incremental {
+                            rehash.await
+                        } else {
+                            dedup.await
+                        }
+                    }
+                };
+
+                drop(rehash());
+                assert!(!async_guard.has_guard());
+                assert_eq!(old.rehashing_metadata().load(Relaxed), 0);
+                let blocked_bucket = if blocked_index == 0 {
+                    old.bucket(0)
+                } else {
+                    current.bucket(blocked_index - 1)
+                };
+                let blocker = Writer::lock_sync(blocked_bucket).unwrap();
+                let mut future = Box::pin(rehash());
+                let mut context = Context::from_waker(noop_waker_ref());
+                assert!(future.as_mut().poll(&mut context).is_pending());
+                if incremental {
+                    assert_ne!(old.rehashing_metadata().load(Relaxed), 0);
+                }
+                drop(future);
+                drop(blocker);
+
+                // Both paths relocate buckets: cancellation must release every acquired lock.
+                assert_eq!(old.rehashing_metadata().load(Relaxed), 0);
+                assert!(current.has_linked_array());
+                assert!(Writer::try_lock(old.bucket(0)).unwrap().is_some());
+                assert_eq!(old.bucket(0).len(), 1);
+                for i in 0..4 {
+                    assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
+                    assert_eq!(current.bucket(i).len(), 0);
+                }
+
+                assert!(futures::executor::block_on(rehash()));
+                assert!(Writer::try_lock(old.bucket(0)).unwrap().is_none());
+                if incremental {
+                    assert!(!current.has_linked_array());
+                    assert!(Map::start_incremental_rehash(old).is_none());
+                }
+                assert_eq!(hashmap.read_sync(&key, |_, value| *value), Some(key));
+            }
         }
     }
 
@@ -1030,6 +980,344 @@ mod hashmap {
             0,
             &async_guard
         )));
+    }
+
+    #[test]
+    fn async_writer_acquisition() {
+        fn assert_send(_: &impl Send) {}
+
+        fn check<T, H, L: LruList, const TYPE: char>(table: &T)
+        where
+            T: HashTable<usize, usize, H, L, TYPE>,
+            H: std::hash::BuildHasher,
+        {
+            let guard = crate::Guard::new();
+            drop(table.writer_async(0));
+            drop(table.optional_writer_async(0));
+            assert!(table.array(&guard).is_none());
+            assert!(futures::executor::block_on(table.optional_writer_async(0)).is_none());
+            assert!(table.array(&guard).is_none());
+
+            let locked = futures::executor::block_on(table.writer_async(0));
+            let array = table.array(&guard).unwrap();
+            assert_eq!(locked.bucket_index, 0);
+            assert!(std::ptr::eq(locked.array(), array));
+            assert_eq!(locked.data_block, array.data_block(0));
+            let mut optional = Box::pin(table.optional_writer_async(0));
+            let mut context = Context::from_waker(noop_waker_ref());
+            assert!(optional.as_mut().poll(&mut context).is_pending());
+            drop(optional);
+            drop(locked);
+            assert!(Writer::try_lock(array.bucket(0)).unwrap().is_some());
+
+            let locked = futures::executor::block_on(table.optional_writer_async(0)).unwrap();
+            assert_eq!(locked.bucket_index, 0);
+            assert!(std::ptr::eq(locked.array(), array));
+        }
+
+        let map = HashMap::<usize, usize>::default();
+        assert_send(&map.writer_async(0));
+        assert_send(&map.optional_writer_async(0));
+        check::<_, _, (), MAP>(&map);
+        let index = HashIndex::<usize, usize>::default();
+        assert_send(&index.writer_async(0));
+        assert_send(&index.optional_writer_async(0));
+        check::<_, _, (), INDEX>(&index);
+        let cache = HashCache::<usize, usize>::default();
+        assert_send(&cache.writer_async(0));
+        assert_send(&cache.optional_writer_async(0));
+        check::<_, _, DoublyLinkedList, CACHE>(&cache);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn async_reader_laziness_and_cancellation() {
+        struct Query(usize, Arc<AtomicUsize>);
+        impl crate::Equivalent<usize> for Query {
+            fn equivalent(&self, key: &usize) -> bool {
+                self.0 == *key
+            }
+        }
+        impl Hash for Query {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                let count = self.1.fetch_add(1, Relaxed);
+                assert_ne!(count, usize::MAX, "hash panic");
+                self.0.hash(state);
+            }
+        }
+        struct Capture(Arc<AtomicUsize>);
+        impl Drop for Capture {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Relaxed);
+            }
+        }
+        fn callback(
+            calls: &Arc<AtomicUsize>,
+            drops: &Arc<AtomicUsize>,
+        ) -> impl FnOnce(&usize, &usize) -> usize {
+            let calls = calls.clone();
+            let capture = Capture(drops.clone());
+            move |_, value| {
+                calls.fetch_add(1, Relaxed);
+                drop(capture);
+                *value
+            }
+        }
+        fn assert_send(_: &impl Send) {}
+
+        fn check<T, H, L: LruList, const TYPE: char>(table: &T)
+        where
+            T: HashTable<usize, usize, H, L, TYPE>,
+            H: std::hash::BuildHasher,
+        {
+            let hashes = Arc::new(AtomicUsize::new(0));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let drops = Arc::new(AtomicUsize::new(0));
+            let query = Query(0, hashes.clone());
+            let guard = crate::Guard::new();
+            let future = table.reader_async(&query, callback(&calls, &drops));
+            assert_eq!(hashes.load(Relaxed), 0);
+            assert_eq!(drops.load(Relaxed), 0);
+            drop(future);
+            assert_eq!(hashes.load(Relaxed), 0);
+            assert_eq!(calls.load(Relaxed), 0);
+            assert_eq!(drops.load(Relaxed), 1);
+            assert!(table.array(&guard).is_none());
+
+            assert_eq!(
+                futures::executor::block_on(table.reader_async(&query, callback(&calls, &drops))),
+                None
+            );
+            assert_eq!(hashes.load(Relaxed), 1);
+            assert_eq!(calls.load(Relaxed), 0);
+            assert_eq!(drops.load(Relaxed), 2);
+            assert!(table.array(&guard).is_none());
+
+            let array = table.get_or_create_array(&guard);
+            let hash = table.hash(&0_usize);
+            let index = array.bucket_index(hash);
+            let bucket = array.bucket(index);
+            let blocker = Writer::lock_sync(bucket).unwrap();
+            blocker.insert(array.data_block(index), hash, (0, 7));
+            let mut future = Box::pin(table.reader_async(&query, callback(&calls, &drops)));
+            let mut context = Context::from_waker(noop_waker_ref());
+            assert!(future.as_mut().poll(&mut context).is_pending());
+            assert!(future.as_mut().poll(&mut context).is_pending());
+            assert_eq!(hashes.load(Relaxed), 2);
+            assert_eq!(calls.load(Relaxed), 0);
+            assert_eq!(drops.load(Relaxed), 2);
+            drop(future);
+            assert_eq!(drops.load(Relaxed), 3);
+            let mut resumed = Box::pin(table.reader_async(&query, callback(&calls, &drops)));
+            assert!(resumed.as_mut().poll(&mut context).is_pending());
+            assert_eq!(hashes.load(Relaxed), 3);
+            drop(blocker);
+            assert_eq!(futures::executor::block_on(resumed), Some(7));
+            assert!(Writer::try_lock(bucket).unwrap().is_some());
+            assert_eq!(hashes.load(Relaxed), 3);
+            assert_eq!(calls.load(Relaxed), 1);
+            assert_eq!(drops.load(Relaxed), 4);
+
+            assert_eq!(
+                futures::executor::block_on(table.reader_async(&query, callback(&calls, &drops))),
+                Some(7)
+            );
+            assert_eq!(hashes.load(Relaxed), 4);
+            assert_eq!(calls.load(Relaxed), 2);
+            assert_eq!(drops.load(Relaxed), 5);
+            let missing = Query(1, hashes.clone());
+            assert_eq!(
+                futures::executor::block_on(table.reader_async(&missing, callback(&calls, &drops))),
+                None
+            );
+            assert_eq!(hashes.load(Relaxed), 5);
+            assert_eq!(calls.load(Relaxed), 2);
+            assert_eq!(drops.load(Relaxed), 6);
+
+            hashes.store(usize::MAX, Relaxed);
+            let future = table.reader_async(&query, callback(&calls, &drops));
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| { futures::executor::block_on(future) })).is_err()
+            );
+            assert_eq!(calls.load(Relaxed), 2);
+            assert_eq!(drops.load(Relaxed), 7);
+            assert!(Writer::try_lock(bucket).unwrap().is_some());
+
+            hashes.store(0, Relaxed);
+            for pending in [false, true] {
+                let callback = callback(&calls, &drops);
+                let blocker = pending.then(|| Writer::lock_sync(bucket).unwrap());
+                let mut future = Box::pin(table.reader_async(&query, move |key, value| {
+                    callback(key, value);
+                    panic!("callback panic");
+                }));
+                if pending {
+                    assert!(future.as_mut().poll(&mut context).is_pending());
+                }
+                drop(blocker);
+                assert!(
+                    catch_unwind(AssertUnwindSafe(|| { futures::executor::block_on(future) }))
+                        .is_err()
+                );
+                assert_eq!(hashes.load(Relaxed), 1 + usize::from(pending));
+                assert_eq!(calls.load(Relaxed), 3 + usize::from(pending));
+                assert_eq!(drops.load(Relaxed), 8 + usize::from(pending));
+                assert!(Writer::try_lock(bucket).unwrap().is_some());
+            }
+        }
+
+        let map = HashMap::<usize, usize>::default();
+        assert_send(&map.reader_async(&0, |_, value| *value));
+        check::<_, _, (), MAP>(&map);
+        let index = HashIndex::<usize, usize>::default();
+        assert_send(&index.reader_async(&0, |_, value| *value));
+        check::<_, _, (), INDEX>(&index);
+        let cache = HashCache::<usize, usize>::default();
+        assert_send(&cache.reader_async(&0, |_, value| *value));
+        check::<_, _, DoublyLinkedList, CACHE>(&cache);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn async_traversal_laziness_cancellation_and_revalidation() {
+        struct Capture(Arc<AtomicUsize>);
+        impl Drop for Capture {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Relaxed);
+            }
+        }
+        fn traversal<'a, T, H, L, const TYPE: char>(
+            table: &'a T,
+            writer: bool,
+            calls: Arc<AtomicUsize>,
+            drops: Arc<AtomicUsize>,
+            stop_after: usize,
+        ) -> std::pin::Pin<Box<dyn Future<Output = bool> + 'a>>
+        where
+            T: HashTable<usize, usize, H, L, TYPE>,
+            H: std::hash::BuildHasher + 'a,
+            L: LruList + 'a,
+        {
+            let capture = Capture(drops);
+            let mut visited = 0;
+            if writer {
+                Box::pin(crate::utils::map_future(
+                    table.for_each_writer_async(0, 0, move |locked, removed, _| {
+                        let _ = &capture;
+                        visited += 1;
+                        calls.fetch_add(1, Relaxed);
+                        if visited == stop_after {
+                            *removed = true;
+                        }
+                        drop(locked);
+                        visited < stop_after
+                    }),
+                    |()| true,
+                ))
+            } else {
+                Box::pin(table.for_each_reader_async(move |reader, _| {
+                    let _ = &capture;
+                    visited += 1;
+                    calls.fetch_add(1, Relaxed);
+                    drop(reader);
+                    visited < stop_after
+                }))
+            }
+        }
+        fn check<T, H, L: LruList, const TYPE: char>(table: &T, writer: bool)
+        where
+            T: HashTable<usize, usize, H, L, TYPE>,
+            H: std::hash::BuildHasher,
+        {
+            let guard = crate::Guard::new();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let drops = Arc::new(AtomicUsize::new(0));
+            let future = traversal(table, writer, calls.clone(), drops.clone(), usize::MAX);
+            assert!(table.array(&guard).is_none());
+            assert_eq!(calls.load(Relaxed), 0);
+            assert_eq!(drops.load(Relaxed), 0);
+            drop(future);
+            assert_eq!(drops.load(Relaxed), 1);
+            assert!(table.array(&guard).is_none());
+            assert!(futures::executor::block_on(traversal(
+                table,
+                writer,
+                calls.clone(),
+                drops.clone(),
+                usize::MAX
+            )));
+            assert_eq!(calls.load(Relaxed), 0);
+            assert_eq!(drops.load(Relaxed), 2);
+
+            let array = table.get_or_create_array(&guard);
+            let blocker = Writer::lock_sync(array.bucket(1)).unwrap();
+            let mut context = Context::from_waker(noop_waker_ref());
+            let mut future = traversal(table, writer, calls.clone(), drops.clone(), usize::MAX);
+            assert!(future.as_mut().poll(&mut context).is_pending());
+            assert_eq!(calls.load(Relaxed), 1);
+            assert_eq!(drops.load(Relaxed), 2);
+            drop(future);
+            assert_eq!(drops.load(Relaxed), 3);
+            assert!(Writer::try_lock(array.bucket(0)).unwrap().is_some());
+
+            calls.store(0, Relaxed);
+            let mut future = traversal(table, writer, calls.clone(), drops.clone(), usize::MAX);
+            assert!(future.as_mut().poll(&mut context).is_pending());
+            assert_eq!(calls.load(Relaxed), 1);
+            let replacement = BucketArray::<usize, usize, L, TYPE>::alloc(
+                BUCKET_LEN * 8,
+                AtomicRaw::new(table.array_var().load(Acquire, &guard)),
+            );
+            let expected_calls = 1 + replacement.len() - replacement.len() / array.len();
+            table.array_var().store(replacement.into_raw(), Release);
+            drop(blocker);
+            assert!(futures::executor::block_on(future));
+            assert_eq!(calls.load(Relaxed), expected_calls);
+            assert_eq!(drops.load(Relaxed), 4);
+
+            if writer {
+                let current = table.array(&guard).unwrap();
+                let mut indices = Vec::new();
+                futures::executor::block_on(table.for_each_writer_async(
+                    2,
+                    current.len(),
+                    |locked, removed, _| {
+                        assert!(!*removed);
+                        indices.push(locked.bucket_index);
+                        true
+                    },
+                ));
+                assert_eq!(indices, (2..current.len()).collect::<Vec<_>>());
+            }
+
+            calls.store(0, Relaxed);
+            let result = futures::executor::block_on(traversal(
+                table,
+                writer,
+                calls.clone(),
+                drops.clone(),
+                1,
+            ));
+            assert_eq!(result, writer);
+            assert_eq!(calls.load(Relaxed), 1);
+            assert_eq!(drops.load(Relaxed), 5);
+        }
+        fn assert_send(_: &impl Send) {}
+
+        for writer in [false, true] {
+            let map = HashMap::<usize, usize>::default();
+            assert_send(&map.for_each_reader_async(|_, _| true));
+            assert_send(&map.for_each_writer_async(0, 0, |_, _, _| true));
+            check::<_, _, (), MAP>(&map, writer);
+            let index = HashIndex::<usize, usize>::default();
+            assert_send(&index.for_each_reader_async(|_, _| true));
+            assert_send(&index.for_each_writer_async(0, 0, |_, _, _| true));
+            check::<_, _, (), INDEX>(&index, writer);
+            let cache = HashCache::<usize, usize>::default();
+            assert_send(&cache.for_each_reader_async(|_, _| true));
+            assert_send(&cache.for_each_writer_async(0, 0, |_, _, _| true));
+            check::<_, _, DoublyLinkedList, CACHE>(&cache, writer);
+        }
     }
 
     #[test]
@@ -1079,15 +1367,24 @@ mod hashmap {
                 "lock",
                 size_of_val(&Writer::lock_async(bucket, &async_guard)),
             ),
+            (
+                "reader_traversal",
+                size_of_val(&table.for_each_reader_async(|_, _| true)),
+            ),
+            (
+                "writer_traversal",
+                size_of_val(&table.for_each_writer_async(0, array.len(), |_, _, _| true)),
+            ),
         ];
         for (name, size) in sizes {
             let limit = match name {
-                "writer" | "optional_writer" => 408,
-                "reader" => 416,
-                "rehash" => 344,
-                "dedup" => 352,
-                "relocate" => 288,
+                "writer" | "optional_writer" => 368,
+                "reader" | "reader_traversal" => 376,
+                "rehash" => 320,
+                "dedup" => 328,
+                "relocate" => 264,
                 "lock" => 168,
+                "writer_traversal" => 384,
                 _ => unreachable!(),
             };
             eprintln!("HashTable<{TYPE}>::{name}: {size} bytes (limit {limit})");
@@ -1111,211 +1408,211 @@ mod hashmap {
             (
                 "HashMap<()>::get",
                 size_of_val(&hashmap_small.get_async(&())),
-                456,
+                416,
             ),
             (
                 "HashMap<()>::contains",
                 size_of_val(&hashmap_small.contains_async(&())),
-                424,
+                384,
             ),
             (
                 "HashMap<()>::insert",
                 size_of_val(&hashmap_small.insert_async((), ())),
-                440,
+                400,
             ),
             (
                 "HashMap<()>::entry",
                 size_of_val(&hashmap_small.entry_async(())),
-                440,
+                400,
             ),
             (
                 "HashMap<()>::read",
                 size_of_val(&hashmap_small.read_async(&(), |(), ()| {})),
-                416,
+                376,
             ),
             (
                 "HashMap<()>::remove",
                 size_of_val(&hashmap_small.remove_async(&())),
-                456,
+                416,
             ),
             (
                 "HashMap<()>::iter",
                 size_of_val(&hashmap_small.iter_async(|(), ()| true)),
-                408,
+                376,
             ),
             (
                 "HashMap<u64>::get",
                 size_of_val(&hashmap.get_async(&0)),
-                456,
+                416,
             ),
             (
                 "HashMap<u64>::contains",
                 size_of_val(&hashmap.contains_async(&0)),
-                424,
+                384,
             ),
             (
                 "HashMap<u64>::insert",
                 size_of_val(&hashmap.insert_async(0, 0)),
-                464,
+                424,
             ),
             (
                 "HashMap<u64>::entry",
                 size_of_val(&hashmap.entry_async(0)),
-                456,
+                416,
             ),
             (
                 "HashMap<u64>::read",
                 size_of_val(&hashmap.read_async(&0, |_, _| {})),
-                416,
+                376,
             ),
             (
                 "HashMap<u64>::remove",
                 size_of_val(&hashmap.remove_async(&0)),
-                456,
+                416,
             ),
             (
                 "HashMap<u64>::iter",
                 size_of_val(&hashmap.iter_async(|_, _| true)),
-                408,
+                376,
             ),
             (
                 "HashMap<large>::get",
                 size_of_val(&hashmap_large.get_async(&vec![])),
-                456,
+                416,
             ),
             (
                 "HashMap<large>::contains",
                 size_of_val(&hashmap_large.contains_async(&vec![])),
-                424,
+                384,
             ),
             (
                 "HashMap<large>::insert",
                 size_of_val(&hashmap_large.insert_async(vec![], [0; 32])),
-                744,
+                704,
             ),
             (
                 "HashMap<large>::entry",
                 size_of_val(&hashmap_large.entry_async(vec![])),
-                488,
+                448,
             ),
             (
                 "HashMap<large>::read",
                 size_of_val(&hashmap_large.read_async(&vec![], |_, _| {})),
-                416,
+                376,
             ),
             (
                 "HashMap<large>::remove",
                 size_of_val(&hashmap_large.remove_async(&vec![])),
-                456,
+                416,
             ),
             (
                 "HashMap<large>::iter",
                 size_of_val(&hashmap_large.iter_async(|_, _| true)),
-                408,
+                376,
             ),
             (
                 "HashMap<u64>::begin",
                 size_of_val(&hashmap.begin_async()),
-                544,
+                480,
             ),
             (
                 "HashIndex::begin",
                 size_of_val(&hashindex.begin_async()),
-                544,
+                480,
             ),
-            ("HashIndex::get", size_of_val(&hashindex.get_async(&0)), 456),
+            ("HashIndex::get", size_of_val(&hashindex.get_async(&0)), 416),
             (
                 "HashIndex::insert",
                 size_of_val(&hashindex.insert_async(0, 0)),
-                464,
+                424,
             ),
             (
                 "HashIndex::entry",
                 size_of_val(&hashindex.entry_async(0)),
-                456,
+                416,
             ),
             (
                 "HashIndex::read",
                 size_of_val(&hashindex.read_async(&0, |_, _| {})),
-                440,
+                400,
             ),
             (
                 "HashIndex::remove",
                 size_of_val(&hashindex.remove_async(&0)),
-                456,
+                416,
             ),
             (
                 "HashIndex::iter",
                 size_of_val(&hashindex.iter_async(|_, _| true)),
-                408,
+                376,
             ),
-            ("HashCache::get", size_of_val(&hashcache.get_async(&0)), 456),
+            ("HashCache::get", size_of_val(&hashcache.get_async(&0)), 416),
             (
                 "HashCache::put",
                 size_of_val(&hashcache.put_async(0, 0)),
-                464,
+                424,
             ),
             (
                 "HashCache::entry",
                 size_of_val(&hashcache.entry_async(0)),
-                456,
+                416,
             ),
             (
                 "HashCache::contains",
                 size_of_val(&hashcache.contains_async(&0)),
-                424,
+                384,
             ),
             (
                 "HashCache::read",
                 size_of_val(&hashcache.read_async(&0, |_, _| {})),
-                416,
+                376,
             ),
             (
                 "HashCache::remove",
                 size_of_val(&hashcache.remove_async(&0)),
-                456,
+                416,
             ),
             (
                 "HashCache::iter",
                 size_of_val(&hashcache.iter_async(|_, _| true)),
-                408,
+                376,
             ),
             (
                 "HashSet::insert",
                 size_of_val(&hashset.insert_async(0)),
-                464,
+                424,
             ),
             (
                 "HashSet::read",
                 size_of_val(&hashset.read_async(&0, |_| {})),
-                416,
+                376,
             ),
             (
                 "HashSet::contains",
                 size_of_val(&hashset.contains_async(&0)),
-                424,
+                384,
             ),
             (
                 "HashSet::remove",
                 size_of_val(&hashset.remove_async(&0)),
-                464,
+                424,
             ),
             (
                 "HashSet::remove_if",
                 size_of_val(&hashset.remove_if_async(&0, || true)),
-                464,
+                424,
             ),
             (
                 "HashSet::iter",
                 size_of_val(&hashset.iter_async(|_| true)),
-                408,
+                376,
             ),
             (
                 "HashSet::retain",
                 size_of_val(&hashset.retain_async(|_| true)),
-                504,
+                448,
             ),
-            ("HashSet::clear", size_of_val(&hashset.clear_async()), 520),
+            ("HashSet::clear", size_of_val(&hashset.clear_async()), 464),
             (
                 "TreeIndex<()>::insert",
                 size_of_val(&treeindex_small.insert_async((), ())),
@@ -1427,12 +1724,12 @@ mod hashmap {
             (
                 "HashIndex<large>::insert",
                 size_of_val(&index.insert_async(vec![], [0; 32])),
-                744,
+                704,
             ),
             (
                 "HashCache<large>::put",
                 size_of_val(&cache.put_async(vec![], [0; 32])),
-                744,
+                704,
             ),
             (
                 "HashMap<aligned>::insert",
@@ -1442,7 +1739,7 @@ mod hashmap {
             (
                 "HashMap<captured>::read",
                 size_of_val(&map.read_async(&0, move |_, _| capture[0])),
-                672,
+                504,
             ),
         ] {
             eprintln!("{name}: {size} bytes (limit {limit})");

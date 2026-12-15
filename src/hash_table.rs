@@ -275,14 +275,14 @@ where
         None
     }
 
-    /// Tries to read an entry.
+    /// Tries to read an entry, taking the callback only when an entry is found.
     #[inline]
     fn try_reader<Q, R, F: FnOnce(&K, &V) -> R>(
         &self,
         key: &Q,
         hash: u64,
-        f: F,
-    ) -> Result<Option<R>, F>
+        f: &mut Option<F>,
+    ) -> Result<Option<R>, ()>
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
@@ -295,57 +295,66 @@ where
             if let Ok(Some(reader)) = Reader::try_lock(current_array.bucket(index)) {
                 return Ok(reader
                     .search_entry(current_array.data_block(index), key, hash)
-                    .map(|entry| f(entry.0, entry.1)));
+                    .map(|entry| f.take().expect("callback already consumed")(entry.0, entry.1)));
             }
         }
-        Err(f)
+        Err(())
     }
 
     /// Reads an entry asynchronously from the [`HashTable`] with a shared lock acquired on the
     /// bucket.
     #[inline]
-    async fn reader_async<Q, R, F: FnOnce(&K, &V) -> R>(&self, key: &Q, f: F) -> Option<R>
+    fn reader_async<Q, R, F: FnOnce(&K, &V) -> R>(
+        &self,
+        key: &Q,
+        f: F,
+    ) -> impl Future<Output = Option<R>>
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        let hash = self.hash(key);
-        let f = match self.try_reader(key, hash, f) {
-            Ok(result) => return result,
-            Err(f) => f,
-        };
-        let async_guard = AsyncGuard::default();
-        while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
-            if current_array.has_linked_array()
-                && (!self
-                    .incremental_rehash_async(current_array, &async_guard)
-                    .await
-                    || !self
-                        .dedup_bucket_async(
-                            current_array,
-                            current_array.bucket_index(hash),
-                            &async_guard,
-                        )
-                        .await)
-            {
-                continue;
+        // Keep one owning callback slot shared by the fast and asynchronous paths.
+        let mut f = Some(f);
+        async move {
+            let hash = self.hash(key);
+            if let Ok(result) = self.try_reader(key, hash, &mut f) {
+                return result;
             }
-
-            if let Some(reader) = Reader::lock_async(
-                current_array.bucket(current_array.bucket_index(hash)),
-                &async_guard,
-            )
-            .await
-            {
-                let bucket_index = current_array.bucket_index(hash);
-                if let Some(entry) =
-                    reader.search_entry(current_array.data_block(bucket_index), key, hash)
+            let async_guard = AsyncGuard::default();
+            while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
+                if current_array.has_linked_array()
+                    && (!self
+                        .incremental_rehash_async(current_array, &async_guard)
+                        .await
+                        || !self
+                            .dedup_bucket_async(
+                                current_array,
+                                current_array.bucket_index(hash),
+                                &async_guard,
+                            )
+                            .await)
                 {
-                    return Some(f(entry.0, entry.1));
+                    continue;
                 }
-                break;
+
+                if let Some(reader) = Reader::lock_async(
+                    current_array.bucket(current_array.bucket_index(hash)),
+                    &async_guard,
+                )
+                .await
+                {
+                    let bucket_index = current_array.bucket_index(hash);
+                    if let Some(entry) =
+                        reader.search_entry(current_array.data_block(bucket_index), key, hash)
+                    {
+                        return Some(f.take().expect("callback already consumed")(
+                            entry.0, entry.1,
+                        ));
+                    }
+                    break;
+                }
             }
+            None
         }
-        None
     }
 
     /// Reads an entry synchronously from the [`HashTable`] with a shared lock acquired on the
@@ -380,51 +389,55 @@ where
     ///
     /// If the container is empty, a new bucket array is allocated.
     #[inline]
-    async fn writer_async(&self, hash: u64) -> LockedBucket<K, V, L, TYPE> {
-        let async_guard = AsyncGuard::default();
-        if let Some(locked_bucket) = self.try_optional_writer::<true>(hash, async_guard.guard()) {
-            return locked_bucket;
-        }
-        loop {
-            let current_array = self.get_or_create_array(async_guard.guard());
-            if current_array.has_linked_array()
-                && (!self
-                    .incremental_rehash_async(current_array, &async_guard)
-                    .await
-                    || !self
-                        .dedup_bucket_async(
-                            current_array,
-                            current_array.bucket_index(hash),
-                            &async_guard,
-                        )
-                        .await)
+    fn writer_async(&self, hash: u64) -> impl Future<Output = LockedBucket<K, V, L, TYPE>> {
+        // Capture arguments directly instead of retaining duplicate async-function parameter slots.
+        async move {
+            let async_guard = AsyncGuard::default();
+            if let Some(locked_bucket) = self.try_optional_writer::<true>(hash, async_guard.guard())
             {
-                continue;
+                return locked_bucket;
             }
+            loop {
+                let current_array = self.get_or_create_array(async_guard.guard());
+                if current_array.has_linked_array()
+                    && (!self
+                        .incremental_rehash_async(current_array, &async_guard)
+                        .await
+                        || !self
+                            .dedup_bucket_async(
+                                current_array,
+                                current_array.bucket_index(hash),
+                                &async_guard,
+                            )
+                            .await)
+                {
+                    continue;
+                }
 
-            let bucket_index = current_array.bucket_index(hash);
-            let bucket = current_array.bucket(bucket_index);
-            if TYPE == CACHE && current_array.num_slots() > self.maximum_capacity() {
-                self.try_resize(current_array, bucket_index, async_guard.guard());
-            } else if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
-                && bucket.len() >= BUCKET_LEN - 1
-                && current_array.initiate_sampling(hash)
-            {
-                self.try_enlarge(current_array, bucket_index, async_guard.guard());
-            }
-            if let Some(writer) = Writer::lock_async(
-                current_array.bucket(current_array.bucket_index(hash)),
-                &async_guard,
-            )
-            .await
-            {
                 let bucket_index = current_array.bucket_index(hash);
-                return LockedBucket {
-                    writer,
-                    data_block: current_array.data_block(bucket_index),
-                    bucket_index,
-                    array: into_non_null(current_array),
-                };
+                let bucket = current_array.bucket(bucket_index);
+                if TYPE == CACHE && current_array.num_slots() > self.maximum_capacity() {
+                    self.try_resize(current_array, bucket_index, async_guard.guard());
+                } else if (TYPE != CACHE || current_array.num_slots() < self.maximum_capacity())
+                    && bucket.len() >= BUCKET_LEN - 1
+                    && current_array.initiate_sampling(hash)
+                {
+                    self.try_enlarge(current_array, bucket_index, async_guard.guard());
+                }
+                if let Some(writer) = Writer::lock_async(
+                    current_array.bucket(current_array.bucket_index(hash)),
+                    &async_guard,
+                )
+                .await
+                {
+                    let bucket_index = current_array.bucket_index(hash);
+                    return LockedBucket {
+                        writer,
+                        data_block: current_array.data_block(bucket_index),
+                        bucket_index,
+                        array: into_non_null(current_array),
+                    };
+                }
             }
         }
     }
@@ -476,43 +489,51 @@ where
     ///
     /// If the container is empty, `None` is returned.
     #[inline]
-    async fn optional_writer_async(&self, hash: u64) -> Option<LockedBucket<K, V, L, TYPE>> {
-        let async_guard = AsyncGuard::default();
-        if let Some(locked_bucket) = self.try_optional_writer::<false>(hash, async_guard.guard()) {
-            return Some(locked_bucket);
-        }
-        while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
-            if current_array.has_linked_array()
-                && (!self
-                    .incremental_rehash_async(current_array, &async_guard)
-                    .await
-                    || !self
-                        .dedup_bucket_async(
-                            current_array,
-                            current_array.bucket_index(hash),
-                            &async_guard,
-                        )
-                        .await)
+    fn optional_writer_async(
+        &self,
+        hash: u64,
+    ) -> impl Future<Output = Option<LockedBucket<K, V, L, TYPE>>> {
+        // Capture arguments directly instead of retaining duplicate async-function parameter slots.
+        async move {
+            let async_guard = AsyncGuard::default();
+            if let Some(locked_bucket) =
+                self.try_optional_writer::<false>(hash, async_guard.guard())
             {
-                continue;
+                return Some(locked_bucket);
             }
+            while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
+                if current_array.has_linked_array()
+                    && (!self
+                        .incremental_rehash_async(current_array, &async_guard)
+                        .await
+                        || !self
+                            .dedup_bucket_async(
+                                current_array,
+                                current_array.bucket_index(hash),
+                                &async_guard,
+                            )
+                            .await)
+                {
+                    continue;
+                }
 
-            if let Some(writer) = Writer::lock_async(
-                current_array.bucket(current_array.bucket_index(hash)),
-                &async_guard,
-            )
-            .await
-            {
-                let bucket_index = current_array.bucket_index(hash);
-                return Some(LockedBucket {
-                    writer,
-                    data_block: current_array.data_block(bucket_index),
-                    bucket_index,
-                    array: into_non_null(current_array),
-                });
+                if let Some(writer) = Writer::lock_async(
+                    current_array.bucket(current_array.bucket_index(hash)),
+                    &async_guard,
+                )
+                .await
+                {
+                    let bucket_index = current_array.bucket_index(hash);
+                    return Some(LockedBucket {
+                        writer,
+                        data_block: current_array.data_block(bucket_index),
+                        bucket_index,
+                        array: into_non_null(current_array),
+                    });
+                }
             }
+            None
         }
-        None
     }
 
     /// Returns a [`LockedBucket`] for writing an entry synchronously.
@@ -575,65 +596,68 @@ where
     ///
     /// This method returns `false` if the closure stops iteration, and `true` otherwise.
     #[inline]
-    async fn for_each_reader_async<F>(&self, mut f: F) -> bool
+    fn for_each_reader_async<F>(&self, mut f: F) -> impl Future<Output = bool>
     where
         F: FnMut(Reader<K, V, L, TYPE>, NonNull<DataBlock<K, V, BUCKET_LEN>>) -> bool,
     {
-        let async_guard = AsyncGuard::default();
-        let mut start_index = 0;
-        let mut prev_len = 0;
-        while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
-            // In case the method is repeating the routine, iterate over entries from the middle of
-            // the array.
-            start_index = if prev_len == 0 || prev_len == current_array.len() {
-                start_index
-            } else {
-                from_index_to_range(prev_len, current_array.len(), start_index).0
-            };
-            prev_len = current_array.len();
+        // Capture arguments directly instead of retaining duplicate async-function parameter slots.
+        async move {
+            let async_guard = AsyncGuard::default();
+            let mut start_index = 0;
+            let mut prev_len = 0;
+            while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
+                // In case the method is repeating the routine, iterate over entries from the middle of
+                // the array.
+                start_index = if prev_len == 0 || prev_len == current_array.len() {
+                    start_index
+                } else {
+                    from_index_to_range(prev_len, current_array.len(), start_index).0
+                };
+                prev_len = current_array.len();
 
-            while start_index < current_array.len() {
-                if current_array.has_linked_array()
-                    && (!self
-                        .incremental_rehash_async(current_array, &async_guard)
-                        .await
-                        || !self
-                            .dedup_bucket_async(current_array, start_index, &async_guard)
-                            .await)
-                {
-                    // Retry the operation since there is a possibility that the current bucket
-                    // array was replaced by a new one.
-                    break;
-                }
-
-                if let Some(reader) =
-                    Reader::lock_async(current_array.bucket(start_index), &async_guard).await
-                {
-                    if should_refresh_guard(start_index) {
-                        // Reset the guard for the global epoch to advance.
-                        async_guard.reset();
+                while start_index < current_array.len() {
+                    if current_array.has_linked_array()
+                        && (!self
+                            .incremental_rehash_async(current_array, &async_guard)
+                            .await
+                            || !self
+                                .dedup_bucket_async(current_array, start_index, &async_guard)
+                                .await)
+                    {
+                        // Retry the operation since there is a possibility that the current bucket
+                        // array was replaced by a new one.
+                        break;
                     }
-                    if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
+
+                    if let Some(reader) =
+                        Reader::lock_async(current_array.bucket(start_index), &async_guard).await
+                    {
+                        if should_refresh_guard(start_index) {
+                            // Reset the guard for the global epoch to advance.
+                            async_guard.reset();
+                        }
+                        if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
+                            // `current_array` is no longer the current one.
+                            break;
+                        }
+                        let data_block = current_array.data_block(start_index);
+                        if !f(reader, data_block) {
+                            return false;
+                        }
+                    } else {
                         // `current_array` is no longer the current one.
                         break;
                     }
-                    let data_block = current_array.data_block(start_index);
-                    if !f(reader, data_block) {
-                        return false;
-                    }
-                } else {
-                    // `current_array` is no longer the current one.
-                    break;
+
+                    start_index += 1;
                 }
 
-                start_index += 1;
+                if start_index == current_array.len() {
+                    break;
+                }
             }
-
-            if start_index == current_array.len() {
-                break;
-            }
+            true
         }
-        true
     }
 
     /// Iterates over all the buckets in the [`HashTable`] synchronously.
@@ -692,81 +716,85 @@ where
     ///
     /// This method stops iterating when the closure returns `false`.
     #[inline]
-    async fn for_each_writer_async<F>(
+    fn for_each_writer_async<F>(
         &self,
         mut start_index: usize,
         expected_array_len: usize,
         mut f: F,
-    ) where
+    ) -> impl Future<Output = ()>
+    where
         F: FnMut(LockedBucket<K, V, L, TYPE>, &mut bool, &Guard) -> bool,
     {
-        let async_guard = AsyncGuard::default();
-        let mut prev_len = expected_array_len;
-        let mut removed = false;
-        while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
-            // In case the method is repeating the routine, iterate over entries from the middle of
-            // the array.
-            start_index = if prev_len == 0 || prev_len == current_array.len() {
-                start_index
-            } else {
-                from_index_to_range(prev_len, current_array.len(), start_index).0
-            };
-            prev_len = current_array.len();
+        // Capture arguments directly instead of retaining duplicate async-function parameter slots.
+        async move {
+            let async_guard = AsyncGuard::default();
+            let mut prev_len = expected_array_len;
+            let mut removed = false;
+            while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
+                // In case the method is repeating the routine, iterate over entries from the middle of
+                // the array.
+                start_index = if prev_len == 0 || prev_len == current_array.len() {
+                    start_index
+                } else {
+                    from_index_to_range(prev_len, current_array.len(), start_index).0
+                };
+                prev_len = current_array.len();
 
-            while start_index < prev_len {
-                if current_array.has_linked_array()
-                    && (!self
-                        .incremental_rehash_async(current_array, &async_guard)
-                        .await
-                        || !self
-                            .dedup_bucket_async(current_array, start_index, &async_guard)
-                            .await)
-                {
-                    // Retry the operation since there is a possibility that the current bucket
-                    // array was replaced by a new one.
-                    break;
-                }
-
-                if let Some(writer) =
-                    Writer::lock_async(current_array.bucket(start_index), &async_guard).await
-                {
-                    if should_refresh_guard(start_index) {
-                        // Reset the guard for the global epoch to advance.
-                        async_guard.reset();
+                while start_index < prev_len {
+                    if current_array.has_linked_array()
+                        && (!self
+                            .incremental_rehash_async(current_array, &async_guard)
+                            .await
+                            || !self
+                                .dedup_bucket_async(current_array, start_index, &async_guard)
+                                .await)
+                    {
+                        // Retry the operation since there is a possibility that the current bucket
+                        // array was replaced by a new one.
+                        break;
                     }
-                    if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
+
+                    if let Some(writer) =
+                        Writer::lock_async(current_array.bucket(start_index), &async_guard).await
+                    {
+                        if should_refresh_guard(start_index) {
+                            // Reset the guard for the global epoch to advance.
+                            async_guard.reset();
+                        }
+                        if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
+                            // `current_array` is no longer the current one.
+                            break;
+                        }
+                        let locked_bucket = LockedBucket {
+                            writer,
+                            data_block: current_array.data_block(start_index),
+                            bucket_index: start_index,
+                            array: into_non_null(current_array),
+                        };
+                        if !f(locked_bucket, &mut removed, async_guard.guard()) {
+                            // Stop iterating over buckets.
+                            start_index = prev_len;
+                            break;
+                        }
+                    } else {
                         // `current_array` is no longer the current one.
                         break;
                     }
-                    let locked_bucket = LockedBucket {
-                        writer,
-                        data_block: current_array.data_block(start_index),
-                        bucket_index: start_index,
-                        array: into_non_null(current_array),
-                    };
-                    if !f(locked_bucket, &mut removed, async_guard.guard()) {
-                        // Stop iterating over buckets.
-                        start_index = prev_len;
-                        break;
-                    }
-                } else {
-                    // `current_array` is no longer the current one.
+                    start_index += 1;
+                }
+
+                if start_index == prev_len {
                     break;
                 }
-                start_index += 1;
             }
 
-            if start_index == prev_len {
-                break;
-            }
-        }
-
-        if removed {
-            if TYPE == INDEX {
-                async_guard.guard().accelerate();
-            }
-            if let Some(current_array) = self.array(async_guard.guard()) {
-                self.try_shrink(current_array, 0, async_guard.guard());
+            if removed {
+                if TYPE == INDEX {
+                    async_guard.guard().accelerate();
+                }
+                if let Some(current_array) = self.array(async_guard.guard()) {
+                    self.try_shrink(current_array, 0, async_guard.guard());
+                }
             }
         }
     }
@@ -972,54 +1000,57 @@ where
     }
 
     /// Relocates the bucket to the current bucket array.
-    async fn relocate_bucket_async<'g>(
+    fn relocate_bucket_async<'g>(
         &self,
         current_array: &'g BucketArray<K, V, L, TYPE>,
         old_array: &'g BucketArray<K, V, L, TYPE>,
         old_index: usize,
         old_writer: Writer<K, V, L, TYPE>,
         async_guard: &'g AsyncGuard,
-    ) {
-        if old_writer.len() == 0 {
-            // Instantiate a guard while the lock is held to ensure that the bucket arrays are not
-            // dropped.
-            async_guard.guard();
-            old_writer.kill();
-            return;
-        }
-
-        // Lock the target buckets.
-        let (target_index, end_target_index) =
-            from_index_to_range(old_array.len(), current_array.len(), old_index);
-        let mut unlock = ExitGuard::new(
-            (current_array, target_index, target_index, async_guard),
-            #[inline]
-            |(current_array, target_index, end_target_index, async_guard)| {
-                // Keep the array alive while releasing the acquired locks, including on cancellation.
+    ) -> impl Future<Output = ()> {
+        // Capture arguments directly instead of retaining duplicate async-function parameter slots.
+        async move {
+            if old_writer.len() == 0 {
+                // Instantiate a guard while the lock is held to ensure that the bucket arrays are not
+                // dropped.
                 async_guard.guard();
-                for i in target_index..end_target_index {
-                    let writer = Writer::from_bucket(current_array.bucket(i));
-                    drop(writer);
-                }
-            },
-        );
-        while unlock.2 < end_target_index {
-            let writer =
-                unwrap_unchecked(Writer::lock_async(unlock.0.bucket(unlock.2), unlock.3).await);
-            unlock.2 += 1;
-            forget(writer);
+                old_writer.kill();
+                return;
+            }
+
+            // Lock the target buckets.
+            let (target_index, end_target_index) =
+                from_index_to_range(old_array.len(), current_array.len(), old_index);
+            let mut unlock = ExitGuard::new(
+                (current_array, target_index, target_index, async_guard),
+                #[inline]
+                |(current_array, target_index, end_target_index, async_guard)| {
+                    // Keep the array alive while releasing the acquired locks, including on cancellation.
+                    async_guard.guard();
+                    for i in target_index..end_target_index {
+                        let writer = Writer::from_bucket(current_array.bucket(i));
+                        drop(writer);
+                    }
+                },
+            );
+            while unlock.2 < end_target_index {
+                let writer =
+                    unwrap_unchecked(Writer::lock_async(unlock.0.bucket(unlock.2), unlock.3).await);
+                unlock.2 += 1;
+                forget(writer);
+            }
+
+            // Reload the old array after awaiting, since the async guard may have been reset.
+            let Some(old_array) = unlock.0.linked_array(unlock.3.guard()) else {
+                return;
+            };
+
+            // The reload above instantiated a guard. Keep it and all target locks through the
+            // allocation-free ownership commit; there is no suspension point after staging starts.
+            self.relocate_bucket(unlock.0, unlock.1, old_array, old_index, &old_writer);
+            old_writer.kill();
+            drop(unlock);
         }
-
-        // Reload the old array after awaiting, since the async guard may have been reset.
-        let Some(old_array) = unlock.0.linked_array(unlock.3.guard()) else {
-            return;
-        };
-
-        // The reload above instantiated a guard. Keep it and all target locks through the
-        // allocation-free ownership commit; there is no suspension point after staging starts.
-        self.relocate_bucket(unlock.0, unlock.1, old_array, old_index, &old_writer);
-        old_writer.kill();
-        drop(unlock);
     }
 
     /// Relocates the bucket to the current bucket array.
