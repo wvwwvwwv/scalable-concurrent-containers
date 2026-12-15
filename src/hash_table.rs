@@ -1,6 +1,7 @@
 pub mod bucket;
 pub mod bucket_array;
 
+use std::future::Future;
 use std::hash::{BuildHasher, Hash};
 use std::mem::forget;
 use std::ops::Deref;
@@ -888,49 +889,52 @@ where
     /// bucket array of a different size has been allocated in the same memory region. To avoid
     /// this problem, the method returns `false` if it finds a killed bucket and the task was
     /// suspended.
-    async fn dedup_bucket_async<'g>(
+    fn dedup_bucket_async<'g>(
         &self,
         current_array: &'g BucketArray<K, V, L, TYPE>,
         index: usize,
         async_guard: &'g AsyncGuard,
-    ) -> bool {
-        if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
-            // A new bucket array was created in the meantime.
-            return false;
-        }
-
-        if let Some(old_array) =
-            async_guard.load_unchecked(current_array.linked_array_var(), Acquire)
-        {
-            let (mut old_index, end_old_index) =
-                from_index_to_range(current_array.len(), old_array.len(), index);
-            while old_index < end_old_index {
-                let writer = Writer::lock_async(old_array.bucket(old_index), async_guard).await;
-                if let Some(writer) = writer {
-                    self.relocate_bucket_async(
-                        current_array,
-                        old_array,
-                        old_index,
-                        writer,
-                        async_guard,
-                    )
-                    .await;
-                } else if !async_guard.has_guard() {
-                    // The bucket was killed and the guard has been invalidated. Validating the
-                    // reference is not sufficient in this case since the current bucket array could
-                    // have been replaced with a new one.
-                    return false;
-                }
-
-                // The old bucket array was removed, no point in trying to move entries from it.
-                if !current_array.has_linked_array() {
-                    break;
-                }
-                old_index += 1;
+    ) -> impl Future<Output = bool> {
+        // Capture references directly instead of retaining duplicate async-function parameter slots.
+        async move {
+            if !async_guard.check_ref(self.array_var(), current_array, Acquire) {
+                // A new bucket array was created in the meantime.
+                return false;
             }
-        }
 
-        true
+            if let Some(old_array) =
+                async_guard.load_unchecked(current_array.linked_array_var(), Acquire)
+            {
+                let (mut old_index, end_old_index) =
+                    from_index_to_range(current_array.len(), old_array.len(), index);
+                while old_index < end_old_index {
+                    let writer = Writer::lock_async(old_array.bucket(old_index), async_guard).await;
+                    if let Some(writer) = writer {
+                        self.relocate_bucket_async(
+                            current_array,
+                            old_array,
+                            old_index,
+                            writer,
+                            async_guard,
+                        )
+                        .await;
+                    } else if !async_guard.has_guard() {
+                        // The bucket was killed and the guard has been invalidated. Validating the
+                        // reference is not sufficient in this case since the current bucket array
+                        // could have been replaced with a new one.
+                        return false;
+                    }
+
+                    // The old bucket array was removed, no point in trying to move entries from it.
+                    if !current_array.has_linked_array() {
+                        break;
+                    }
+                    old_index += 1;
+                }
+            }
+
+            true
+        }
     }
 
     /// Deduplicates buckets that may share the same hash values synchronously.
@@ -1223,71 +1227,75 @@ where
     /// array is deallocated.
     ///
     /// Returns `false` if the whole operation has to be retried due to an ABA problem.
-    async fn incremental_rehash_async<'g>(
+    fn incremental_rehash_async<'g>(
         &self,
         current_array: &'g BucketArray<K, V, L, TYPE>,
         async_guard: &'g AsyncGuard,
-    ) -> bool {
-        if let Some(old_array) =
-            async_guard.load_unchecked(current_array.linked_array_var(), Acquire)
-        {
-            if let Some(current) = Self::start_incremental_rehash(old_array) {
-                let rehashing_guard = ExitGuard::new(
-                    (old_array, current),
-                    #[inline]
-                    |(old_array, prev)| {
-                        Self::end_incremental_rehash(old_array, prev, false);
-                    },
-                );
+    ) -> impl Future<Output = bool> {
+        // Capture references directly instead of retaining duplicate async-function parameter slots.
+        async move {
+            if let Some(old_array) =
+                async_guard.load_unchecked(current_array.linked_array_var(), Acquire)
+            {
+                if let Some(current) = Self::start_incremental_rehash(old_array) {
+                    let rehashing_guard = ExitGuard::new(
+                        (old_array, current),
+                        #[inline]
+                        |(old_array, prev)| {
+                            Self::end_incremental_rehash(old_array, prev, false);
+                        },
+                    );
 
-                let mut bucket_index = (rehashing_guard.1 >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
-                while bucket_index
-                    < (((rehashing_guard.1 >> REF_COUNT_BITS) + 1) * REHASHING_UNIT_LEN)
-                        .min(rehashing_guard.0.len())
-                {
-                    let writer =
-                        Writer::lock_async(rehashing_guard.0.bucket(bucket_index), async_guard)
+                    let mut bucket_index =
+                        (rehashing_guard.1 >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
+                    while bucket_index
+                        < (((rehashing_guard.1 >> REF_COUNT_BITS) + 1) * REHASHING_UNIT_LEN)
+                            .min(rehashing_guard.0.len())
+                    {
+                        let writer =
+                            Writer::lock_async(rehashing_guard.0.bucket(bucket_index), async_guard)
+                                .await;
+                        if let Some(writer) = writer {
+                            self.relocate_bucket_async(
+                                current_array,
+                                rehashing_guard.0,
+                                bucket_index,
+                                writer,
+                                async_guard,
+                            )
                             .await;
-                    if let Some(writer) = writer {
-                        self.relocate_bucket_async(
-                            current_array,
-                            rehashing_guard.0,
-                            bucket_index,
-                            writer,
-                            async_guard,
-                        )
-                        .await;
+                        }
+                        debug_assert!(current_array.has_linked_array());
+                        bucket_index += 1;
                     }
-                    debug_assert!(current_array.has_linked_array());
-                    bucket_index += 1;
-                }
 
-                // Instantiate a guard before marking this incremental rehash operation as completed.
-                async_guard.guard();
+                    // Instantiate a guard before marking this incremental rehash operation as completed.
+                    async_guard.guard();
 
-                if Self::end_incremental_rehash(rehashing_guard.0, rehashing_guard.1, true) {
-                    if let Some(array) = get_owned(current_array.linked_array_var().swap(
-                        RawPtr::null(),
-                        Release,
-                        async_guard.guard(),
-                    )) {
-                        self.defer_reclaim(array, async_guard.guard());
+                    if Self::end_incremental_rehash(rehashing_guard.0, rehashing_guard.1, true) {
+                        if let Some(array) = get_owned(current_array.linked_array_var().swap(
+                            RawPtr::null(),
+                            Release,
+                            async_guard.guard(),
+                        )) {
+                            self.defer_reclaim(array, async_guard.guard());
+                        }
                     }
-                }
-                rehashing_guard.forget();
-            } else {
-                let array_size = current_array.len();
-                async_guard.reset();
-                yield_task().await;
+                    rehashing_guard.forget();
+                } else {
+                    let array_size = current_array.len();
+                    async_guard.reset();
+                    yield_task().await;
 
-                // Recheck the length of the current array again to prevent a subsequent call to
-                // `dedup_bucket_async` from seeing an outdated state of the current array.
-                return async_guard
-                    .load_unchecked(self.array_var(), Acquire)
-                    .is_some_and(|array| array.len() == array_size);
+                    // Recheck the length of the current array again to prevent a subsequent call to
+                    // `dedup_bucket_async` from seeing an outdated state of the current array.
+                    return async_guard
+                        .load_unchecked(self.array_var(), Acquire)
+                        .is_some_and(|array| array.len() == array_size);
+                }
             }
+            true
         }
-        true
     }
 
     /// Relocates a fixed number of buckets from the old array to the current array synchronously.

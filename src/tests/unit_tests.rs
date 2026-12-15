@@ -845,7 +845,6 @@ mod hashmap {
 
     #[test]
     fn relocate_bucket_async_cancellation() {
-        // Cancel while waiting for each of four target buckets during growth.
         for blocked_index in 0..4 {
             let hashmap = HashMap::<usize, usize>::default();
             let old =
@@ -873,6 +872,164 @@ mod hashmap {
                 assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
             }
         }
+    }
+
+    #[test]
+    fn incremental_rehash_async_cancellation() {
+        type Map = HashMap<usize, usize, std::hash::BuildHasherDefault<fnv::FnvHasher>>;
+        fn assert_send(_: &impl Send) {}
+
+        for blocked_index in 0..=4 {
+            let hashmap = Map::default();
+            let old =
+                BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
+            let current = BucketArray::<usize, usize, (), MAP>::alloc(
+                BUCKET_LEN * 8,
+                AtomicRaw::new(old.into_raw()),
+            );
+            let guard = crate::Guard::new();
+            let old = current.linked_array(&guard).unwrap();
+            let key = (0..1024)
+                .find(|key| old.bucket_index(hashmap.hash(key)) == 0)
+                .unwrap();
+            let old_writer = Writer::lock_sync(old.bucket(0)).unwrap();
+            old_writer.insert(old.data_block(0), hashmap.hash(&key), (key, key));
+            drop(old_writer);
+            let async_guard = AsyncGuard::default();
+
+            // Creating and dropping an unpolled future must not reserve a rehashing unit.
+            let future = hashmap.incremental_rehash_async(&current, &async_guard);
+            assert_send(&future);
+            assert_eq!(old.rehashing_metadata().load(Relaxed), 0);
+            drop(future);
+            assert_eq!(old.rehashing_metadata().load(Relaxed), 0);
+
+            let blocked_bucket = if blocked_index == 0 {
+                old.bucket(0)
+            } else {
+                current.bucket(blocked_index - 1)
+            };
+            let blocker = Writer::lock_sync(blocked_bucket).unwrap();
+            let mut future = Box::pin(hashmap.incremental_rehash_async(&current, &async_guard));
+            let mut context = Context::from_waker(noop_waker_ref());
+            assert!(future.as_mut().poll(&mut context).is_pending());
+            assert_ne!(old.rehashing_metadata().load(Relaxed), 0);
+            drop(future);
+            drop(blocker);
+
+            // Cancellation rolls back the reservation and releases all acquired locks.
+            assert_eq!(old.rehashing_metadata().load(Relaxed), 0);
+            assert!(current.has_linked_array());
+            assert!(Writer::try_lock(old.bucket(0)).unwrap().is_some());
+            for i in 0..4 {
+                assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
+            }
+
+            assert!(futures::executor::block_on(
+                hashmap.incremental_rehash_async(&current, &async_guard)
+            ));
+            assert!(!current.has_linked_array());
+            assert!(Map::start_incremental_rehash(old).is_none());
+            assert_eq!(
+                (0..current.len())
+                    .map(|i| current.bucket(i).len())
+                    .sum::<usize>(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn dedup_bucket_async_cancellation() {
+        type Map = HashMap<usize, usize, std::hash::BuildHasherDefault<fnv::FnvHasher>>;
+        fn assert_send(_: &impl Send) {}
+
+        for blocked_index in 0..=4 {
+            let hashmap = Map::with_capacity_and_hasher(
+                BUCKET_LEN * 8,
+                std::hash::BuildHasherDefault::default(),
+            );
+            let guard = crate::Guard::new();
+            let current = hashmap.get_or_create_array(&guard);
+            let old =
+                BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
+            current.linked_array_var().store(old.into_raw(), Release);
+            let old = current.linked_array(&guard).unwrap();
+            let key = (0..1024)
+                .find(|key| old.bucket_index(hashmap.hash(key)) == 0)
+                .unwrap();
+            let old_writer = Writer::lock_sync(old.bucket(0)).unwrap();
+            old_writer.insert(old.data_block(0), hashmap.hash(&key), (key, key));
+            drop(old_writer);
+            let async_guard = AsyncGuard::default();
+
+            // No validation, locking, or relocation occurs before the future is polled.
+            let future = hashmap.dedup_bucket_async(current, 0, &async_guard);
+            assert_send(&future);
+            assert!(!async_guard.has_guard());
+            drop(future);
+            assert!(!async_guard.has_guard());
+            assert_eq!(old.bucket(0).len(), 1);
+
+            let blocked_bucket = if blocked_index == 0 {
+                old.bucket(0)
+            } else {
+                current.bucket(blocked_index - 1)
+            };
+            let blocker = Writer::lock_sync(blocked_bucket).unwrap();
+            let mut future = Box::pin(hashmap.dedup_bucket_async(current, 0, &async_guard));
+            let mut context = Context::from_waker(noop_waker_ref());
+            assert!(future.as_mut().poll(&mut context).is_pending());
+            drop(future);
+            drop(blocker);
+
+            assert!(Writer::try_lock(old.bucket(0)).unwrap().is_some());
+            for i in 0..4 {
+                assert!(Writer::try_lock(current.bucket(i)).unwrap().is_some());
+                assert_eq!(current.bucket(i).len(), 0);
+            }
+            assert_eq!(old.bucket(0).len(), 1);
+            assert_eq!(old.rehashing_metadata().load(Relaxed), 0);
+
+            assert!(futures::executor::block_on(hashmap.dedup_bucket_async(
+                current,
+                0,
+                &async_guard
+            )));
+            assert!(Writer::try_lock(old.bucket(0)).unwrap().is_none());
+            assert_eq!(hashmap.read_sync(&key, |_, value| *value), Some(key));
+        }
+    }
+
+    #[test]
+    fn dedup_bucket_async_revalidation() {
+        let hashmap = HashMap::<usize, usize>::with_capacity(BUCKET_LEN * 8);
+        let guard = crate::Guard::new();
+        let current = hashmap.get_or_create_array(&guard);
+        let stale = BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
+        let async_guard = AsyncGuard::default();
+        assert!(!futures::executor::block_on(hashmap.dedup_bucket_async(
+            &stale,
+            0,
+            &async_guard
+        )));
+
+        current.linked_array_var().store(stale.into_raw(), Release);
+        let old = current.linked_array(&guard).unwrap();
+        let blocker = Writer::lock_sync(old.bucket(0)).unwrap();
+        let mut future = Box::pin(hashmap.dedup_bucket_async(current, 0, &async_guard));
+        let mut context = Context::from_waker(noop_waker_ref());
+        assert!(future.as_mut().poll(&mut context).is_pending());
+        assert!(!async_guard.has_guard());
+        assert!(hashmap.relocate_bucket_sync::<false>(current, old, 0, blocker));
+
+        // A killed bucket after suspension must force a retry, not accept a stale reference.
+        assert!(!futures::executor::block_on(future));
+        assert!(futures::executor::block_on(hashmap.dedup_bucket_async(
+            current,
+            0,
+            &async_guard
+        )));
     }
 
     #[test]
@@ -925,10 +1082,10 @@ mod hashmap {
         ];
         for (name, size) in sizes {
             let limit = match name {
-                "writer" | "optional_writer" => 432,
-                "reader" => 440,
-                "rehash" => 368,
-                "dedup" => 376,
+                "writer" | "optional_writer" => 408,
+                "reader" => 416,
+                "rehash" => 344,
+                "dedup" => 352,
                 "relocate" => 288,
                 "lock" => 168,
                 _ => unreachable!(),
@@ -954,211 +1111,211 @@ mod hashmap {
             (
                 "HashMap<()>::get",
                 size_of_val(&hashmap_small.get_async(&())),
-                480,
+                456,
             ),
             (
                 "HashMap<()>::contains",
                 size_of_val(&hashmap_small.contains_async(&())),
-                448,
+                424,
             ),
             (
                 "HashMap<()>::insert",
                 size_of_val(&hashmap_small.insert_async((), ())),
-                464,
+                440,
             ),
             (
                 "HashMap<()>::entry",
                 size_of_val(&hashmap_small.entry_async(())),
-                464,
+                440,
             ),
             (
                 "HashMap<()>::read",
                 size_of_val(&hashmap_small.read_async(&(), |(), ()| {})),
-                440,
+                416,
             ),
             (
                 "HashMap<()>::remove",
                 size_of_val(&hashmap_small.remove_async(&())),
-                480,
+                456,
             ),
             (
                 "HashMap<()>::iter",
                 size_of_val(&hashmap_small.iter_async(|(), ()| true)),
-                432,
+                408,
             ),
             (
                 "HashMap<u64>::get",
                 size_of_val(&hashmap.get_async(&0)),
-                480,
+                456,
             ),
             (
                 "HashMap<u64>::contains",
                 size_of_val(&hashmap.contains_async(&0)),
-                448,
+                424,
             ),
             (
                 "HashMap<u64>::insert",
                 size_of_val(&hashmap.insert_async(0, 0)),
-                488,
+                464,
             ),
             (
                 "HashMap<u64>::entry",
                 size_of_val(&hashmap.entry_async(0)),
-                480,
+                456,
             ),
             (
                 "HashMap<u64>::read",
                 size_of_val(&hashmap.read_async(&0, |_, _| {})),
-                440,
+                416,
             ),
             (
                 "HashMap<u64>::remove",
                 size_of_val(&hashmap.remove_async(&0)),
-                480,
+                456,
             ),
             (
                 "HashMap<u64>::iter",
                 size_of_val(&hashmap.iter_async(|_, _| true)),
-                432,
+                408,
             ),
             (
                 "HashMap<large>::get",
                 size_of_val(&hashmap_large.get_async(&vec![])),
-                480,
+                456,
             ),
             (
                 "HashMap<large>::contains",
                 size_of_val(&hashmap_large.contains_async(&vec![])),
-                448,
+                424,
             ),
             (
                 "HashMap<large>::insert",
                 size_of_val(&hashmap_large.insert_async(vec![], [0; 32])),
-                768,
+                744,
             ),
             (
                 "HashMap<large>::entry",
                 size_of_val(&hashmap_large.entry_async(vec![])),
-                512,
+                488,
             ),
             (
                 "HashMap<large>::read",
                 size_of_val(&hashmap_large.read_async(&vec![], |_, _| {})),
-                440,
+                416,
             ),
             (
                 "HashMap<large>::remove",
                 size_of_val(&hashmap_large.remove_async(&vec![])),
-                480,
+                456,
             ),
             (
                 "HashMap<large>::iter",
                 size_of_val(&hashmap_large.iter_async(|_, _| true)),
-                432,
+                408,
             ),
             (
                 "HashMap<u64>::begin",
                 size_of_val(&hashmap.begin_async()),
-                568,
+                544,
             ),
             (
                 "HashIndex::begin",
                 size_of_val(&hashindex.begin_async()),
-                568,
+                544,
             ),
-            ("HashIndex::get", size_of_val(&hashindex.get_async(&0)), 480),
+            ("HashIndex::get", size_of_val(&hashindex.get_async(&0)), 456),
             (
                 "HashIndex::insert",
                 size_of_val(&hashindex.insert_async(0, 0)),
-                488,
+                464,
             ),
             (
                 "HashIndex::entry",
                 size_of_val(&hashindex.entry_async(0)),
-                480,
+                456,
             ),
             (
                 "HashIndex::read",
                 size_of_val(&hashindex.read_async(&0, |_, _| {})),
-                464,
+                440,
             ),
             (
                 "HashIndex::remove",
                 size_of_val(&hashindex.remove_async(&0)),
-                480,
+                456,
             ),
             (
                 "HashIndex::iter",
                 size_of_val(&hashindex.iter_async(|_, _| true)),
-                432,
+                408,
             ),
-            ("HashCache::get", size_of_val(&hashcache.get_async(&0)), 480),
+            ("HashCache::get", size_of_val(&hashcache.get_async(&0)), 456),
             (
                 "HashCache::put",
                 size_of_val(&hashcache.put_async(0, 0)),
-                488,
+                464,
             ),
             (
                 "HashCache::entry",
                 size_of_val(&hashcache.entry_async(0)),
-                480,
+                456,
             ),
             (
                 "HashCache::contains",
                 size_of_val(&hashcache.contains_async(&0)),
-                448,
+                424,
             ),
             (
                 "HashCache::read",
                 size_of_val(&hashcache.read_async(&0, |_, _| {})),
-                440,
+                416,
             ),
             (
                 "HashCache::remove",
                 size_of_val(&hashcache.remove_async(&0)),
-                480,
+                456,
             ),
             (
                 "HashCache::iter",
                 size_of_val(&hashcache.iter_async(|_, _| true)),
-                432,
+                408,
             ),
             (
                 "HashSet::insert",
                 size_of_val(&hashset.insert_async(0)),
-                488,
+                464,
             ),
             (
                 "HashSet::read",
                 size_of_val(&hashset.read_async(&0, |_| {})),
-                440,
+                416,
             ),
             (
                 "HashSet::contains",
                 size_of_val(&hashset.contains_async(&0)),
-                448,
+                424,
             ),
             (
                 "HashSet::remove",
                 size_of_val(&hashset.remove_async(&0)),
-                488,
+                464,
             ),
             (
                 "HashSet::remove_if",
                 size_of_val(&hashset.remove_if_async(&0, || true)),
-                488,
+                464,
             ),
             (
                 "HashSet::iter",
                 size_of_val(&hashset.iter_async(|_| true)),
-                432,
+                408,
             ),
             (
                 "HashSet::retain",
                 size_of_val(&hashset.retain_async(|_| true)),
-                528,
+                504,
             ),
-            ("HashSet::clear", size_of_val(&hashset.clear_async()), 544),
+            ("HashSet::clear", size_of_val(&hashset.clear_async()), 520),
             (
                 "TreeIndex<()>::insert",
                 size_of_val(&treeindex_small.insert_async((), ())),
@@ -1270,22 +1427,22 @@ mod hashmap {
             (
                 "HashIndex<large>::insert",
                 size_of_val(&index.insert_async(vec![], [0; 32])),
-                768,
+                744,
             ),
             (
                 "HashCache<large>::put",
                 size_of_val(&cache.put_async(vec![], [0; 32])),
-                768,
+                744,
             ),
             (
                 "HashMap<aligned>::insert",
                 size_of_val(&aligned.insert_async(Aligned(0), Aligned(0))),
-                768,
+                704,
             ),
             (
                 "HashMap<captured>::read",
                 size_of_val(&map.read_async(&0, move |_, _| capture[0])),
-                696,
+                672,
             ),
         ] {
             eprintln!("{name}: {size} bytes (limit {limit})");
