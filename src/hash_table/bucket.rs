@@ -1707,10 +1707,22 @@ const fn link_ref<'l, K, V>(ptr: *const LinkedBucket<K, V>) -> Option<&'l Linked
 #[inline]
 fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_hash: u8) -> u32 {
     #[cfg(not(miri))]
+    if LEN == LINKED_BUCKET_LEN {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            return match_partial_hash_neon::<LEN>(partial_hash_array.as_ptr(), partial_hash);
+        }
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        {
+            return match_partial_hash_sse2::<LEN>(partial_hash_array.as_ptr(), partial_hash);
+        }
+    }
+
+    #[cfg(not(miri))]
     if LEN == BUCKET_LEN {
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         {
-            return match_partial_hash_neon(partial_hash_array.as_ptr(), partial_hash);
+            return match_partial_hash_neon::<LEN>(partial_hash_array.as_ptr(), partial_hash);
         }
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
         {
@@ -1722,7 +1734,7 @@ fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_
             not(target_feature = "avx2")
         ))]
         {
-            return match_partial_hash_sse2(partial_hash_array.as_ptr(), partial_hash);
+            return match_partial_hash_sse2::<LEN>(partial_hash_array.as_ptr(), partial_hash);
         }
     }
 
@@ -1741,8 +1753,20 @@ fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_
 /// NEON implementation of [`match_partial_hash`].
 #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
 #[inline]
-fn match_partial_hash_neon(ptr: *const u8, partial_hash: u8) -> u32 {
+fn match_partial_hash_neon<const LEN: usize>(ptr: *const u8, partial_hash: u8) -> u32 {
+    debug_assert!(LEN == BUCKET_LEN || LEN == LINKED_BUCKET_LEN);
     unsafe {
+        if LEN == LINKED_BUCKET_LEN {
+            // Load exactly eight bytes; overflow arrays cannot be read as 16B vectors.
+            let bytes = std::arch::aarch64::vld1_u8(ptr);
+            let hash = std::arch::aarch64::vdup_n_u8(partial_hash);
+            let matched = std::arch::aarch64::vceq_u8(bytes, hash);
+            let weights = std::arch::aarch64::vld1_u8([1, 2, 4, 8, 16, 32, 64, 128].as_ptr());
+            return u32::from(std::arch::aarch64::vaddv_u8(std::arch::aarch64::vand_u8(
+                matched, weights,
+            )));
+        }
+
         // Compare 16 bytes at a time, producing `0xFF` for matching lanes.
         let partial_hash = std::arch::aarch64::vdupq_n_u8(partial_hash);
         let bytes_lo = std::arch::aarch64::vld1q_u8(ptr);
@@ -1788,16 +1812,18 @@ fn match_partial_hash_neon(ptr: *const u8, partial_hash: u8) -> u32 {
 
 /// SSE2 implementation of [`match_partial_hash`].
 #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    not(target_feature = "avx2"),
-    not(miri)
-))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(miri)))]
 #[inline]
-fn match_partial_hash_sse2(ptr: *const u8, partial_hash: u8) -> u32 {
+fn match_partial_hash_sse2<const LEN: usize>(ptr: *const u8, partial_hash: u8) -> u32 {
+    debug_assert!(LEN == BUCKET_LEN || LEN == LINKED_BUCKET_LEN);
     unsafe {
         let partial_hash = std::arch::x86_64::_mm_set1_epi8(partial_hash as i8);
+        if LEN == LINKED_BUCKET_LEN {
+            // The upper lanes are zero-filled, not part of the 8B partial hash array.
+            let bytes = std::arch::x86_64::_mm_loadl_epi64(ptr.cast());
+            let matched = std::arch::x86_64::_mm_cmpeq_epi8(bytes, partial_hash);
+            return std::arch::x86_64::_mm_movemask_epi8(matched) as u32 & 0xff;
+        }
         let bytes_lo = std::arch::x86_64::_mm_loadu_si128(ptr.cast());
         let bytes_hi = std::arch::x86_64::_mm_loadu_si128(ptr.add(16).cast());
         let eq_lo = std::arch::x86_64::_mm_cmpeq_epi8(bytes_lo, partial_hash);
@@ -1962,6 +1988,17 @@ mod tests {
     fn partial_hash_match() {
         for hash in 0..=u64::from(u8::MAX) {
             let h = partial_hash(hash);
+            for mask in 0..256_u32 {
+                // Offset the array to exercise unaligned eight-byte loads.
+                let mut bytes = [!h; LINKED_BUCKET_LEN + 1];
+                for (i, byte) in bytes[1..].iter_mut().enumerate() {
+                    if mask & (1 << i) != 0 {
+                        *byte = h;
+                    }
+                }
+                let array: &[u8; LINKED_BUCKET_LEN] = bytes[1..].try_into().unwrap();
+                assert_eq!(match_partial_hash::<LINKED_BUCKET_LEN>(array, h), mask);
+            }
             let mut array = [!h; BUCKET_LEN];
             array[0] = h;
             array[31] = h;

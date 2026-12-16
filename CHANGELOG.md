@@ -3,6 +3,10 @@
 
 ## Version 3
 
+## 3.9.7
+
+* Optimize overflow bucket partial hash lookup on `aarch64` and `x86_64`.
+
 ## 3.9.6
 
 * Fix a `Miri` aliasing issue in `HashIndex` when `peek*` keeps a reference to a `Box<T>` after resizing.
@@ -46,7 +50,7 @@
 
 * Allow up to 2047 concurrent tasks/threads to migrate old entries in `Hash*` containers in parallel.
 * Capacity limits of `Hash*` containers are now `1_usize << (usize::BITS - 1)`.
-* Fix a rare data race on `AARCH64` in `HashIndex::peek*` where an entry can momentarily become unreachable after a resize.
+* Fix a rare data race on `aarch64` in `HashIndex::peek*` where an entry can momentarily become unreachable after a resize.
 * More cooperative asynchronous tasks for `Hash*` containers.
 
 ## 3.8.7
