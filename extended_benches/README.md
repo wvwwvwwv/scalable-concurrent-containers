@@ -5,9 +5,9 @@ The benchmark tests are based on [`conc-map-bench`](https://github.com/xacrimon/
 ## Intel
 
 ```
-Rust: 1.100.0 (RUSTFLAGS='-C target-feature=+avx2')
+Rust: 1.100.1 (RUSTFLAGS='-C target-feature=+avx2')
 OS: SLES 15 SP7
-CPU: Intel(R) Xeon(R) Gold 6448H (24 cores, 48 threads)
+CPU: Intel Sapphire Rapids
 ```
 
 ### Read-heavy workload
