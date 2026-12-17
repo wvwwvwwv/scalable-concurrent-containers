@@ -5,6 +5,7 @@
 
 ## 3.9.7
 
+* Improve `HashIndex` update performance.
 * Optimize overflow bucket partial hash lookup on `aarch64` and `x86_64`.
 
 ## 3.9.6

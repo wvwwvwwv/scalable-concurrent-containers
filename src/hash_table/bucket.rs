@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 use saa::{Lock, TryLockError};
-use sdd::{AtomicRaw, Owned, RawPtr, Tag};
+use sdd::{AtomicRaw, Epoch, Owned, RawPtr, Tag};
 
 use crate::data_block::DataBlock;
 use crate::utils::{
@@ -22,6 +22,8 @@ use crate::{Equivalent, Guard};
 #[repr(align(64))]
 pub struct Bucket<K, V, L: LruList, const TYPE: char> {
     /// Number of entries in the [`Bucket`].
+    ///
+    /// The highest bit is used to denote that there is a removed entry when `TYPE` is [`INDEX`].
     len: AtomicUsize,
     /// Reader-writer lock.
     rw_lock: Lock,
@@ -109,6 +111,9 @@ const LINKED_BUCKET_LEN: usize = BUCKET_LEN / 4;
 /// Represents an invalid state of [`EntryPtr`].
 const INVALID: u8 = 32;
 
+/// Denotes that a [`Bucket`] contains a removed entry that still occupies a slot.
+const UNREACHABLE: usize = 1 << (usize::BITS - 1);
+
 /// [`Metadata`] is a collection of metadata fields of [`Bucket`] and [`LinkedBucket`].
 struct Metadata<K, V, const LEN: usize> {
     /// Occupied slot bitmap.
@@ -118,7 +123,9 @@ struct Metadata<K, V, const LEN: usize> {
     removed_bitmap: AtomicU32,
     /// Partial hash array for fast hash lookup.
     partial_hash_array: PartialHashArray<LEN>,
-    /// Linked list of entries; tag bits record the latest INDEX removal epoch modulo four.
+    /// Linked list of entries.
+    ///
+    /// Tag bits record its latest removal epoch modulo four.
     link: AtomicRaw<LinkedBucket<K, V>>,
 }
 
@@ -159,7 +166,18 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     /// Returns the number of occupied and reachable slots in the [`Bucket`].
     #[inline]
     pub(crate) fn len(&self) -> usize {
-        self.len.load(Relaxed)
+        let len = self.len.load(Relaxed);
+        if TYPE == INDEX {
+            len & !UNREACHABLE
+        } else {
+            len
+        }
+    }
+
+    /// Returns `true` if the [`Bucket`] contains a removed entry still occupying a slot.
+    #[inline]
+    fn has_unreachable(&self) -> bool {
+        self.len.load(Relaxed) & UNREACHABLE != 0
     }
 
     /// Reserves memory for insertion and then constructs the key-value pair in place.
@@ -172,15 +190,12 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     ) -> EntryPtr<K, V, TYPE> {
         let partial_hash = partial_hash(hash);
         let mut occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
-        let mut free_pos = free_slot(occupied_bitmap);
+        if TYPE == INDEX && self.has_unreachable() {
+            occupied_bitmap = self.clear_unreachable_entries(data_block_ref(data_block));
+        }
+        let free_pos = free_slot(occupied_bitmap);
         if free_pos as usize == BUCKET_LEN {
-            if TYPE == INDEX && self.metadata.removed_bitmap.load(Relaxed) != 0 {
-                occupied_bitmap = self.clear_unreachable_entries(data_block_ref(data_block));
-                free_pos = free_slot(occupied_bitmap);
-            }
-            if TYPE != INDEX || free_pos as usize == BUCKET_LEN {
-                return self.insert_overflow(partial_hash, entry);
-            }
+            return self.insert_overflow(partial_hash, entry);
         }
 
         self.insert_entry(
@@ -215,13 +230,10 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         let replacement = 'insert: {
             if link_ptr.is_null() {
                 let mut occupied_bitmap = self.metadata.occupied_bitmap.load(Relaxed);
-                let mut free_pos = free_slot(occupied_bitmap);
-                if free_pos as usize == BUCKET_LEN
-                    && self.metadata.removed_bitmap.load(Relaxed) != 0
-                {
+                if self.has_unreachable() {
                     occupied_bitmap = self.clear_unreachable_entries(data_block_ref(data_block));
-                    free_pos = free_slot(occupied_bitmap);
                 }
+                let free_pos = free_slot(occupied_bitmap);
                 if free_pos as usize != BUCKET_LEN {
                     self.insert_entry(
                         &self.metadata,
@@ -237,14 +249,8 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
                     };
                 }
                 link_ptr = self.metadata.load_link();
-            } else if let Some(link) = link_ref(link_ptr) {
-                // Preserve the reclamation opportunity.
-                if free_slot(link.metadata.occupied_bitmap.load(Relaxed)) as usize
-                    == LINKED_BUCKET_LEN
-                    && link.metadata.removed_bitmap.load(Relaxed) != 0
-                {
-                    self.clear_unreachable_entries(data_block_ref(data_block));
-                }
+            } else if self.has_unreachable() {
+                self.clear_unreachable_entries(data_block_ref(data_block));
             }
 
             // Only search the current bucket and buckets later in the chain.
@@ -340,15 +346,18 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         debug_assert_ne!(entry_ptr.pos, INVALID);
         debug_assert_ne!(entry_ptr.pos as usize, BUCKET_LEN);
 
-        self.len.store(self.len.load(Relaxed) - 1, Relaxed);
+        self.len
+            .store((self.len.load(Relaxed) - 1) | UNREACHABLE, Relaxed);
 
-        // The latest removal epoch covers the entire overflow chain.
+        // Record the removal epoch on the block containing the retired entry.
         let epoch_tag = Tag::try_from(u8::from(guard.epoch()) & 3).unwrap();
-        let link = self.metadata.link.load(Relaxed, guard).with_tag(epoch_tag);
-        self.metadata.link.store(link, Release);
         let partial_hash = if let Some(link) = link_ref(entry_ptr.link_ptr) {
+            let next = link.metadata.link.load(Relaxed, guard).with_tag(epoch_tag);
+            link.metadata.link.store(next, Release);
             link.metadata.mark_removed::<TYPE>(entry_ptr.pos)
         } else {
+            let next = self.metadata.link.load(Relaxed, guard).with_tag(epoch_tag);
+            self.metadata.link.store(next, Release);
             self.metadata.mark_removed::<TYPE>(entry_ptr.pos)
         };
 
@@ -542,7 +551,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             additional += link.metadata.publish_staged();
             link_ptr = link.metadata.load_link();
         }
-        self.len.store(self.len() + additional, Relaxed);
+        self.len.store(self.len.load(Relaxed) + additional, Relaxed);
     }
 
     /// Discards unpublished copies without dropping them.
@@ -629,7 +638,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             metadata
                 .occupied_bitmap
                 .store(occupied | (1_u32 << pos), Relaxed);
-            self.len.store(self.len() + 1, Relaxed);
+            self.len.store(self.len.load(Relaxed) + 1, Relaxed);
             if TYPE == CACHE && LEN == BUCKET_LEN {
                 self.update_lru_tail(&EntryPtr {
                     link_ptr: ptr::null(),
@@ -697,7 +706,7 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
             occupied_bitmap | (1_u32 << pos),
             if TYPE == INDEX { Release } else { Relaxed },
         );
-        self.len.store(self.len() + 1, Relaxed);
+        self.len.store(self.len.load(Relaxed) + 1, Relaxed);
     }
 
     /// Clears unreachable entries.
@@ -705,74 +714,70 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         debug_assert_eq!(TYPE, INDEX);
 
         let guard = Guard::new();
-
-        // The latest removal in the entire chain must be at least three epoch advances old.
-        let removed_epoch = u8::from(self.metadata.link.tag(Relaxed));
-        if u8::from(guard.epoch()) & 3 != removed_epoch.wrapping_sub(1) & 3 {
-            guard.set_has_garbage();
-            return self.metadata.occupied_bitmap.load(Relaxed);
-        }
-
+        let epoch = guard.epoch();
+        let mut pending = false;
         let mut link_ptr = self.metadata.load_link();
         while let Some(link) = link_ref(link_ptr) {
-            let mut next_link_ptr = link.metadata.load_link();
-            if next_link_ptr.is_null() {
-                while let Some(link) = link_ref(link_ptr) {
-                    let prev_link_ptr = link.prev_link.load(Acquire);
-                    if Self::drop_unreachable_entries(&link.metadata, &link.data_block) == 0
-                        && next_link_ptr.is_null()
-                    {
-                        debug_assert!(link.metadata.link.is_null(Relaxed));
-                        let unlinked = if let Some(prev) = link_ref(prev_link_ptr) {
-                            let unlinked = prev.metadata.link.load(Acquire, fake_ref(self));
-                            prev.metadata.store_link::<TYPE>(RawPtr::null(), Release);
-                            unlinked
-                        } else {
-                            let unlinked = self.metadata.link.load(Acquire, fake_ref(self));
-                            self.metadata.store_link::<TYPE>(RawPtr::null(), Release);
-                            unlinked
-                        };
-                        drop(get_owned(unlinked));
-                    } else {
-                        next_link_ptr = link_ptr;
-                    }
-                    link_ptr = prev_link_ptr;
+            let next = link.metadata.load_link();
+            let (occupied, has_unreachable) =
+                Self::clear_unreachable_block(&link.metadata, &link.data_block, epoch);
+            pending |= has_unreachable;
+            if occupied == 0 {
+                EntryPtr::<K, V, TYPE> {
+                    link_ptr,
+                    pos: INVALID,
                 }
-                break;
+                .unlink(&self.metadata);
             }
-            link_ptr = next_link_ptr;
+            link_ptr = next;
         }
 
-        Self::drop_unreachable_entries(&self.metadata, data_block)
+        let (occupied, has_unreachable) =
+            Self::clear_unreachable_block(&self.metadata, data_block, epoch);
+        if pending || has_unreachable {
+            // Try to advance the epoch.
+            guard.set_has_garbage();
+        } else {
+            // Clear the `UNREACHABLE` flag.
+            self.len.store(self.len(), Relaxed);
+        }
+        occupied
     }
 
-    /// Drops unreachable entries.
-    fn drop_unreachable_entries<const LEN: usize>(
+    /// Clears one block according to its own latest removal epoch.
+    fn clear_unreachable_block<const LEN: usize>(
         metadata: &Metadata<K, V, LEN>,
         data_block: &DataBlock<K, V, LEN>,
-    ) -> u32 {
+        epoch: Epoch,
+    ) -> (u32, bool) {
         debug_assert_eq!(TYPE, INDEX);
 
-        let mut dropped_bitmap = metadata.removed_bitmap.load(Relaxed);
-        let occupied_bitmap = metadata.occupied_bitmap.load(Relaxed);
-        if dropped_bitmap == 0 {
-            return occupied_bitmap;
+        let occupied = metadata.occupied_bitmap.load(Relaxed);
+        let mut removed = metadata.removed_bitmap.load(Relaxed);
+        if removed == 0 {
+            return (occupied, false);
+        }
+
+        // The latest removal in this block must be at least three epoch advances old.
+        let removed_epoch = u8::from(metadata.link.tag(Relaxed));
+        if u8::from(epoch) & 3 != removed_epoch.wrapping_sub(1) & 3 {
+            return (occupied, true);
         }
 
         // Store order: `occupied_bitmap` -> `release` -> `removed_bitmap`.
-        let occupied_bitmap = occupied_bitmap & !dropped_bitmap;
-        metadata.occupied_bitmap.store(occupied_bitmap, Release);
+        let occupied = occupied & !removed;
+        metadata.occupied_bitmap.store(occupied, Release);
         metadata.removed_bitmap.store(0, Release);
 
         if needs_drop::<(K, V)>() {
-            while dropped_bitmap != 0 {
-                let pos = first_slot(dropped_bitmap);
+            while removed != 0 {
+                let pos = first_slot(removed);
                 data_block.drop_in_place(pos as usize);
-                dropped_bitmap &= dropped_bitmap - 1;
+                removed &= removed - 1;
             }
         }
 
-        occupied_bitmap
+        (occupied, false)
     }
 
     /// Removes the entry from the LRU linked list.
@@ -2277,7 +2282,9 @@ mod tests {
                         let epoch_before = u8::from(guard.epoch()) & 3;
                         writer.mark_removed(&mut entry, 2, &guard);
                         let epoch_after = u8::from(guard.epoch()) & 3;
-                        let stored = u8::from(bucket.metadata.link.tag(Relaxed));
+                        let metadata = link_ref(entry.link_ptr)
+                            .map_or(&bucket.metadata.link, |link| &link.metadata.link);
+                        let stored = u8::from(metadata.tag(Relaxed));
                         assert!(stored == epoch_before || stored == epoch_after);
                     }
                 }
@@ -2291,7 +2298,7 @@ mod tests {
                         )
                     } else {
                         let metadata = &link_ref(link_ptr).unwrap().metadata;
-                        assert_eq!(metadata.link.tag(Relaxed), Tag::None);
+                        assert_eq!(bucket.metadata.link.tag(Relaxed), Tag::None);
                         (
                             metadata.occupied_bitmap.load(Relaxed),
                             metadata.removed_bitmap.load(Relaxed),
@@ -2300,11 +2307,13 @@ mod tests {
                     }
                 };
                 let partial_hash_snapshot = snapshot().2;
-                let link = bucket.metadata.link.load(Relaxed, &guard);
-                bucket
-                    .metadata
-                    .link
-                    .store(link.with_tag(Tag::try_from(raw & 3).unwrap()), Release);
+                let epoch_link = if LEN == BUCKET_LEN {
+                    &bucket.metadata.link
+                } else {
+                    &link_ref(link_ptr).unwrap().metadata.link
+                };
+                let link = epoch_link.load(Relaxed, &guard);
+                epoch_link.store(link.with_tag(Tag::try_from(raw & 3).unwrap()), Release);
                 let expected = |epoch| {
                     if epoch & 3 == raw.wrapping_sub(1) & 3 {
                         removed
@@ -2313,7 +2322,20 @@ mod tests {
                     }
                 };
                 let epoch_before = u8::from(guard.epoch());
-                writer.clear_unreachable_entries(&data);
+                if LEN == BUCKET_LEN {
+                    Bucket::<usize, Value<'_>, (), INDEX>::clear_unreachable_block(
+                        &bucket.metadata,
+                        &data,
+                        guard.epoch(),
+                    );
+                } else {
+                    let link = link_ref(link_ptr).unwrap();
+                    Bucket::<usize, Value<'_>, (), INDEX>::clear_unreachable_block(
+                        &link.metadata,
+                        &link.data_block,
+                        guard.epoch(),
+                    );
+                }
                 let epoch_after = u8::from(guard.epoch());
                 let (occupied, remaining, current_partial_hash_snapshot) = snapshot();
                 let dropped = valid & !occupied;
