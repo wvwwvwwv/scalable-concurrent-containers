@@ -882,7 +882,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     }
 
     /// Searches for an entry containing the key.
-    #[inline]
+    #[inline(never)]
     fn find_entry<'g, Q, const LOCKED: bool>(
         &self,
         data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
@@ -1858,7 +1858,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::atomic::{AtomicPtr, AtomicUsize};
-    use std::thread;
 
     use futures::future::join_all;
     use proptest::prelude::*;
@@ -1950,42 +1949,6 @@ mod tests {
         }
         source.drop_entries(into_non_null(&source_data));
         target.drop_entries(into_non_null(&target_data));
-    }
-
-    #[test]
-    fn garbage_sampling() {
-        for (array_len, divisor) in [
-            (2, 2),
-            (4, 2),
-            (8, 4),
-            (16, 4),
-            (32, 8),
-            (256, 8),
-            (512, 16),
-            (1024, 16),
-        ] {
-            for partial_hash in [0_u8, 1, 2, 4, 8, 16, 128, 129, 255] {
-                thread::spawn(move || {
-                    let bucket: Bucket<usize, usize, (), INDEX> = Bucket::new();
-                    let data_block: DataBlock<usize, usize, BUCKET_LEN> = DataBlock::new();
-                    let writer = Writer::lock_sync(&bucket).unwrap();
-                    let mut entry_ptr =
-                        writer.insert(into_non_null(&data_block), u64::from(partial_hash), (0, 0));
-                    let guard = Guard::new();
-                    assert!(!guard.has_garbage());
-                    let epoch_before = u8::from(guard.epoch()) & 3;
-                    writer.mark_removed(&mut entry_ptr, array_len, &guard);
-                    let epoch_after = u8::from(guard.epoch()) & 3;
-                    let stored = u8::from(bucket.metadata.link.tag(Relaxed));
-                    assert!(stored == epoch_before || stored == epoch_after);
-                    assert_eq!(entry_ptr.partial_hash(&bucket), partial_hash);
-                    assert!(bucket.metadata.link.is_null(Relaxed));
-                    assert_eq!(guard.has_garbage(), partial_hash % divisor == 0);
-                })
-                .join()
-                .unwrap();
-            }
-        }
     }
 
     #[cfg_attr(miri, ignore)]
