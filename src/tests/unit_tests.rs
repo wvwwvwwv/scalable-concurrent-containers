@@ -895,7 +895,8 @@ mod hashmap {
                 drop(writer);
                 let async_guard = AsyncGuard::default();
                 let rehash = || {
-                    let dedup = hashmap.dedup_bucket_async(current, 0, &async_guard);
+                    let dedup =
+                        hashmap.dedup_bucket_async(current, hashmap.hash(&key), &async_guard);
                     let rehash = hashmap.incremental_rehash_async(current, &async_guard);
                     async move {
                         if incremental {
@@ -952,11 +953,25 @@ mod hashmap {
         let current = hashmap.get_or_create_array(&guard);
         let stale = BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
         let async_guard = AsyncGuard::default();
-        assert!(!futures::executor::block_on(hashmap.dedup_bucket_async(
+        let future = hashmap.dedup_bucket_async_with(
             &stale,
-            0,
-            &async_guard
-        )));
+            |_| panic!("the bucket index must not be calculated for a stale array"),
+            &async_guard,
+        );
+        assert!(!async_guard.has_guard());
+        assert!(!futures::executor::block_on(future));
+        for hash in [0, 1_u64 << 63, u64::MAX] {
+            assert!(!futures::executor::block_on(hashmap.dedup_bucket_async(
+                &stale,
+                hash,
+                &async_guard
+            )));
+            assert!(futures::executor::block_on(hashmap.dedup_bucket_async(
+                current,
+                hash,
+                &async_guard
+            )));
+        }
 
         current.linked_array_var().store(stale.into_raw(), Release);
         let old = current.linked_array(&guard).unwrap();

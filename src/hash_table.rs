@@ -326,11 +326,7 @@ where
                         .incremental_rehash_async(current_array, &async_guard)
                         .await
                         || !self
-                            .dedup_bucket_async(
-                                current_array,
-                                current_array.bucket_index(hash),
-                                &async_guard,
-                            )
+                            .dedup_bucket_async(current_array, hash, &async_guard)
                             .await)
                 {
                     continue;
@@ -404,11 +400,7 @@ where
                         .incremental_rehash_async(current_array, &async_guard)
                         .await
                         || !self
-                            .dedup_bucket_async(
-                                current_array,
-                                current_array.bucket_index(hash),
-                                &async_guard,
-                            )
+                            .dedup_bucket_async(current_array, hash, &async_guard)
                             .await)
                 {
                     continue;
@@ -507,11 +499,7 @@ where
                         .incremental_rehash_async(current_array, &async_guard)
                         .await
                         || !self
-                            .dedup_bucket_async(
-                                current_array,
-                                current_array.bucket_index(hash),
-                                &async_guard,
-                            )
+                            .dedup_bucket_async(current_array, hash, &async_guard)
                             .await)
                 {
                     continue;
@@ -621,7 +609,11 @@ where
                             .incremental_rehash_async(current_array, &async_guard)
                             .await
                             || !self
-                                .dedup_bucket_async(current_array, start_index, &async_guard)
+                                .dedup_bucket_async_with(
+                                    current_array,
+                                    |_| start_index,
+                                    &async_guard,
+                                )
                                 .await)
                     {
                         // Retry the operation since there is a possibility that the current bucket
@@ -746,7 +738,11 @@ where
                             .incremental_rehash_async(current_array, &async_guard)
                             .await
                             || !self
-                                .dedup_bucket_async(current_array, start_index, &async_guard)
+                                .dedup_bucket_async_with(
+                                    current_array,
+                                    |_| start_index,
+                                    &async_guard,
+                                )
                                 .await)
                     {
                         // Retry the operation since there is a possibility that the current bucket
@@ -920,7 +916,22 @@ where
     fn dedup_bucket_async<'g>(
         &self,
         current_array: &'g BucketArray<K, V, L, TYPE>,
-        index: usize,
+        hash: u64,
+        async_guard: &'g AsyncGuard,
+    ) -> impl Future<Output = bool> {
+        // Do not eagerly calculate the bucket index value; `current_array` is not checked.
+        self.dedup_bucket_async_with(
+            current_array,
+            move |array| array.bucket_index(hash),
+            async_guard,
+        )
+    }
+
+    /// Deduplicates buckets at the calculated index.
+    fn dedup_bucket_async_with<'g>(
+        &self,
+        current_array: &'g BucketArray<K, V, L, TYPE>,
+        calculate_index: impl FnOnce(&BucketArray<K, V, L, TYPE>) -> usize,
         async_guard: &'g AsyncGuard,
     ) -> impl Future<Output = bool> {
         // Capture references directly instead of retaining duplicate async-function parameter slots.
@@ -930,6 +941,7 @@ where
                 return false;
             }
 
+            let index = calculate_index(current_array);
             if let Some(old_array) =
                 async_guard.load_unchecked(current_array.linked_array_var(), Acquire)
             {
