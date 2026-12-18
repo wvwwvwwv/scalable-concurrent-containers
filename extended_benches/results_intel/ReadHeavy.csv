@@ -1,40 +1,312 @@
-name,total_ops,threads,spent,throughput,latency
-SccHashIndex,33554432,1,4528469534,7409662.745453285,134
-SccHashIndex,33554432,4,1518790456,22092864.665723182,181
-SccHashIndex,33554432,8,709482402,47294241.41516621,169
-SccHashIndex,33554432,12,518152422,64757840.695763454,185
-SccHashIndex,33554432,16,408831874,82073913.83578865,194
-SccHashIndex,33554432,20,346397204,96866925.05751288,206
-SccHashIndex,33554432,24,292442445,114738583.86049262,209
-SccHashIndex,33554432,28,225770177,148622074.20779052,188
-SccHashIndex,33554432,32,208785771,160712254.66796777,199
-SccHashIndex,33554432,36,193926707,173026358.8707253,208
-SccHashIndex,33554432,40,188393248,178108463.84473395,224
-SccHashIndex,33554432,44,161026208,208378700.68951756,211
-SccHashIndex,33554432,48,164556508,203908264.75243387,235
-SccHashMap,33554432,1,4983608105,6732959.59333865,148
-SccHashMap,33554432,4,1199519340,27973231.3444817,142
-SccHashMap,33554432,8,640044827,52425128.02935286,152
-SccHashMap,33554432,12,488866128,68637260.95582552,174
-SccHashMap,33554432,16,346771589,96762344.622183,165
-SccHashMap,33554432,20,325340275,103136422.31967744,193
-SccHashMap,33554432,24,323358519,103768510.88930179,231
-SccHashMap,33554432,28,259131758,129487918.65179259,216
-SccHashMap,33554432,32,314070564,106837239.28995778,299
-SccHashMap,33554432,36,221055497,151791891.42715597,237
-SccHashMap,33554432,40,193469722,173435055.64141968,230
-SccHashMap,33554432,44,175533378,191156988.95739362,230
-SccHashMap,33554432,48,200045727,167733810.1803094,286
-SccTreeIndex,33554432,1,39906757712,840820.8013829736,1189
-SccTreeIndex,33554432,4,8695657183,3858757.4571820605,1036
-SccTreeIndex,33554432,8,4292862077,7816331.248976206,1023
-SccTreeIndex,33554432,12,2825850660,11874099.532209532,1010
-SccTreeIndex,33554432,16,2143579348,15653459.262567967,1022
-SccTreeIndex,33554432,20,1685558639,19907009.59529181,1004
-SccTreeIndex,33554432,24,1451126237,23123027.579853483,1037
-SccTreeIndex,33554432,28,1384796790,24230581.87476012,1155
-SccTreeIndex,33554432,32,1164338236,28818457.525945235,1110
-SccTreeIndex,33554432,36,1047016643,32047658.673177365,1123
-SccTreeIndex,33554432,40,955512920,35116670.112634376,1139
-SccTreeIndex,33554432,44,858342207,39092137.99153186,1125
-SccTreeIndex,33554432,48,855200420,39235752.48010285,1223
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+./run_intel.sh: line 20: ../target/release/extended_benches: No such file or directory
+SccHashIndex,33554432,1,4545972427,7381134.07831279,135
+SccHashIndex,33554432,4,1171811312,28634671.517832216,139
+SccHashIndex,33554432,8,583175375,57537463.75179164,139
+SccHashIndex,33554432,12,461855309,72651393.94554411,165
+SccHashIndex,33554432,16,390961130,85825493.70061418,186
+SccHashIndex,33554432,20,330603759,101494405.57328932,197
+SccHashIndex,33554432,24,296977723,112986360.25975591,212
+SccHashIndex,33554432,28,225856821,148565059.27708954,188
+SccHashIndex,33554432,32,198101534,169379970.57609862,188
+SccHashIndex,33554432,36,186429475,179984586.6647428,200
+SccHashIndex,33554432,40,168948223,198607782.93004003,201
+SccHashIndex,33554432,44,158956813,211091499.4250671,208
+SccHashIndex,33554432,48,150891620,222374390.30742726,215
+SccHashMap,33554432,1,4746188923,7069763.244652029,141
+SccHashMap,33554432,4,1231696827,27242444.134347033,146
+SccHashMap,33554432,8,563251371,59572748.02620942,134
+SccHashMap,33554432,12,434378539,77246983.88011292,155
+SccHashMap,33554432,16,344428921,97420483.4558594,164
+SccHashMap,33554432,20,326735098,102696135.81581002,194
+SccHashMap,33554432,24,298681882,112341705.41352086,213
+SccHashMap,33554432,28,244338892,137327429.64226913,203
+SccHashMap,33554432,32,223652171,150029538.50155112,213
+SccHashMap,33554432,36,203440845,164934588.2337443,218
+SccHashMap,33554432,40,188201505,178289923.87706995,224
+SccHashMap,33554432,44,179292316,187149303.1525121,235
+SccHashMap,33554432,48,160219589,209427774.7772777,229
+SccTreeIndex,33554432,1,37935962801,884501.9217257218,1130
+SccTreeIndex,33554432,4,9233778913,3633878.644501611,1100
+SccTreeIndex,33554432,8,4170498145,8045665.249900261,994
+SccTreeIndex,33554432,12,2738143519,12254446.038772449,979
+SccTreeIndex,33554432,16,2059466844,16292776.015188908,982
+SccTreeIndex,33554432,20,1639389416,20467639.764242567,977
+SccTreeIndex,33554432,24,1483756988,22614506.466607455,1061
+SccTreeIndex,33554432,28,1263416132,26558495.77200111,1054
+SccTreeIndex,33554432,32,1140953258,29409120.63200402,1088
+SccTreeIndex,33554432,36,1062004718,31595369.99345044,1139
+SccTreeIndex,33554432,40,952523420,35226883.97519927,1135
+SccTreeIndex,33554432,44,849581199,39495261.94729269,1114
+SccTreeIndex,33554432,48,839011352,39992822.40939214,1200

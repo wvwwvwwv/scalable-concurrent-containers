@@ -2,7 +2,7 @@ set -x
 
 BIN=../target/release/extended_benches
 OUT=./results_intel
-RUSTFLAGS='-C target-feature=+avx2' cargo build --release
+cargo build --release
 
 mkdir -p "$OUT"
 

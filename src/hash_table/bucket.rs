@@ -882,7 +882,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     }
 
     /// Searches for an entry containing the key.
-    #[inline(never)]
+    #[inline]
     fn find_entry<'g, Q, const LOCKED: bool>(
         &self,
         data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
@@ -1729,15 +1729,7 @@ fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_
         {
             return match_partial_hash_neon::<LEN>(partial_hash_array.as_ptr(), partial_hash);
         }
-        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-        {
-            return match_partial_hash_avx2(partial_hash_array.as_ptr(), partial_hash);
-        }
-        #[cfg(all(
-            target_arch = "x86_64",
-            target_feature = "sse2",
-            not(target_feature = "avx2")
-        ))]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2",))]
         {
             return match_partial_hash_sse2::<LEN>(partial_hash_array.as_ptr(), partial_hash);
         }
@@ -1836,19 +1828,6 @@ fn match_partial_hash_sse2<const LEN: usize>(ptr: *const u8, partial_hash: u8) -
         let lo = std::arch::x86_64::_mm_movemask_epi8(eq_lo) as u32;
         let hi = std::arch::x86_64::_mm_movemask_epi8(eq_hi) as u32;
         lo | (hi << 16)
-    }
-}
-
-/// AVX2 implementation of [`match_partial_hash`].
-#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(miri)))]
-#[inline]
-fn match_partial_hash_avx2(ptr: *const u8, partial_hash: u8) -> u32 {
-    unsafe {
-        let partial_hash = std::arch::x86_64::_mm256_set1_epi8(partial_hash as i8);
-        let bytes = std::arch::x86_64::_mm256_loadu_si256(ptr.cast());
-        let eq = std::arch::x86_64::_mm256_cmpeq_epi8(bytes, partial_hash);
-        std::arch::x86_64::_mm256_movemask_epi8(eq) as u32
     }
 }
 
