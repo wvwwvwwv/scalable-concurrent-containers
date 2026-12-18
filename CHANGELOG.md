@@ -7,6 +7,7 @@
 
 * Improve `HashIndex` update performance.
 * Optimize overflow bucket partial hash lookup on `aarch64` and `x86_64`.
+* Remove `AVX2` specific optimization.
 
 ## 3.9.6
 
@@ -804,7 +805,7 @@
 ## 0.11.5
 
 * Fix [#84](https://github.com/wvwwvwwv/scalable-concurrent-containers/issues/84) completely.
-* Micro-optimization.
+* Minor optimization.
 
 ## 0.11.4
 

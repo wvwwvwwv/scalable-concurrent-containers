@@ -858,9 +858,30 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         Q: Equivalent<K> + ?Sized,
     {
         if self.len() != 0 {
-            // `peek_entry` cannot rely on `self.len()` since the length field is not properly
-            // synchronized.
-            return self.find_entry::<Q, true>(data_block, key, hash);
+            let partial_hash = partial_hash(hash);
+            if let Some((k, pos)) = Self::search_data_block::<Q, BUCKET_LEN, true>(
+                &self.metadata,
+                data_block_ref(data_block),
+                key,
+                partial_hash,
+            ) {
+                let v = unsafe { &*data_block_ref(data_block).val_ptr(pos as usize) };
+                return Some((k, v));
+            }
+
+            let mut link_ptr = self.metadata.load_link();
+            while let Some(link) = link_ref(link_ptr) {
+                if let Some((k, pos)) = Self::search_data_block::<Q, LINKED_BUCKET_LEN, true>(
+                    &link.metadata,
+                    &link.data_block,
+                    key,
+                    partial_hash,
+                ) {
+                    let v = unsafe { &*link.data_block.val_ptr(pos as usize) };
+                    return Some((k, v));
+                }
+                link_ptr = link.metadata.load_link();
+            }
         }
         None
     }
@@ -868,7 +889,11 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     /// Peeks an entry containing the key.
     ///
     /// Returns `None` if the key is not present.
-    #[inline]
+    ///
+    /// # Notes
+    ///
+    /// It is deliberately not `#[inline]` as this method is frameless and inlining may hurt
+    /// performance due to a high count of instructions in the caller.
     pub(super) fn peek_entry<'g, Q>(
         &self,
         data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
@@ -878,22 +903,10 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     where
         Q: Equivalent<K> + ?Sized,
     {
-        self.find_entry::<Q, false>(data_block, key, hash)
-    }
-
-    /// Searches for an entry containing the key.
-    #[inline]
-    fn find_entry<'g, Q, const LOCKED: bool>(
-        &self,
-        data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
-        key: &Q,
-        hash: u64,
-    ) -> Option<(&'g K, &'g V)>
-    where
-        Q: Equivalent<K> + ?Sized,
-    {
+        // `peek_entry` cannot rely on `self.len()` since the length field is not properly
+        // synchronized.
         let partial_hash = partial_hash(hash);
-        if let Some((k, pos)) = Self::search_data_block::<Q, BUCKET_LEN, LOCKED>(
+        if let Some((k, pos)) = Self::search_data_block::<Q, BUCKET_LEN, false>(
             &self.metadata,
             data_block_ref(data_block),
             key,
@@ -905,7 +918,7 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
 
         let mut link_ptr = self.metadata.load_link();
         while let Some(link) = link_ref(link_ptr) {
-            if let Some((k, pos)) = Self::search_data_block::<Q, LINKED_BUCKET_LEN, LOCKED>(
+            if let Some((k, pos)) = Self::search_data_block::<Q, LINKED_BUCKET_LEN, false>(
                 &link.metadata,
                 &link.data_block,
                 key,
@@ -1751,7 +1764,6 @@ fn match_partial_hash<const LEN: usize>(partial_hash_array: &[u8; LEN], partial_
 #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
 #[inline]
 fn match_partial_hash_neon<const LEN: usize>(ptr: *const u8, partial_hash: u8) -> u32 {
-    debug_assert!(LEN == BUCKET_LEN || LEN == LINKED_BUCKET_LEN);
     unsafe {
         if LEN == LINKED_BUCKET_LEN {
             // Load exactly eight bytes; overflow arrays cannot be read as 16B vectors.
@@ -1763,6 +1775,7 @@ fn match_partial_hash_neon<const LEN: usize>(ptr: *const u8, partial_hash: u8) -
                 matched, weights,
             )));
         }
+        debug_assert_eq!(LEN, BUCKET_LEN);
 
         // Compare 16 bytes at a time, producing `0xFF` for matching lanes.
         let partial_hash = std::arch::aarch64::vdupq_n_u8(partial_hash);
@@ -1779,31 +1792,19 @@ fn match_partial_hash_neon<const LEN: usize>(ptr: *const u8, partial_hash: u8) -
             ]);
         let wl = std::arch::aarch64::vandq_u8(eq_lo, weights);
         let wh = std::arch::aarch64::vandq_u8(eq_hi, weights);
-        #[cfg(target_endian = "little")]
-        {
-            let pairs = std::arch::aarch64::vpaddq_u8(wl, wh);
-            let quads = std::arch::aarch64::vpaddq_u8(pairs, pairs);
-            let octets = std::arch::aarch64::vpaddq_u8(quads, quads);
-            std::arch::aarch64::vgetq_lane_u32::<0>(std::arch::aarch64::vreinterpretq_u32_u8(
-                octets,
-            ))
-        }
-        #[cfg(target_endian = "big")]
-        {
-            let b0 = u32::from(std::arch::aarch64::vaddv_u8(
-                std::arch::aarch64::vget_low_u8(wl),
-            ));
-            let b1 = u32::from(std::arch::aarch64::vaddv_u8(
-                std::arch::aarch64::vget_high_u8(wl),
-            ));
-            let b2 = u32::from(std::arch::aarch64::vaddv_u8(
-                std::arch::aarch64::vget_low_u8(wh),
-            ));
-            let b3 = u32::from(std::arch::aarch64::vaddv_u8(
-                std::arch::aarch64::vget_high_u8(wh),
-            ));
-            b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
-        }
+        let b0 = u32::from(std::arch::aarch64::vaddv_u8(
+            std::arch::aarch64::vget_low_u8(wl),
+        ));
+        let b1 = u32::from(std::arch::aarch64::vaddv_u8(
+            std::arch::aarch64::vget_high_u8(wl),
+        ));
+        let b2 = u32::from(std::arch::aarch64::vaddv_u8(
+            std::arch::aarch64::vget_low_u8(wh),
+        ));
+        let b3 = u32::from(std::arch::aarch64::vaddv_u8(
+            std::arch::aarch64::vget_high_u8(wh),
+        ));
+        b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
     }
 }
 
@@ -1812,7 +1813,6 @@ fn match_partial_hash_neon<const LEN: usize>(ptr: *const u8, partial_hash: u8) -
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(miri)))]
 #[inline]
 fn match_partial_hash_sse2<const LEN: usize>(ptr: *const u8, partial_hash: u8) -> u32 {
-    debug_assert!(LEN == BUCKET_LEN || LEN == LINKED_BUCKET_LEN);
     unsafe {
         let partial_hash = std::arch::x86_64::_mm_set1_epi8(partial_hash as i8);
         if LEN == LINKED_BUCKET_LEN {
@@ -1821,6 +1821,8 @@ fn match_partial_hash_sse2<const LEN: usize>(ptr: *const u8, partial_hash: u8) -
             let matched = std::arch::x86_64::_mm_cmpeq_epi8(bytes, partial_hash);
             return std::arch::x86_64::_mm_movemask_epi8(matched) as u32 & 0xff;
         }
+        debug_assert_eq!(LEN, BUCKET_LEN);
+
         let bytes_lo = std::arch::x86_64::_mm_loadu_si128(ptr.cast());
         let bytes_hi = std::arch::x86_64::_mm_loadu_si128(ptr.add(16).cast());
         let eq_lo = std::arch::x86_64::_mm_cmpeq_epi8(bytes_lo, partial_hash);
