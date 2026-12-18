@@ -892,8 +892,9 @@ impl<K: Eq, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
     ///
     /// # Notes
     ///
-    /// It is deliberately not `#[inline]` as this method is frameless and inlining may hurt
-    /// performance due to a high count of instructions in the caller.
+    /// On `aarch64`, the inline hint is omitted to preserve a compact lookup call boundary;
+    /// inlining can negatively affect register allocation.
+    #[cfg_attr(not(target_arch = "aarch64"), inline)]
     pub(super) fn peek_entry<'g, Q>(
         &self,
         data_block: NonNull<DataBlock<K, V, BUCKET_LEN>>,
