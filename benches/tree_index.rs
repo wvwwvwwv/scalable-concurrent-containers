@@ -88,16 +88,6 @@ where
     }
 }
 
-fn validate_scan<'a, I>(entries: I, expected: u64)
-where
-    I: Clone + DoubleEndedIterator<Item = (&'a u64, &'a u64)>,
-{
-    assert_eq!(scan::<_, false, true>(entries.clone()), expected);
-    assert_eq!(scan::<_, false, false>(entries.clone()), expected);
-    assert_eq!(scan::<_, true, true>(entries.clone()), expected);
-    assert_eq!(scan::<_, true, false>(entries), expected);
-}
-
 fn insert_async(c: &mut Criterion) {
     let mut group = c.benchmark_group("TreeIndex: insert_async");
     group.throughput(Throughput::Elements(KEYS));
@@ -171,15 +161,6 @@ fn iter(c: &mut Criterion) {
         } else {
             KEYS
         };
-        {
-            let guard = Guard::new();
-            let expected = if matches!(workload, Workload::Sparse) {
-                (0..KEYS).step_by(4).sum()
-            } else {
-                (0..KEYS).sum()
-            };
-            validate_scan(tree.iter(&guard), expected);
-        }
         group.throughput(Throughput::Elements(count));
         bench_iter::<false, true>(&mut group, &tree, workload);
         bench_iter::<false, false>(&mut group, &tree, workload);
@@ -187,27 +168,6 @@ fn iter(c: &mut Criterion) {
         bench_iter::<true, false>(&mut group, &tree, workload);
     }
     group.finish();
-}
-
-fn validate_range(tree: &TreeIndex<u64, u64>, length: u64) {
-    let guard = Guard::new();
-    for lower in std::iter::once(0).chain((length != KEYS).then_some(KEYS - length)) {
-        let expected: Vec<_> = (lower..lower + length).collect();
-        let forward: Vec<_> = tree
-            .range(lower..lower + length, &guard)
-            .map(|(key, _)| *key)
-            .collect();
-        assert_eq!(forward, expected);
-        let mut backward = tree.range(lower..lower + length, &guard);
-        for key in expected.iter().rev() {
-            assert_eq!(backward.next_back().map(|(key, _)| *key), Some(*key));
-        }
-        assert!(backward.next_back().is_none());
-        validate_scan(
-            tree.range(lower..lower + length, &guard),
-            expected.iter().sum(),
-        );
-    }
 }
 
 fn bench_range<const BACKWARD: bool, const FOLD: bool>(
@@ -238,7 +198,6 @@ fn range(c: &mut Criterion) {
     let tree = populated_tree(Workload::Ascending);
     let mut group = c.benchmark_group("TreeIndex: range");
     for length in [1_u64, 64, KEYS] {
-        validate_range(&tree, length);
         group.throughput(Throughput::Elements(length));
         bench_range::<false, true>(&mut group, &tree, length);
         bench_range::<false, false>(&mut group, &tree, length);

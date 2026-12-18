@@ -1114,308 +1114,108 @@ mod hashmap {
         let treeindex_small = TreeIndex::<(), ()>::default();
         let treeindex = TreeIndex::<u64, u64>::default();
         let treeindex_large = TreeIndex::<Vec<usize>, [u64; 32]>::default();
-        for (name, size, limit) in [
+        for (index, (size, limit)) in [
+            (size_of_val(&hashmap_small.get_async(&())), 416),
+            (size_of_val(&hashmap_small.contains_async(&())), 384),
+            (size_of_val(&hashmap_small.insert_async((), ())), 400),
+            (size_of_val(&hashmap_small.entry_async(())), 400),
             (
-                "HashMap<()>::get",
-                size_of_val(&hashmap_small.get_async(&())),
-                416,
-            ),
-            (
-                "HashMap<()>::contains",
-                size_of_val(&hashmap_small.contains_async(&())),
-                384,
-            ),
-            (
-                "HashMap<()>::insert",
-                size_of_val(&hashmap_small.insert_async((), ())),
-                400,
-            ),
-            (
-                "HashMap<()>::entry",
-                size_of_val(&hashmap_small.entry_async(())),
-                400,
-            ),
-            (
-                "HashMap<()>::read",
                 size_of_val(&hashmap_small.read_async(&(), |(), ()| {})),
                 376,
             ),
+            (size_of_val(&hashmap_small.remove_async(&())), 416),
+            (size_of_val(&hashmap_small.iter_async(|(), ()| true)), 376),
+            (size_of_val(&hashmap.get_async(&0)), 416),
+            (size_of_val(&hashmap.contains_async(&0)), 384),
+            (size_of_val(&hashmap.insert_async(0, 0)), 424),
+            (size_of_val(&hashmap.entry_async(0)), 416),
+            (size_of_val(&hashmap.read_async(&0, |_, _| {})), 376),
+            (size_of_val(&hashmap.remove_async(&0)), 416),
+            (size_of_val(&hashmap.iter_async(|_, _| true)), 376),
+            (size_of_val(&hashmap_large.get_async(&vec![])), 416),
+            (size_of_val(&hashmap_large.contains_async(&vec![])), 384),
             (
-                "HashMap<()>::remove",
-                size_of_val(&hashmap_small.remove_async(&())),
-                416,
-            ),
-            (
-                "HashMap<()>::iter",
-                size_of_val(&hashmap_small.iter_async(|(), ()| true)),
-                376,
-            ),
-            (
-                "HashMap<u64>::get",
-                size_of_val(&hashmap.get_async(&0)),
-                416,
-            ),
-            (
-                "HashMap<u64>::contains",
-                size_of_val(&hashmap.contains_async(&0)),
-                384,
-            ),
-            (
-                "HashMap<u64>::insert",
-                size_of_val(&hashmap.insert_async(0, 0)),
-                424,
-            ),
-            (
-                "HashMap<u64>::entry",
-                size_of_val(&hashmap.entry_async(0)),
-                416,
-            ),
-            (
-                "HashMap<u64>::read",
-                size_of_val(&hashmap.read_async(&0, |_, _| {})),
-                376,
-            ),
-            (
-                "HashMap<u64>::remove",
-                size_of_val(&hashmap.remove_async(&0)),
-                416,
-            ),
-            (
-                "HashMap<u64>::iter",
-                size_of_val(&hashmap.iter_async(|_, _| true)),
-                376,
-            ),
-            (
-                "HashMap<large>::get",
-                size_of_val(&hashmap_large.get_async(&vec![])),
-                416,
-            ),
-            (
-                "HashMap<large>::contains",
-                size_of_val(&hashmap_large.contains_async(&vec![])),
-                384,
-            ),
-            (
-                "HashMap<large>::insert",
                 size_of_val(&hashmap_large.insert_async(vec![], [0; 32])),
                 704,
             ),
+            (size_of_val(&hashmap_large.entry_async(vec![])), 448),
             (
-                "HashMap<large>::entry",
-                size_of_val(&hashmap_large.entry_async(vec![])),
-                448,
-            ),
-            (
-                "HashMap<large>::read",
                 size_of_val(&hashmap_large.read_async(&vec![], |_, _| {})),
                 376,
             ),
+            (size_of_val(&hashmap_large.remove_async(&vec![])), 416),
+            (size_of_val(&hashmap_large.iter_async(|_, _| true)), 376),
+            (size_of_val(&hashmap.begin_async()), 480),
+            (size_of_val(&hashindex.begin_async()), 480),
+            (size_of_val(&hashindex.get_async(&0)), 416),
+            (size_of_val(&hashindex.insert_async(0, 0)), 424),
+            (size_of_val(&hashindex.entry_async(0)), 416),
+            (size_of_val(&hashindex.read_async(&0, |_, _| {})), 400),
+            (size_of_val(&hashindex.remove_async(&0)), 416),
+            (size_of_val(&hashindex.iter_async(|_, _| true)), 376),
+            (size_of_val(&hashcache.get_async(&0)), 416),
+            (size_of_val(&hashcache.put_async(0, 0)), 424),
+            (size_of_val(&hashcache.entry_async(0)), 416),
+            (size_of_val(&hashcache.contains_async(&0)), 384),
+            (size_of_val(&hashcache.read_async(&0, |_, _| {})), 376),
+            (size_of_val(&hashcache.remove_async(&0)), 416),
+            (size_of_val(&hashcache.iter_async(|_, _| true)), 376),
+            (size_of_val(&hashset.insert_async(0)), 424),
+            (size_of_val(&hashset.read_async(&0, |_| {})), 376),
+            (size_of_val(&hashset.contains_async(&0)), 384),
+            (size_of_val(&hashset.remove_async(&0)), 424),
+            (size_of_val(&hashset.remove_if_async(&0, || true)), 424),
+            (size_of_val(&hashset.iter_async(|_| true)), 376),
+            (size_of_val(&hashset.retain_async(|_| true)), 448),
+            (size_of_val(&hashset.clear_async()), 464),
+            (size_of_val(&treeindex_small.insert_async((), ())), 200),
+            (size_of_val(&treeindex_small.upsert_async((), ())), 200),
+            (size_of_val(&treeindex_small.remove_async(&())), 208),
             (
-                "HashMap<large>::remove",
-                size_of_val(&hashmap_large.remove_async(&vec![])),
-                416,
-            ),
-            (
-                "HashMap<large>::iter",
-                size_of_val(&hashmap_large.iter_async(|_, _| true)),
-                376,
-            ),
-            (
-                "HashMap<u64>::begin",
-                size_of_val(&hashmap.begin_async()),
-                480,
-            ),
-            (
-                "HashIndex::begin",
-                size_of_val(&hashindex.begin_async()),
-                480,
-            ),
-            ("HashIndex::get", size_of_val(&hashindex.get_async(&0)), 416),
-            (
-                "HashIndex::insert",
-                size_of_val(&hashindex.insert_async(0, 0)),
-                424,
-            ),
-            (
-                "HashIndex::entry",
-                size_of_val(&hashindex.entry_async(0)),
-                416,
-            ),
-            (
-                "HashIndex::read",
-                size_of_val(&hashindex.read_async(&0, |_, _| {})),
-                400,
-            ),
-            (
-                "HashIndex::remove",
-                size_of_val(&hashindex.remove_async(&0)),
-                416,
-            ),
-            (
-                "HashIndex::iter",
-                size_of_val(&hashindex.iter_async(|_, _| true)),
-                376,
-            ),
-            ("HashCache::get", size_of_val(&hashcache.get_async(&0)), 416),
-            (
-                "HashCache::put",
-                size_of_val(&hashcache.put_async(0, 0)),
-                424,
-            ),
-            (
-                "HashCache::entry",
-                size_of_val(&hashcache.entry_async(0)),
-                416,
-            ),
-            (
-                "HashCache::contains",
-                size_of_val(&hashcache.contains_async(&0)),
-                384,
-            ),
-            (
-                "HashCache::read",
-                size_of_val(&hashcache.read_async(&0, |_, _| {})),
-                376,
-            ),
-            (
-                "HashCache::remove",
-                size_of_val(&hashcache.remove_async(&0)),
-                416,
-            ),
-            (
-                "HashCache::iter",
-                size_of_val(&hashcache.iter_async(|_, _| true)),
-                376,
-            ),
-            (
-                "HashSet::insert",
-                size_of_val(&hashset.insert_async(0)),
-                424,
-            ),
-            (
-                "HashSet::read",
-                size_of_val(&hashset.read_async(&0, |_| {})),
-                376,
-            ),
-            (
-                "HashSet::contains",
-                size_of_val(&hashset.contains_async(&0)),
-                384,
-            ),
-            (
-                "HashSet::remove",
-                size_of_val(&hashset.remove_async(&0)),
-                424,
-            ),
-            (
-                "HashSet::remove_if",
-                size_of_val(&hashset.remove_if_async(&0, || true)),
-                424,
-            ),
-            (
-                "HashSet::iter",
-                size_of_val(&hashset.iter_async(|_| true)),
-                376,
-            ),
-            (
-                "HashSet::retain",
-                size_of_val(&hashset.retain_async(|_| true)),
-                448,
-            ),
-            ("HashSet::clear", size_of_val(&hashset.clear_async()), 464),
-            (
-                "TreeIndex<()>::insert",
-                size_of_val(&treeindex_small.insert_async((), ())),
-                200,
-            ),
-            (
-                "TreeIndex<()>::upsert",
-                size_of_val(&treeindex_small.upsert_async((), ())),
-                200,
-            ),
-            (
-                "TreeIndex<()>::remove",
-                size_of_val(&treeindex_small.remove_async(&())),
-                208,
-            ),
-            (
-                "TreeIndex<()>::remove_if",
                 size_of_val(&treeindex_small.remove_if_async(&(), |()| true)),
                 208,
             ),
             (
-                "TreeIndex<()>::read",
                 size_of_val(&treeindex_small.read_async(&(), |(), ()| {})),
                 208,
             ),
             (
-                "TreeIndex<()>::remove_range",
                 size_of_val(&treeindex_small.remove_range_async(()..())),
                 200,
             ),
+            (size_of_val(&treeindex.insert_async(0, 0)), 216),
+            (size_of_val(&treeindex.upsert_async(0, 0)), 216),
+            (size_of_val(&treeindex.remove_async(&0)), 208),
+            (size_of_val(&treeindex.remove_if_async(&0, |_| true)), 208),
+            (size_of_val(&treeindex.read_async(&0, |_, _| {})), 208),
+            (size_of_val(&treeindex.remove_range_async(0u64..10)), 216),
             (
-                "TreeIndex<u64>::insert",
-                size_of_val(&treeindex.insert_async(0, 0)),
-                216,
-            ),
-            (
-                "TreeIndex<u64>::upsert",
-                size_of_val(&treeindex.upsert_async(0, 0)),
-                216,
-            ),
-            (
-                "TreeIndex<u64>::remove",
-                size_of_val(&treeindex.remove_async(&0)),
-                208,
-            ),
-            (
-                "TreeIndex<u64>::remove_if",
-                size_of_val(&treeindex.remove_if_async(&0, |_| true)),
-                208,
-            ),
-            (
-                "TreeIndex<u64>::read",
-                size_of_val(&treeindex.read_async(&0, |_, _| {})),
-                208,
-            ),
-            (
-                "TreeIndex<u64>::remove_range",
-                size_of_val(&treeindex.remove_range_async(0u64..10)),
-                216,
-            ),
-            (
-                "TreeIndex<large>::insert",
                 size_of_val(&treeindex_large.insert_async(vec![], [0; 32])),
                 480,
             ),
             (
-                "TreeIndex<large>::upsert",
                 size_of_val(&treeindex_large.upsert_async(vec![], [0; 32])),
                 480,
             ),
+            (size_of_val(&treeindex_large.remove_async(&vec![])), 208),
             (
-                "TreeIndex<large>::remove",
-                size_of_val(&treeindex_large.remove_async(&vec![])),
-                208,
-            ),
-            (
-                "TreeIndex<large>::remove_if",
                 size_of_val(&treeindex_large.remove_if_async(&vec![], |_| true)),
                 208,
             ),
             (
-                "TreeIndex<large>::read",
                 size_of_val(&treeindex_large.read_async(&vec![], |_, _| {})),
                 208,
             ),
             (
-                "TreeIndex<large>::remove_range",
                 size_of_val(&treeindex_large.remove_range_async(vec![]..vec![1])),
                 248,
             ),
-        ] {
-            eprintln!("{name}: {size} bytes (limit {limit})");
-            assert!(size <= limit, "{name}: {size} > {limit}");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            eprintln!("{index}: {size} bytes (limit {limit})");
+            assert!(size <= limit, "{index}: {size} > {limit}");
         }
     }
 

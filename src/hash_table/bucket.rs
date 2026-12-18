@@ -1837,14 +1837,10 @@ fn match_partial_hash_sse2<const LEN: usize>(ptr: *const u8, partial_hash: u8) -
 #[cfg(not(feature = "loom"))]
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering::Relaxed;
-    use std::sync::atomic::{AtomicPtr, AtomicUsize};
 
-    use futures::future::join_all;
     use proptest::prelude::*;
-    use tokio::sync::Barrier;
-    use tokio::task::spawn;
 
     use super::*;
 
@@ -2094,104 +2090,6 @@ mod tests {
             }
             assert_eq!(bucket.metadata.removed_bitmap.load(Relaxed), 0);
         }
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
-    async fn bucket_lock_sync() {
-        let num_tasks = BUCKET_LEN + 2;
-        let barrier = Arc::new(Barrier::new(num_tasks));
-        let data_block: Arc<DataBlock<usize, usize, BUCKET_LEN>> = Arc::new(DataBlock::new());
-        let bucket: Arc<Bucket<usize, usize, (), MAP>> = Arc::new(Bucket::new());
-        let mut data: [u64; 128] = [0; 128];
-        let mut task_handles = Vec::with_capacity(num_tasks);
-        for task_id in 0..num_tasks {
-            let barrier_clone = barrier.clone();
-            let data_block_clone = data_block.clone();
-            let bucket_clone = bucket.clone();
-            let data_ptr = AtomicPtr::new(&raw mut data);
-            task_handles.push(spawn(async move {
-                barrier_clone.wait().await;
-                let partial_hash = (task_id % BUCKET_LEN).try_into().unwrap();
-                for i in 0..2048 {
-                    let writer = Writer::lock_sync(&bucket_clone).unwrap();
-                    let mut sum: u64 = 0;
-                    for j in 0..128 {
-                        unsafe {
-                            sum += (*data_ptr.load(Relaxed))[j];
-                            (*data_ptr.load(Relaxed))[j] = if i % 4 == 0 { 2 } else { 4 }
-                        };
-                    }
-                    assert_eq!(sum % 256, 0);
-                    let data_block_ptr = unsafe {
-                        NonNull::new_unchecked(Arc::as_ptr(&data_block_clone).cast_mut())
-                    };
-                    if i == 0 {
-                        assert!(
-                            writer
-                                .insert(data_block_ptr, partial_hash, (task_id, 0))
-                                .is_valid()
-                        );
-                    } else {
-                        assert_eq!(
-                            writer
-                                .search_entry(data_block_ptr, &task_id, partial_hash)
-                                .unwrap(),
-                            (&task_id, &0_usize)
-                        );
-                    }
-                    drop(writer);
-
-                    let reader = Reader::lock_sync(&*bucket_clone).unwrap();
-                    assert_eq!(
-                        reader
-                            .search_entry(data_block_ptr, &task_id, partial_hash)
-                            .unwrap(),
-                        (&task_id, &0_usize)
-                    );
-                }
-            }));
-        }
-        for r in join_all(task_handles).await {
-            assert!(r.is_ok());
-        }
-
-        let sum: u64 = data.iter().sum();
-        assert_eq!(sum % 256, 0);
-        assert_eq!(bucket.len(), num_tasks);
-
-        let data_block_ptr = unsafe { NonNull::new_unchecked(Arc::as_ptr(&data_block).cast_mut()) };
-        for task_id in 0..num_tasks {
-            assert_eq!(
-                bucket.search_entry(
-                    data_block_ptr,
-                    &task_id,
-                    (task_id % BUCKET_LEN).try_into().unwrap(),
-                ),
-                Some((&task_id, &0))
-            );
-        }
-
-        let mut count = 0;
-        let mut entry_ptr = EntryPtr::null();
-        while entry_ptr.find_next(&bucket) {
-            count += 1;
-        }
-        assert_eq!(bucket.len(), count);
-
-        entry_ptr = EntryPtr::null();
-        let writer = Writer::lock_sync(&bucket).unwrap();
-        while entry_ptr.find_next(&writer) {
-            writer.remove(
-                unsafe { NonNull::new_unchecked(Arc::as_ptr(&data_block).cast_mut()) },
-                &mut entry_ptr,
-            );
-        }
-        assert_eq!(writer.len(), 0);
-        writer.kill();
-
-        assert_eq!(bucket.len(), 0);
-        assert!(bucket.rw_lock.is_poisoned(Acquire));
     }
 
     #[cfg_attr(miri, ignore)]

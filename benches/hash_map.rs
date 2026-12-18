@@ -2,7 +2,7 @@ mod common;
 
 use std::hash::BuildHasherDefault;
 use std::hint::black_box;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use common::{CollidingHasher, KEYS, OPERATIONS, mixed_phase, parallel, read_phase};
 use criterion::async_executor::FuturesExecutor;
@@ -132,48 +132,6 @@ fn read(c: &mut Criterion) {
     group.finish();
 }
 
-fn insert_instrumented_growth(c: &mut Criterion) {
-    let mut group = c.benchmark_group("HashMap: insert, instrumented growth");
-    let mut batch = 0_u64;
-    let mut percentile_sums = [0_u128; 3];
-    let mut max_latency = 0_u128;
-    let mut latencies = Vec::with_capacity(KEYS as usize);
-    group.bench_function("bounded batch", |b| {
-        b.iter_custom(|iters| {
-            let mut elapsed = Duration::ZERO;
-            for _ in 0..iters {
-                let map = HashMap::<u64, u64>::default();
-                latencies.clear();
-                let start = Instant::now();
-                for key in 0..KEYS {
-                    let operation_start = Instant::now();
-                    assert!(map.insert_sync(black_box(key), key).is_ok());
-                    latencies.push(operation_start.elapsed());
-                }
-                elapsed += start.elapsed();
-                latencies.sort_unstable();
-                for (percentile, sum) in [50, 95, 99].into_iter().zip(&mut percentile_sums) {
-                    *sum += latencies[(latencies.len() - 1) * percentile / 100].as_nanos();
-                }
-                max_latency = max_latency.max(latencies.last().unwrap().as_nanos());
-                batch += 1;
-            }
-            elapsed
-        });
-    });
-    group.finish();
-    if batch != 0 {
-        println!(
-            "HashMap insertion latencies ({batch} batches, including warm-up): \
-             mean per-batch p50={} ns, p95={} ns, p99={} ns; max={} ns",
-            percentile_sums[0] / u128::from(batch),
-            percentile_sums[1] / u128::from(batch),
-            percentile_sums[2] / u128::from(batch),
-            max_latency,
-        );
-    }
-}
-
 fn relocate_overflow(c: &mut Criterion) {
     let mut group = c.benchmark_group("HashMap: relocate overflow");
     for entries in [81_u64, 256] {
@@ -243,26 +201,12 @@ fn throughput(c: &mut Criterion) {
         });
     }
     mixed.finish();
-
-    let mut insert = c.benchmark_group("HashMap: insert_throughput");
-    insert.throughput(Throughput::Elements(KEYS));
-    insert.bench_function("fixed batch", |b| {
-        b.iter(|| {
-            let map = HashMap::with_capacity(KEYS as usize);
-            for key in 0..KEYS {
-                assert!(map.insert_sync(key, key).is_ok());
-            }
-            black_box(map.len())
-        });
-    });
-    insert.finish();
 }
 
 criterion_group!(
     hash_map,
     insert_remove,
     insert,
-    insert_instrumented_growth,
     read,
     relocate_overflow,
     throughput

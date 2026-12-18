@@ -5,8 +5,8 @@
 
 ## 3.9.8
 
-* Correct `TreeIndex` range debug output.
-* Fix iterator termination in `HashIndex` and `TreeIndex`.
+* Fix `FusedIterator` implementations of `hash_index::Iter`, `tree_index::Iter`, and `tree_index::Range`.
+* Fix `tree_index::Range::fmt`.
 * Stop `Serde` serialization on the first error.
 * Use more stable type IDs for built-in immutable-type detection.
 
