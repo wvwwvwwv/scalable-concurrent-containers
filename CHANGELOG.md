@@ -5,9 +5,10 @@
 
 ## 3.9.8
 
-* Stop `Serde` serialization on the first error.
-* Fix iterator termination in `HashIndex` and `TreeIndex`.
 * Correct `TreeIndex` range debug output.
+* Fix iterator termination in `HashIndex` and `TreeIndex`.
+* Stop `Serde` serialization on the first error.
+* Use more stable type IDs for built-in immutable-type detection.
 
 ## 3.9.7
 

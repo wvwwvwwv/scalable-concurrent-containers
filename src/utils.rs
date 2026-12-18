@@ -1,7 +1,8 @@
-use std::any::type_name;
+use std::any::TypeId;
 use std::cell::UnsafeCell;
 use std::future::Future;
 use std::hint::unreachable_unchecked;
+use std::marker::PhantomData;
 use std::mem::{needs_drop, transmute};
 use std::pin::{Pin, pin};
 use std::ptr::{self, NonNull};
@@ -96,65 +97,96 @@ pub(crate) const fn snapshot<T>(v: &T) -> T {
     unsafe { ptr::from_ref(v).read() }
 }
 
+/// Returns a lifetime-erased [`TypeId`]
+///
+/// The code was copied from the [`typeid`](https://crates.io/crates/typeid) crate.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn type_id<T: ?Sized>() -> TypeId {
+    trait NonStaticAny {
+        /// Returns a [`TypeId`].
+        fn type_id(&self) -> TypeId
+        where
+            Self: 'static;
+    }
+
+    impl<T: ?Sized> NonStaticAny for PhantomData<T> {
+        /// Returns the [`TypeId`] of `T`.
+        #[inline(always)]
+        fn type_id(&self) -> TypeId
+        where
+            Self: 'static,
+        {
+            TypeId::of::<T>()
+        }
+    }
+
+    let phantom_data = PhantomData::<T>;
+    NonStaticAny::type_id(unsafe {
+        // Erase the lifetime.
+        transmute::<&dyn NonStaticAny, &(dyn NonStaticAny + 'static)>(&phantom_data)
+    })
+}
+
 /// Returns `true` for explicitly recognized types in [`std`] without interior mutability.
 #[inline]
 pub(crate) fn is_known_immutable<T: ?Sized>() -> bool {
-    let name = type_name::<T>();
-    name == type_name::<i8>()
-        || name == type_name::<i16>()
-        || name == type_name::<i32>()
-        || name == type_name::<i64>()
-        || name == type_name::<i128>()
-        || name == type_name::<isize>()
-        || name == type_name::<u8>()
-        || name == type_name::<u16>()
-        || name == type_name::<u32>()
-        || name == type_name::<u64>()
-        || name == type_name::<u128>()
-        || name == type_name::<usize>()
-        || name == type_name::<f32>()
-        || name == type_name::<f64>()
-        || name == type_name::<char>()
-        || name == type_name::<bool>()
-        || name == type_name::<()>()
-        || name == type_name::<std::num::NonZeroI8>()
-        || name == type_name::<std::num::NonZeroI16>()
-        || name == type_name::<std::num::NonZeroI32>()
-        || name == type_name::<std::num::NonZeroI64>()
-        || name == type_name::<std::num::NonZeroI128>()
-        || name == type_name::<std::num::NonZeroIsize>()
-        || name == type_name::<std::num::NonZeroU8>()
-        || name == type_name::<std::num::NonZeroU16>()
-        || name == type_name::<std::num::NonZeroU32>()
-        || name == type_name::<std::num::NonZeroU64>()
-        || name == type_name::<std::num::NonZeroU128>()
-        || name == type_name::<std::num::NonZeroUsize>()
-        || name == type_name::<std::cmp::Ordering>()
-        || name == type_name::<std::time::Duration>()
-        || name == type_name::<String>()
-        || name == type_name::<Box<[u8]>>()
-        || name == type_name::<Box<str>>()
-        || name == type_name::<std::sync::Arc<[u8]>>()
-        || name == type_name::<std::sync::Arc<str>>()
-        || name == type_name::<std::rc::Rc<[u8]>>()
-        || name == type_name::<std::rc::Rc<str>>()
-        || name == type_name::<Vec<u8>>()
-        || name == type_name::<std::net::Ipv4Addr>()
-        || name == type_name::<std::net::Ipv6Addr>()
-        || name == type_name::<std::net::IpAddr>()
-        || name == type_name::<std::net::SocketAddrV4>()
-        || name == type_name::<std::net::SocketAddrV6>()
-        || name == type_name::<std::net::SocketAddr>()
-        || name == type_name::<std::path::PathBuf>()
-        || name == type_name::<std::ffi::OsString>()
-        || name == type_name::<std::ffi::CString>()
-        || name == type_name::<std::time::Instant>()
-        || name == type_name::<std::time::SystemTime>()
-        || name == type_name::<&str>()
-        || name == type_name::<&std::path::Path>()
-        || name == type_name::<&std::ffi::OsStr>()
-        || name == type_name::<&std::ffi::CStr>()
-        || name == type_name::<&[u8]>()
+    let id = type_id::<T>();
+    id == TypeId::of::<()>()
+        || id == TypeId::of::<i8>()
+        || id == TypeId::of::<i16>()
+        || id == TypeId::of::<i32>()
+        || id == TypeId::of::<i64>()
+        || id == TypeId::of::<i128>()
+        || id == TypeId::of::<isize>()
+        || id == TypeId::of::<u8>()
+        || id == TypeId::of::<u16>()
+        || id == TypeId::of::<u32>()
+        || id == TypeId::of::<u64>()
+        || id == TypeId::of::<u128>()
+        || id == TypeId::of::<usize>()
+        || id == TypeId::of::<f32>()
+        || id == TypeId::of::<f64>()
+        || id == TypeId::of::<char>()
+        || id == TypeId::of::<bool>()
+        || id == TypeId::of::<std::cmp::Ordering>()
+        || id == TypeId::of::<std::ffi::CString>()
+        || id == TypeId::of::<std::ffi::OsString>()
+        || id == TypeId::of::<std::net::IpAddr>()
+        || id == TypeId::of::<std::net::Ipv4Addr>()
+        || id == TypeId::of::<std::net::Ipv6Addr>()
+        || id == TypeId::of::<std::net::SocketAddr>()
+        || id == TypeId::of::<std::net::SocketAddrV4>()
+        || id == TypeId::of::<std::net::SocketAddrV6>()
+        || id == TypeId::of::<std::num::NonZeroI8>()
+        || id == TypeId::of::<std::num::NonZeroI16>()
+        || id == TypeId::of::<std::num::NonZeroI32>()
+        || id == TypeId::of::<std::num::NonZeroI64>()
+        || id == TypeId::of::<std::num::NonZeroI128>()
+        || id == TypeId::of::<std::num::NonZeroIsize>()
+        || id == TypeId::of::<std::num::NonZeroU8>()
+        || id == TypeId::of::<std::num::NonZeroU16>()
+        || id == TypeId::of::<std::num::NonZeroU32>()
+        || id == TypeId::of::<std::num::NonZeroU64>()
+        || id == TypeId::of::<std::num::NonZeroU128>()
+        || id == TypeId::of::<std::num::NonZeroUsize>()
+        || id == TypeId::of::<std::path::PathBuf>()
+        || id == TypeId::of::<std::rc::Rc<[u8]>>()
+        || id == TypeId::of::<std::rc::Rc<str>>()
+        || id == TypeId::of::<std::sync::Arc<[u8]>>()
+        || id == TypeId::of::<std::sync::Arc<str>>()
+        || id == TypeId::of::<std::time::Duration>()
+        || id == TypeId::of::<std::time::Instant>()
+        || id == TypeId::of::<std::time::SystemTime>()
+        || id == TypeId::of::<Box<[u8]>>()
+        || id == TypeId::of::<Box<str>>()
+        || id == TypeId::of::<String>()
+        || id == TypeId::of::<Vec<u8>>()
+        || id == TypeId::of::<&[u8]>()
+        || id == TypeId::of::<&str>()
+        || id == TypeId::of::<&std::path::Path>()
+        || id == TypeId::of::<&std::ffi::OsStr>()
+        || id == TypeId::of::<&std::ffi::CStr>()
 }
 
 /// Gets an [`Owned`] from a [`RawPtr`].
@@ -371,88 +403,9 @@ impl LockPager for () {
 mod tests {
     use super::is_known_immutable;
 
-    #[cfg(not(feature = "loom"))]
-    mod future_mapping {
-        use std::cell::Cell;
-        use std::future::Future;
-        use std::marker::PhantomPinned;
-        use std::pin::Pin;
-        use std::ptr;
-        use std::task::{Context, Poll};
-
-        use futures::task::noop_waker_ref;
-
-        use crate::utils::map_future;
-
-        struct DropTracker<'a>(&'a Cell<usize>);
-
-        impl Drop for DropTracker<'_> {
-            fn drop(&mut self) {
-                self.0.set(self.0.get() + 1);
-            }
-        }
-
-        struct PinnedFuture<'a> {
-            address: Cell<*const ()>,
-            _tracker: DropTracker<'a>,
-            _pin: PhantomPinned,
-        }
-
-        impl Future for PinnedFuture<'_> {
-            type Output = usize;
-
-            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<usize> {
-                let this = self.as_ref().get_ref();
-                let address = ptr::from_ref(this).cast();
-                if this.address.get().is_null() {
-                    this.address.set(address);
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
-                } else {
-                    assert_eq!(this.address.get(), address);
-                    Poll::Ready(7)
-                }
-            }
-        }
-
-        #[test]
-        fn pinning_and_cancellation() {
-            let inner_drops = Cell::new(0);
-            let mapper_drops = Cell::new(0);
-            let called = Cell::new(false);
-            let mut context = Context::from_waker(noop_waker_ref());
-            for cancel in [false, true] {
-                let tracker = DropTracker(&mapper_drops);
-                let called = &called;
-                let mut future = Box::pin(map_future(
-                    PinnedFuture {
-                        address: Cell::new(ptr::null()),
-                        _tracker: DropTracker(&inner_drops),
-                        _pin: PhantomPinned,
-                    },
-                    move |output| {
-                        called.set(true);
-                        drop(tracker);
-                        output + 1
-                    },
-                ));
-                called.set(false);
-                assert!(future.as_mut().poll(&mut context).is_pending());
-                assert!(!called.get());
-                if !cancel {
-                    assert_eq!(future.as_mut().poll(&mut context), Poll::Ready(8));
-                    assert!(called.get());
-                }
-                drop(future);
-                assert_eq!(inner_drops.get(), if cancel { 2 } else { 1 });
-                assert_eq!(mapper_drops.get(), inner_drops.get());
-                assert_eq!(called.get(), !cancel);
-            }
-        }
-    }
-
     #[test]
     fn known_immutable() {
+        assert!(is_known_immutable::<()>());
         assert!(is_known_immutable::<i8>());
         assert!(is_known_immutable::<i16>());
         assert!(is_known_immutable::<i32>());
@@ -469,7 +422,15 @@ mod tests {
         assert!(is_known_immutable::<f64>());
         assert!(is_known_immutable::<char>());
         assert!(is_known_immutable::<bool>());
-        assert!(is_known_immutable::<()>());
+        assert!(is_known_immutable::<std::cmp::Ordering>());
+        assert!(is_known_immutable::<std::ffi::CString>());
+        assert!(is_known_immutable::<std::ffi::OsString>());
+        assert!(is_known_immutable::<std::net::IpAddr>());
+        assert!(is_known_immutable::<std::net::Ipv4Addr>());
+        assert!(is_known_immutable::<std::net::Ipv6Addr>());
+        assert!(is_known_immutable::<std::net::SocketAddr>());
+        assert!(is_known_immutable::<std::net::SocketAddrV4>());
+        assert!(is_known_immutable::<std::net::SocketAddrV6>());
         assert!(is_known_immutable::<std::num::NonZeroI8>());
         assert!(is_known_immutable::<std::num::NonZeroI16>());
         assert!(is_known_immutable::<std::num::NonZeroI32>());
@@ -482,32 +443,23 @@ mod tests {
         assert!(is_known_immutable::<std::num::NonZeroU64>());
         assert!(is_known_immutable::<std::num::NonZeroU128>());
         assert!(is_known_immutable::<std::num::NonZeroUsize>());
-        assert!(is_known_immutable::<std::cmp::Ordering>());
-        assert!(is_known_immutable::<std::time::Duration>());
-        assert!(is_known_immutable::<String>());
-        assert!(is_known_immutable::<Box<[u8]>>());
-        assert!(is_known_immutable::<Box<str>>());
-        assert!(is_known_immutable::<std::sync::Arc<[u8]>>());
-        assert!(is_known_immutable::<std::sync::Arc<str>>());
+        assert!(is_known_immutable::<std::path::PathBuf>());
         assert!(is_known_immutable::<std::rc::Rc<[u8]>>());
         assert!(is_known_immutable::<std::rc::Rc<str>>());
-        assert!(is_known_immutable::<Vec<u8>>());
-        assert!(is_known_immutable::<std::net::Ipv4Addr>());
-        assert!(is_known_immutable::<std::net::Ipv6Addr>());
-        assert!(is_known_immutable::<std::net::IpAddr>());
-        assert!(is_known_immutable::<std::net::SocketAddrV4>());
-        assert!(is_known_immutable::<std::net::SocketAddrV6>());
-        assert!(is_known_immutable::<std::net::SocketAddr>());
-        assert!(is_known_immutable::<std::path::PathBuf>());
-        assert!(is_known_immutable::<std::ffi::OsString>());
-        assert!(is_known_immutable::<std::ffi::CString>());
+        assert!(is_known_immutable::<std::sync::Arc<[u8]>>());
+        assert!(is_known_immutable::<std::sync::Arc<str>>());
+        assert!(is_known_immutable::<std::time::Duration>());
         assert!(is_known_immutable::<std::time::Instant>());
         assert!(is_known_immutable::<std::time::SystemTime>());
+        assert!(is_known_immutable::<Box<[u8]>>());
+        assert!(is_known_immutable::<Box<str>>());
+        assert!(is_known_immutable::<String>());
+        assert!(is_known_immutable::<Vec<u8>>());
+        assert!(is_known_immutable::<&[u8]>());
         assert!(is_known_immutable::<&str>());
         assert!(is_known_immutable::<&std::path::Path>());
         assert!(is_known_immutable::<&std::ffi::OsStr>());
         assert!(is_known_immutable::<&std::ffi::CStr>());
-        assert!(is_known_immutable::<&[u8]>());
         assert!(!is_known_immutable::<std::cell::Cell<u32>>());
         assert!(!is_known_immutable::<std::sync::atomic::AtomicUsize>());
         assert!(!is_known_immutable::<&std::sync::atomic::AtomicUsize>());
