@@ -84,7 +84,7 @@ pub struct Iter<'t, K, V> {
     root: &'t AtomicRaw<Node<K, V>>,
     forward: Option<LeafIter<'t, K, V>>,
     backward: Option<LeafRevIter<'t, K, V>>,
-    guard: &'t Guard,
+    guard: Option<&'t Guard>,
 }
 
 /// An iterator over a sub-range of entries in a [`TreeIndex`].
@@ -95,7 +95,7 @@ pub struct Range<'t, K, V, Q: ?Sized, R: RangeBounds<Q>> {
     bounds: R,
     check_upper_bound: bool,
     check_lower_bound: bool,
-    guard: &'t Guard,
+    guard: Option<&'t Guard>,
     query: PhantomData<fn() -> Q>,
 }
 
@@ -1059,6 +1059,7 @@ where
     /// assert_eq!(iter.next_back(), Some((&3, &4)));
     /// assert_eq!(iter.next(), None);
     /// assert_eq!(iter.next_back(), None);
+    /// assert_eq!(iter.next(), None);
     /// ```
     #[inline]
     pub const fn iter<'t>(&'t self, guard: &'t Guard) -> Iter<'t, K, V> {
@@ -1080,6 +1081,11 @@ where
     ///
     /// let guard = Guard::new();
     /// assert_eq!(treeindex.range(4..=8, &guard).count(), 0);
+    /// let mut range = treeindex.range(4..=8, &guard);
+    /// assert_eq!(range.next(), None);
+    /// assert!(treeindex.insert_sync(4, 0).is_ok());
+    /// assert_eq!(range.next(), None);
+    /// assert_eq!(range.next_back(), None);
     /// ```
     #[inline]
     pub const fn range<'t, Q, R: RangeBounds<Q>>(
@@ -1156,7 +1162,7 @@ where
                             root: &self.root,
                             forward: Some(iter),
                             backward: None,
-                            guard,
+                            guard: Some(guard),
                         });
                     } else if comparison.is_lt() {
                         // Just passed the key.
@@ -1164,7 +1170,7 @@ where
                             root: &self.root,
                             forward: Some(prev_iter),
                             backward: Some(iter.rev()),
-                            guard,
+                            guard: Some(guard),
                         });
                     }
                     prev_iter = iter.clone();
@@ -1178,7 +1184,7 @@ where
                         root: &self.root,
                         forward: None,
                         backward: Some(prev_iter.rev()),
-                        guard,
+                        guard: Some(guard),
                     });
                 }
             }
@@ -1194,7 +1200,7 @@ where
                             root: &self.root,
                             forward: Some(rev_iter.rev()),
                             backward: None,
-                            guard,
+                            guard: Some(guard),
                         });
                     } else if comparison.is_gt() {
                         // Just passed the key.
@@ -1202,7 +1208,7 @@ where
                             root: &self.root,
                             forward: Some(rev_iter.rev()),
                             backward: Some(prev_rev_iter),
-                            guard,
+                            guard: Some(guard),
                         });
                     }
                     prev_rev_iter = rev_iter.clone();
@@ -1216,7 +1222,7 @@ where
                         root: &self.root,
                         forward: Some(prev_rev_iter.rev()),
                         backward: None,
-                        guard,
+                        guard: Some(guard),
                     });
                 }
             }
@@ -1326,6 +1332,11 @@ impl<'t, K, V> Iter<'t, K, V> {
     /// assert_eq!(iter.get(), Some((&1, &2)));
     /// assert_eq!(iter.next(), None);
     /// assert_eq!(iter.get(), None);
+    /// assert_eq!(iter.next(), None);
+    /// assert_eq!(iter.next_back(), None);
+    /// assert_eq!(iter.clone().fold(7, |_, _| 0), 7);
+    /// assert_eq!(iter.clone().rfold(7, |_, _| 0), 7);
+    /// assert!(!iter.flip());
     /// ```
     #[inline]
     #[must_use]
@@ -1354,6 +1365,11 @@ impl<'t, K, V> Iter<'t, K, V> {
     /// assert_eq!(iter.get_back(), Some((&1, &2)));
     /// assert_eq!(iter.next_back(), None);
     /// assert_eq!(iter.get_back(), None);
+    /// assert_eq!(iter.next_back(), None);
+    /// assert_eq!(iter.next(), None);
+    /// assert_eq!(iter.clone().rfold(7, |_, _| 0), 7);
+    /// assert_eq!(iter.clone().fold(7, |_, _| 0), 7);
+    /// assert!(!iter.flip());
     /// ```
     #[inline]
     #[must_use]
@@ -1408,7 +1424,7 @@ impl<'t, K, V> Iter<'t, K, V> {
                 return true;
             }
         }
-        self.forward.is_none() && self.backward.is_none()
+        self.guard.is_some() && self.forward.is_none() && self.backward.is_none()
     }
 
     /// Creates a new [`Iter`].
@@ -1418,8 +1434,16 @@ impl<'t, K, V> Iter<'t, K, V> {
             root,
             forward: None,
             backward: None,
-            guard,
+            guard: Some(guard),
         }
+    }
+
+    /// Fuses the [`Iter`].
+    #[inline]
+    const fn finish(&mut self) {
+        self.forward = None;
+        self.backward = None;
+        self.guard = None;
     }
 }
 
@@ -1429,7 +1453,7 @@ where
 {
     /// Checks whether the forward and backward iterators meet.
     fn check_collision<const FORWARD: bool>(
-        &self,
+        &mut self,
         entry: (&'t K, &'t V),
     ) -> Option<(&'t K, &'t V)> {
         let other_entry = if FORWARD {
@@ -1438,12 +1462,13 @@ where
             self.forward.as_ref().and_then(LeafIter::get)
         };
         let Some(other_entry) = other_entry else {
-            // The other iterator was exhausted.
+            self.finish();
             return None;
         };
         if (FORWARD && other_entry.0 > entry.0) || (!FORWARD && other_entry.0 < entry.0) {
             return Some(entry);
         }
+        self.finish();
         None
     }
 }
@@ -1480,10 +1505,14 @@ where
     fn next_back(&mut self) -> Option<Self::Item> {
         // Start iteration.
         if self.backward.is_none() {
-            let root = deref_unchecked(self.root.load(Acquire, self.guard))?;
-            if let Some(rev_iter) = root.max(self.guard) {
-                self.backward.replace(rev_iter);
-            }
+            let guard = self.guard?;
+            let Some(rev_iter) =
+                deref_unchecked(self.root.load(Acquire, guard)).and_then(|root| root.max(guard))
+            else {
+                self.finish();
+                return None;
+            };
+            self.backward = Some(rev_iter);
         }
 
         // Go to the previous entry.
@@ -1495,17 +1524,15 @@ where
                 return self.check_collision::<false>(entry);
             }
             // Go to the prev leaf node.
-            if let Some(entry) = rev_iter.jump(self.guard) {
+            if let Some(entry) = rev_iter.jump(self.guard?) {
                 if likely(self.forward.is_none()) {
                     return Some(entry);
                 }
                 return self.check_collision::<false>(entry);
             }
-
-            // Fuse the iterator.
-            rev_iter.rewind();
         }
 
+        self.finish();
         None
     }
 
@@ -1514,6 +1541,9 @@ where
     where
         F: FnMut(B, Self::Item) -> B,
     {
+        let Some(guard) = self.guard else {
+            return acc;
+        };
         if self.forward.is_some() {
             while let Some(entry) = self.next_back() {
                 acc = f(acc, entry);
@@ -1524,7 +1554,7 @@ where
         let Some(mut iter) = self
             .backward
             .take()
-            .or_else(|| deref_unchecked(self.root.load(Acquire, self.guard))?.max(self.guard))
+            .or_else(|| deref_unchecked(self.root.load(Acquire, guard))?.max(guard))
         else {
             return acc;
         };
@@ -1532,7 +1562,7 @@ where
             for entry in iter.by_ref() {
                 acc = f(acc, entry);
             }
-            let Some(entry) = iter.jump(self.guard) else {
+            let Some(entry) = iter.jump(guard) else {
                 return acc;
             };
             acc = f(acc, entry);
@@ -1550,10 +1580,14 @@ where
     fn next(&mut self) -> Option<Self::Item> {
         // Start iteration.
         if self.forward.is_none() {
-            let root = deref_unchecked(self.root.load(Acquire, self.guard))?;
-            if let Some(iter) = root.min(self.guard) {
-                self.forward.replace(iter);
-            }
+            let guard = self.guard?;
+            let Some(iter) =
+                deref_unchecked(self.root.load(Acquire, guard)).and_then(|root| root.min(guard))
+            else {
+                self.finish();
+                return None;
+            };
+            self.forward = Some(iter);
         }
 
         // Go to the next entry.
@@ -1565,17 +1599,15 @@ where
                 return self.check_collision::<true>(entry);
             }
             // Go to the next leaf node.
-            if let Some(entry) = iter.jump(self.guard) {
+            if let Some(entry) = iter.jump(self.guard?) {
                 if likely(self.backward.is_none()) {
                     return Some(entry);
                 }
                 return self.check_collision::<true>(entry);
             }
-
-            // Fuse the iterator.
-            iter.rewind();
         }
 
+        self.finish();
         None
     }
 
@@ -1584,6 +1616,9 @@ where
     where
         F: FnMut(B, Self::Item) -> B,
     {
+        let Some(guard) = self.guard else {
+            return acc;
+        };
         if self.backward.is_some() {
             for entry in self.by_ref() {
                 acc = f(acc, entry);
@@ -1594,7 +1629,7 @@ where
         let Some(mut iter) = self
             .forward
             .take()
-            .or_else(|| deref_unchecked(self.root.load(Acquire, self.guard))?.min(self.guard))
+            .or_else(|| deref_unchecked(self.root.load(Acquire, guard))?.min(guard))
         else {
             return acc;
         };
@@ -1602,7 +1637,7 @@ where
             for entry in iter.by_ref() {
                 acc = f(acc, entry);
             }
-            let Some(entry) = iter.jump(self.guard) else {
+            let Some(entry) = iter.jump(guard) else {
                 return acc;
             };
             acc = f(acc, entry);
@@ -1644,7 +1679,7 @@ impl<'t, K, V, Q: ?Sized, R: RangeBounds<Q>> Range<'t, K, V, Q, R> {
             bounds: range,
             check_upper_bound: false,
             check_lower_bound: false,
-            guard,
+            guard: Some(guard),
             query: PhantomData,
         }
     }
@@ -1676,6 +1711,14 @@ where
     /// assert_eq!(range.get(), Some((&4, &6)));
     /// assert_eq!(range.next(), None);
     /// assert_eq!(range.get(), None);
+    /// assert_eq!(range.next(), None);
+    /// assert_eq!(range.next_back(), None);
+    /// assert_eq!(range.clone().fold(7, |_, _| 0), 7);
+    /// assert_eq!(range.clone().rfold(7, |_, _| 0), 7);
+    /// assert!(!range.flip());
+    /// let mut iter: scc::tree_index::Iter<'_, _, _> = range.into();
+    /// assert_eq!(iter.next(), None);
+    /// assert_eq!(iter.next_back(), None);
     /// ```
     #[inline]
     pub fn get(&self) -> Option<(&'t K, &'t V)> {
@@ -1709,6 +1752,11 @@ where
     /// assert_eq!(range.get_back(), Some((&4, &6)));
     /// assert_eq!(range.next_back(), None);
     /// assert_eq!(range.get_back(), None);
+    /// assert_eq!(range.next_back(), None);
+    /// assert_eq!(range.next(), None);
+    /// assert_eq!(range.clone().rfold(7, |_, _| 0), 7);
+    /// assert_eq!(range.clone().fold(7, |_, _| 0), 7);
+    /// assert!(!range.flip());
     /// ```
     #[inline]
     pub fn get_back(&self) -> Option<(&'t K, &'t V)> {
@@ -1774,18 +1822,27 @@ where
                 return true;
             }
         }
-        self.forward.is_none() && self.backward.is_none()
+        self.guard.is_some() && self.forward.is_none() && self.backward.is_none()
+    }
+
+    #[inline]
+    fn finish(&mut self) -> Option<(&'t K, &'t V)> {
+        self.forward = None;
+        self.backward = None;
+        self.guard = None;
+        None
     }
 
     /// Starts forward iteration.
     fn start_forward(&mut self) -> Option<(&'t K, &'t V)> {
-        let root = deref_unchecked(self.root.load(Acquire, self.guard))?;
+        let guard = self.guard?;
+        let root = deref_unchecked(self.root.load(Acquire, guard))?;
         let mut leaf_iter = match self.bounds.start_bound() {
-            Excluded(k) | Included(k) => root.approximate::<_, true>(k, self.guard),
+            Excluded(k) | Included(k) => root.approximate::<_, true>(k, guard),
             Unbounded => None,
         };
         if leaf_iter.is_none() {
-            if let Some(mut iter) = root.min(self.guard) {
+            if let Some(mut iter) = root.min(guard) {
                 iter.next();
                 leaf_iter.replace(iter);
             }
@@ -1799,7 +1856,7 @@ where
             };
             if check_failed {
                 if leaf_iter.next().is_none() {
-                    leaf_iter.jump(self.guard)?;
+                    leaf_iter.jump(guard)?;
                 }
                 continue;
             }
@@ -1815,15 +1872,14 @@ where
 
     /// Starts backward iteration.
     fn start_backward(&mut self) -> Option<(&'t K, &'t V)> {
-        let root = deref_unchecked(self.root.load(Acquire, self.guard))?;
+        let guard = self.guard?;
+        let root = deref_unchecked(self.root.load(Acquire, guard))?;
         let mut leaf_iter = match self.bounds.end_bound() {
-            Excluded(k) | Included(k) => root
-                .approximate::<_, false>(k, self.guard)
-                .map(LeafIter::rev),
+            Excluded(k) | Included(k) => root.approximate::<_, false>(k, guard).map(LeafIter::rev),
             Unbounded => None,
         };
         if leaf_iter.is_none() {
-            if let Some(mut iter) = root.max(self.guard) {
+            if let Some(mut iter) = root.max(guard) {
                 iter.next();
                 leaf_iter.replace(iter);
             }
@@ -1837,7 +1893,7 @@ where
             };
             if check_failed {
                 if leaf_iter.next().is_none() {
-                    leaf_iter.jump(self.guard)?;
+                    leaf_iter.jump(guard)?;
                 }
                 continue;
             }
@@ -1863,14 +1919,11 @@ where
                 return Some(result);
             }
             // Go to the next leaf node.
-            if let Some(entry) = leaf_iter.jump(self.guard) {
+            if let Some(entry) = leaf_iter.jump(self.guard?) {
                 let max_key = leaf_iter.max_key();
                 self.set_check_upper_bound(max_key);
                 return Some(entry);
             }
-
-            // Fuse the iterator.
-            leaf_iter.rewind();
         }
 
         None
@@ -1889,14 +1942,11 @@ where
                 return Some(result);
             }
             // Go to the previous leaf.
-            if let Some(entry) = leaf_iter.jump(self.guard) {
+            if let Some(entry) = leaf_iter.jump(self.guard?) {
                 let min_key = leaf_iter.min_key();
                 self.set_check_lower_bound(min_key);
                 return Some(entry);
             }
-
-            // Fuse the iterator.
-            leaf_iter.rewind();
         }
 
         None
@@ -1924,7 +1974,7 @@ where
 
     /// Checks whether the forward and backward iterators meet.
     fn check_collision<const FORWARD: bool>(
-        &self,
+        &mut self,
         entry: (&'t K, &'t V),
     ) -> Option<(&'t K, &'t V)> {
         let other_entry = if FORWARD {
@@ -1933,13 +1983,12 @@ where
             self.forward.as_ref().and_then(LeafIter::get)
         };
         let Some(other_entry) = other_entry else {
-            // The other iterator was exhausted.
-            return None;
+            return self.finish();
         };
         if (FORWARD && other_entry.0 > entry.0) || (!FORWARD && other_entry.0 < entry.0) {
             return Some(entry);
         }
-        None
+        self.finish()
     }
 
     /// Checks the lower bound.
@@ -1988,7 +2037,7 @@ impl<K, V, Q: ?Sized, R: RangeBounds<Q>> fmt::Debug for Range<'_, K, V, Q, R> {
             .field("forward_iter", &self.forward)
             .field("backward_iter", &self.backward)
             .field("check_upper_bound", &self.check_upper_bound)
-            .field("check_lower_bound", &self.check_upper_bound)
+            .field("check_lower_bound", &self.check_lower_bound)
             .finish()
     }
 }
@@ -2003,14 +2052,14 @@ where
     fn next_back(&mut self) -> Option<Self::Item> {
         if let Some(entry) = self.backward_unbounded() {
             if self.check_lower_bound && !self.check_lower_bound(entry.0) {
-                return None;
+                return self.finish();
             }
             if likely(self.forward.is_none()) {
                 return Some(entry);
             }
             return self.check_collision::<false>(entry);
         }
-        None
+        self.finish()
     }
 
     #[inline]
@@ -2018,6 +2067,9 @@ where
     where
         F: FnMut(B, Self::Item) -> B,
     {
+        let Some(guard) = self.guard else {
+            return acc;
+        };
         if self.forward.is_some() {
             while let Some(entry) = self.next_back() {
                 acc = f(acc, entry);
@@ -2045,7 +2097,7 @@ where
                     acc = f(acc, entry);
                 }
             }
-            let Some(entry) = iter.jump(self.guard) else {
+            let Some(entry) = iter.jump(guard) else {
                 return acc;
             };
             self.set_check_lower_bound(iter.min_key());
@@ -2068,14 +2120,14 @@ where
     fn next(&mut self) -> Option<Self::Item> {
         if let Some(entry) = self.forward_unbounded() {
             if self.check_upper_bound && !self.check_upper_bound(entry.0) {
-                return None;
+                return self.finish();
             }
             if likely(self.backward.is_none()) {
                 return Some(entry);
             }
             return self.check_collision::<true>(entry);
         }
-        None
+        self.finish()
     }
 
     #[inline]
@@ -2083,6 +2135,9 @@ where
     where
         F: FnMut(B, Self::Item) -> B,
     {
+        let Some(guard) = self.guard else {
+            return acc;
+        };
         if self.backward.is_some() {
             for entry in self.by_ref() {
                 acc = f(acc, entry);
@@ -2110,7 +2165,7 @@ where
                     acc = f(acc, entry);
                 }
             }
-            let Some(entry) = iter.jump(self.guard) else {
+            let Some(entry) = iter.jump(guard) else {
                 return acc;
             };
             self.set_check_upper_bound(iter.max_key());

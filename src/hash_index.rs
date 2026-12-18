@@ -121,7 +121,7 @@ where
     index: usize,
     bucket: Option<&'h Bucket<K, V, (), INDEX>>,
     entry_ptr: EntryPtr<K, V, INDEX>,
-    guard: &'h Guard,
+    guard: Option<&'h Guard>,
 }
 
 impl<K, V, H> HashIndex<K, V, H>
@@ -1271,6 +1271,7 @@ where
     /// let mut iter = hashindex.iter(&guard);
     /// let entry_ref = iter.next().unwrap();
     /// assert_eq!(iter.next(), None);
+    /// assert_eq!(iter.next(), None);
     ///
     /// for iter in hashindex.iter(&guard) {
     ///     assert_eq!(iter, (&1, &0));
@@ -1284,7 +1285,7 @@ where
             index: 0,
             bucket: None,
             entry_ptr: EntryPtr::null(),
-            guard,
+            guard: Some(guard),
         }
     }
 }
@@ -1297,7 +1298,9 @@ where
 {
     #[inline]
     fn clone(&self) -> Self {
-        let self_clone = Self::with_capacity_and_hasher(self.capacity(), self.hasher().clone());
+        let capacity = self.capacity();
+        let capacity = capacity - capacity.div_ceil(5);
+        let self_clone = Self::with_capacity_and_hasher(capacity, self.hasher().clone());
         for (k, v) in self.iter(&Guard::new()) {
             let _result = self_clone.insert_sync(k.clone(), v.clone());
         }
@@ -2167,8 +2170,12 @@ where
     /// Starts iteration.
     fn start(&mut self) -> Option<&'h BucketArray<K, V, (), INDEX>> {
         // Start scanning.
-        let current_array = self.hashindex.array(self.guard)?;
-        let array = if let Some(old_array) = current_array.linked_array(self.guard) {
+        let guard = self.guard?;
+        let Some(current_array) = self.hashindex.array(guard) else {
+            self.guard = None;
+            return None;
+        };
+        let array = if let Some(old_array) = current_array.linked_array(guard) {
             old_array
         } else {
             current_array
@@ -2223,14 +2230,15 @@ where
             if self.index + 1 == array.len() {
                 // Move to a newer bucket array.
                 self.index = 0;
-                let current_array = self.hashindex.array(self.guard)?;
+                let guard = self.guard?;
+                let Some(current_array) = self.hashindex.array(guard) else {
+                    break;
+                };
                 if self.bucket_array.is_some_and(|a| ptr::eq(a, current_array)) {
-                    // Finished scanning.
-                    self.bucket.take();
                     break;
                 }
 
-                if let Some(old_array) = current_array.linked_array(self.guard) {
+                if let Some(old_array) = current_array.linked_array(guard) {
                     if self.bucket_array.is_some_and(|a| ptr::eq(a, old_array)) {
                         // Start scanning the current array.
                         array = current_array;
@@ -2248,6 +2256,11 @@ where
                 self.bucket.replace(array.bucket(self.index));
             }
         }
+
+        // Fuse the iterator.
+        self.bucket_array = None;
+        self.bucket = None;
+        self.guard = None;
         None
     }
 }

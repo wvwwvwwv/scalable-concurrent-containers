@@ -1620,7 +1620,9 @@ where
 {
     #[inline]
     fn clone(&self) -> Self {
-        let self_clone = Self::with_capacity_and_hasher(self.capacity(), self.hasher().clone());
+        let capacity = self.capacity();
+        let capacity = capacity - capacity.div_ceil(5);
+        let self_clone = Self::with_capacity_and_hasher(capacity, self.hasher().clone());
         self.iter_sync(|k, v| {
             let _result = self_clone.insert_sync(k.clone(), v.clone());
             true

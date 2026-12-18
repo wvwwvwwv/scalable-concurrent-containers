@@ -3,11 +3,17 @@
 
 ## Version 3
 
+## 3.9.8
+
+* Stop `Serde` serialization on the first error.
+* Fix iterator termination in `HashIndex` and `TreeIndex`.
+* Correct `TreeIndex` range debug output.
+
 ## 3.9.7
 
 * Improve `HashIndex` update performance.
 * Optimize overflow bucket partial hash lookup on `aarch64` and `x86_64`.
-* Remove `AVX2` specific optimization.
+* Remove `AVX2`-specific optimization.
 
 ## 3.9.6
 

@@ -91,10 +91,9 @@ where
         let mut map = serializer.serialize_map(None)?;
         let mut error = None;
         self.iter_sync(|k, v| {
-            if error.is_none() {
-                if let Err(e) = map.serialize_entry(k, v) {
-                    error.replace(e);
-                }
+            if let Err(e) = map.serialize_entry(k, v) {
+                error.replace(e);
+                return false;
             }
             true
         });
@@ -173,10 +172,9 @@ where
         let mut seq = serializer.serialize_seq(None)?;
         let mut error = None;
         self.iter_sync(|k| {
-            if error.is_none() {
-                if let Err(e) = seq.serialize_element(k) {
-                    error.replace(e);
-                }
+            if let Err(e) = seq.serialize_element(k) {
+                error.replace(e);
+                return false;
             }
             true
         });
@@ -350,10 +348,9 @@ where
         let mut map = serializer.serialize_map(None)?;
         let mut error = None;
         self.iter_sync(|k, v| {
-            if error.is_none() {
-                if let Err(e) = map.serialize_entry(k, v) {
-                    error.replace(e);
-                }
+            if let Err(e) = map.serialize_entry(k, v) {
+                error.replace(e);
+                return false;
             }
             true
         });
