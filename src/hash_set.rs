@@ -913,6 +913,9 @@ where
     ///
     /// let reserved = hashset.reserve(1000);
     /// assert_eq!(hashset.capacity_range(), 1000..=(1_usize << (usize::BITS - 1)));
+    /// drop(reserved);
+    ///
+    /// assert_eq!(hashset.capacity_range(), 0..=(1_usize << (usize::BITS - 1)));
     /// ```
     #[inline]
     pub fn capacity_range(&self) -> RangeInclusive<usize> {
@@ -1068,7 +1071,7 @@ where
     /// # Locking behavior
     ///
     /// Shared locks on buckets are acquired when comparing two instances of [`HashSet`]; therefore,
-    /// it may lead to a deadlock if the instances are being modified by another thread.
+    /// this may lead to deadlocks if the instances are being modified by another thread.
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         if self.iter_sync(|k| other.contains_sync(k)) {

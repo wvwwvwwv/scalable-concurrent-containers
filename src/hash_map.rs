@@ -1540,6 +1540,9 @@ where
     ///
     /// let reserved = hashmap.reserve(1000);
     /// assert_eq!(hashmap.capacity_range(), 1000..=(1_usize << (usize::BITS - 1)));
+    /// drop(reserved);
+    ///
+    /// assert_eq!(hashmap.capacity_range(), 0..=(1_usize << (usize::BITS - 1)));
     /// ```
     #[inline]
     pub fn capacity_range(&self) -> RangeInclusive<usize> {

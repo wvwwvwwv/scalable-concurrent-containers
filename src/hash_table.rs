@@ -1037,7 +1037,8 @@ where
                 (current_array, target_index, target_index, async_guard),
                 #[inline]
                 |(current_array, target_index, end_target_index, async_guard)| {
-                    // Keep the array alive while releasing the acquired locks, including on cancellation.
+                    // Keep the array alive while releasing the acquired locks, including on
+                    // cancellation.
                     async_guard.guard();
                     for i in target_index..end_target_index {
                         let writer = Writer::from_bucket(current_array.bucket(i));

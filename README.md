@@ -295,7 +295,7 @@ block_on(async {
 
 ### Locking behavior
 
-Read access through `peek`, `peek_with`, and iteration is lock-free and non-blocking. The `read_async` and `read_sync` methods use lock-free lookup for primitive types and recognized immutable types defined in `std`; otherwise, they acquire a shared lock on the target leaf node to synchronize access involving interior mutability. Write access to an entry is lock-free and non-blocking as long as no structural changes are required. However, when nodes are split or truncated by a write operation, other write operations on keys in the affected range are blocked.
+Read access through `peek`, `peek_with`, and iteration is lock-free and non-blocking. The `read_async` and `read_sync` methods use lock-free lookup for primitive types and recognized immutable types defined in `std`; otherwise, they acquire a shared lock on the target leaf node to synchronize access involving interior mutability. Write access to an entry is lock-free and non-blocking as long as no structural changes are required. However, when nodes are removed or split by a write operation, other write operations on keys in the affected range are blocked.
 
 ### Entry lifetime
 
