@@ -1181,12 +1181,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
     async fn durability() {
         let num_tasks = 8_usize;
-        let num_iterations = 64;
+        let num_iter = 64;
         let workload_size = 64_usize;
         let private_collector = Arc::new(PrivateCollector::new());
         for k in 0..64 {
             let fixed_point = k * 16;
-            for _ in 0..=num_iterations {
+            for _ in 0..=num_iter {
                 let barrier = Arc::new(Barrier::new(num_tasks));
                 let internal_node = Arc::new(new_level_3_node());
                 let inserted: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));

@@ -1837,9 +1837,14 @@ fn match_partial_hash_sse2<const LEN: usize>(ptr: *const u8, partial_hash: u8) -
 #[cfg(not(feature = "loom"))]
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::{Arc, Barrier};
+    use std::task::Context;
+    use std::thread;
 
+    use futures::task::noop_waker_ref;
     use proptest::prelude::*;
 
     use super::*;
@@ -1953,6 +1958,50 @@ mod tests {
                 match_partial_hash::<BUCKET_LEN>(&array, h),
                 (1_u32 << 0) | (1_u32 << 31),
             );
+        }
+    }
+
+    #[cfg_attr(miri, ignore)] // TODO Fix me.
+    #[test]
+    fn bucket_lock_cancellation() {
+        #[derive(Clone, Copy)]
+        struct SendPtr(NonNull<Bucket<usize, usize, (), INDEX>>);
+        unsafe impl Send for SendPtr {}
+
+        let num_iter = if cfg!(miri) { 4 } else { 16 };
+        for _ in 0..num_iter {
+            let num_threads = if cfg!(miri) { 4 } else { 16 };
+            let bucket = Owned::new(Bucket::<usize, usize, (), INDEX>::new());
+            let writer = Writer::lock_sync(&bucket).unwrap();
+            let barrier = Arc::new(Barrier::new(num_threads + 1));
+            let bucket_ptr = SendPtr(into_non_null(&*bucket));
+            let threads = (0..num_threads)
+                .map(|_| {
+                    let barrier_clone = barrier.clone();
+                    thread::spawn(move || {
+                        let bucket_ptr = bucket_ptr;
+                        let async_guard = AsyncGuard::default();
+                        async_guard.guard();
+                        let writer_fut =
+                            Writer::lock_async(unsafe { bucket_ptr.0.as_ref() }, &async_guard);
+                        let mut context = Context::from_waker(noop_waker_ref());
+                        let mut pinned = pin!(writer_fut);
+                        assert!(pinned.as_mut().poll(&mut context).is_pending());
+                        assert!(!async_guard.has_guard());
+                        barrier_clone.wait();
+                    })
+                })
+                .collect::<Vec<_>>();
+
+            barrier.wait();
+            writer.kill();
+            drop(bucket);
+
+            for _ in 0..16 {
+                Guard::new().accelerate();
+            }
+
+            assert!(threads.into_iter().all(|t| t.join().is_ok()));
         }
     }
 

@@ -1032,56 +1032,6 @@ mod hashmap {
     }
 
     #[test]
-    fn async_writer_cancellation() {
-        fn check<T, H, L: LruList, const TYPE: char>(table: &T)
-        where
-            T: HashTable<usize, usize, H, L, TYPE> + Send + Sync,
-            H: BuildHasher,
-        {
-            drop(table.writer_sync(0));
-            thread::scope(|s| {
-                let thread = (0..2)
-                    .map(|i| {
-                        s.spawn(move || {
-                            let mut optional = pin!(table.optional_writer_async(i));
-                            thread::yield_now();
-                            let mut context = Context::from_waker(noop_waker_ref());
-                            thread::yield_now();
-                            let _result = optional.as_mut().poll(&mut context);
-                            thread::yield_now();
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                {
-                    let guard = Guard::new();
-                    table.reserve_capacity(96);
-                    assert!(
-                        table
-                            .array(&Guard::new())
-                            .is_some_and(BucketArray::has_linked_array)
-                    );
-                    table.incremental_rehash_sync::<false>(table.array(&guard).unwrap(), &guard);
-                    guard.accelerate();
-                }
-
-                for _ in 0..16 {
-                    Guard::new().accelerate();
-                }
-                assert!(thread.into_iter().all(|t| t.join().is_ok()));
-            });
-        }
-
-        for _ in 0..8 {
-            let map = HashMap::<usize, usize>::default();
-            check::<_, _, (), MAP>(&map);
-            let index = HashIndex::<usize, usize>::default();
-            check::<_, _, (), INDEX>(&index);
-            let cache = HashCache::<usize, usize>::default();
-            check::<_, _, DoublyLinkedList, CACHE>(&cache);
-        }
-    }
-
-    #[test]
     fn async_future_sizes() {
         check_future_sizes::<_, _, (), MAP>(&HashMap::<usize, usize>::with_capacity(64));
         check_future_sizes::<_, _, (), INDEX>(&HashIndex::<usize, usize>::with_capacity(64));
@@ -1821,11 +1771,11 @@ mod hashmap {
     #[test]
     fn insert_sync() {
         let num_threads = if cfg!(miri) { 2 } else { 8 };
-        let num_iters = if cfg!(miri) { 1 } else { 64 };
+        let num_iter = if cfg!(miri) { 1 } else { 64 };
         for shared in [false, true] {
-            for _ in 0..num_iters {
+            for _ in 0..num_iter {
                 let hashmap = Arc::new(HashMap::<usize, usize>::default());
-                let workload_size = if shared { 16 + num_iters } else { 256 };
+                let workload_size = if shared { 16 + num_iter } else { 256 };
                 let mut threads = Vec::with_capacity(num_threads);
                 let barrier = Arc::new(Barrier::new(num_threads));
                 for thread_id in 0..num_threads {
@@ -2296,9 +2246,9 @@ mod hashmap {
     #[test]
     fn insert_prune_any_sync() {
         let num_threads = if cfg!(miri) { 2 } else { 8 };
-        let num_iters = if cfg!(miri) { 1 } else { 256 };
+        let num_iter = if cfg!(miri) { 1 } else { 256 };
         let hashmap: Arc<HashMap<usize, usize>> = Arc::new(HashMap::default());
-        for _ in 0..num_iters {
+        for _ in 0..num_iter {
             let workload_size = 256;
             let mut threads = Vec::with_capacity(num_threads);
             let barrier = Arc::new(Barrier::new(num_threads));
@@ -3087,9 +3037,9 @@ mod hashindex {
     #[test]
     fn update_get_sync() {
         let num_threads = if cfg!(miri) { 2 } else { 8 };
-        let num_iters = if cfg!(miri) { 1 } else { 256 };
+        let num_iter = if cfg!(miri) { 1 } else { 256 };
         let hashindex: Arc<HashIndex<usize, usize>> = Arc::new(HashIndex::default());
-        for _ in 0..num_iters {
+        for _ in 0..num_iter {
             let workload_size = 256;
             let mut threads = Vec::with_capacity(num_threads);
             let barrier = Arc::new(Barrier::new(num_threads));
