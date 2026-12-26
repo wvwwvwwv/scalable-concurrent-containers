@@ -759,9 +759,10 @@ mod common {
 mod hashmap {
     use std::collections::BTreeSet;
     use std::future::Future;
-    use std::hash::{Hash, Hasher};
+    use std::hash::{BuildHasher, Hash, Hasher};
     use std::mem::size_of;
     use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
+    use std::pin::pin;
     use std::rc::Rc;
     use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
     use std::sync::atomic::{AtomicU64, AtomicUsize};
@@ -787,7 +788,7 @@ mod hashmap {
     };
     use crate::hash_table::bucket_array::BucketArray;
     use crate::utils::AsyncGuard;
-    use crate::{HashCache, HashIndex, HashMap, HashSet, TreeIndex};
+    use crate::{Guard, HashCache, HashIndex, HashMap, HashSet, TreeIndex};
     use sdd::AtomicRaw;
 
     static_assertions::assert_eq_size!(DataBlock<u8, u64, 32>, [u64; 36]);
@@ -881,7 +882,7 @@ mod hashmap {
                     BUCKET_LEN * 8,
                     std::hash::BuildHasherDefault::default(),
                 );
-                let guard = crate::Guard::new();
+                let guard = Guard::new();
                 let current = hashmap.get_or_create_array(&guard);
                 let old =
                     BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
@@ -949,7 +950,7 @@ mod hashmap {
     #[test]
     fn dedup_bucket_async_revalidation() {
         let hashmap = HashMap::<usize, usize>::with_capacity(BUCKET_LEN * 8);
-        let guard = crate::Guard::new();
+        let guard = Guard::new();
         let current = hashmap.get_or_create_array(&guard);
         let stale = BucketArray::<usize, usize, (), MAP>::alloc(BUCKET_LEN * 2, AtomicRaw::null());
         let async_guard = AsyncGuard::default();
@@ -996,9 +997,9 @@ mod hashmap {
         fn check<T, H, L: LruList, const TYPE: char>(table: &T)
         where
             T: HashTable<usize, usize, H, L, TYPE>,
-            H: std::hash::BuildHasher,
+            H: BuildHasher,
         {
-            let guard = crate::Guard::new();
+            let guard = Guard::new();
             drop(table.writer_async(0));
             drop(table.optional_writer_async(0));
             assert!(table.array(&guard).is_none());
@@ -1031,6 +1032,56 @@ mod hashmap {
     }
 
     #[test]
+    fn async_writer_cancellation() {
+        fn check<T, H, L: LruList, const TYPE: char>(table: &T)
+        where
+            T: HashTable<usize, usize, H, L, TYPE> + Send + Sync,
+            H: BuildHasher,
+        {
+            drop(table.writer_sync(0));
+            thread::scope(|s| {
+                let thread = (0..2)
+                    .map(|i| {
+                        s.spawn(move || {
+                            let mut optional = pin!(table.optional_writer_async(i));
+                            thread::yield_now();
+                            let mut context = Context::from_waker(noop_waker_ref());
+                            thread::yield_now();
+                            let _result = optional.as_mut().poll(&mut context);
+                            thread::yield_now();
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                {
+                    let guard = Guard::new();
+                    table.reserve_capacity(96);
+                    assert!(
+                        table
+                            .array(&Guard::new())
+                            .is_some_and(BucketArray::has_linked_array)
+                    );
+                    table.incremental_rehash_sync::<false>(table.array(&guard).unwrap(), &guard);
+                    guard.accelerate();
+                }
+
+                for _ in 0..16 {
+                    Guard::new().accelerate();
+                }
+                assert!(thread.into_iter().all(|t| t.join().is_ok()));
+            });
+        }
+
+        for _ in 0..8 {
+            let map = HashMap::<usize, usize>::default();
+            check::<_, _, (), MAP>(&map);
+            let index = HashIndex::<usize, usize>::default();
+            check::<_, _, (), INDEX>(&index);
+            let cache = HashCache::<usize, usize>::default();
+            check::<_, _, DoublyLinkedList, CACHE>(&cache);
+        }
+    }
+
+    #[test]
     fn async_future_sizes() {
         check_future_sizes::<_, _, (), MAP>(&HashMap::<usize, usize>::with_capacity(64));
         check_future_sizes::<_, _, (), INDEX>(&HashIndex::<usize, usize>::with_capacity(64));
@@ -1042,9 +1093,9 @@ mod hashmap {
     fn check_future_sizes<T, H, L: LruList, const TYPE: char>(table: &T)
     where
         T: HashTable<usize, usize, H, L, TYPE>,
-        H: std::hash::BuildHasher,
+        H: BuildHasher,
     {
-        let guard = crate::Guard::new();
+        let guard = Guard::new();
         let array = table.get_or_create_array(&guard);
         let async_guard = AsyncGuard::default();
         let bucket = array.bucket(0);
@@ -1168,47 +1219,47 @@ mod hashmap {
             (size_of_val(&hashset.iter_async(|_| true)), 376),
             (size_of_val(&hashset.retain_async(|_| true)), 448),
             (size_of_val(&hashset.clear_async()), 464),
-            (size_of_val(&treeindex_small.insert_async((), ())), 200),
-            (size_of_val(&treeindex_small.upsert_async((), ())), 200),
-            (size_of_val(&treeindex_small.remove_async(&())), 208),
+            (size_of_val(&treeindex_small.insert_async((), ())), 208),
+            (size_of_val(&treeindex_small.upsert_async((), ())), 208),
+            (size_of_val(&treeindex_small.remove_async(&())), 216),
             (
                 size_of_val(&treeindex_small.remove_if_async(&(), |()| true)),
-                208,
+                216,
             ),
             (
                 size_of_val(&treeindex_small.read_async(&(), |(), ()| {})),
-                208,
+                216,
             ),
             (
                 size_of_val(&treeindex_small.remove_range_async(()..())),
-                200,
+                208,
             ),
-            (size_of_val(&treeindex.insert_async(0, 0)), 216),
-            (size_of_val(&treeindex.upsert_async(0, 0)), 216),
-            (size_of_val(&treeindex.remove_async(&0)), 208),
-            (size_of_val(&treeindex.remove_if_async(&0, |_| true)), 208),
-            (size_of_val(&treeindex.read_async(&0, |_, _| {})), 208),
-            (size_of_val(&treeindex.remove_range_async(0u64..10)), 216),
+            (size_of_val(&treeindex.insert_async(0, 0)), 224),
+            (size_of_val(&treeindex.upsert_async(0, 0)), 224),
+            (size_of_val(&treeindex.remove_async(&0)), 216),
+            (size_of_val(&treeindex.remove_if_async(&0, |_| true)), 216),
+            (size_of_val(&treeindex.read_async(&0, |_, _| {})), 216),
+            (size_of_val(&treeindex.remove_range_async(0u64..10)), 224),
             (
                 size_of_val(&treeindex_large.insert_async(vec![], [0; 32])),
-                480,
+                488,
             ),
             (
                 size_of_val(&treeindex_large.upsert_async(vec![], [0; 32])),
-                480,
+                488,
             ),
-            (size_of_val(&treeindex_large.remove_async(&vec![])), 208),
+            (size_of_val(&treeindex_large.remove_async(&vec![])), 216),
             (
                 size_of_val(&treeindex_large.remove_if_async(&vec![], |_| true)),
-                208,
+                216,
             ),
             (
                 size_of_val(&treeindex_large.read_async(&vec![], |_, _| {})),
-                208,
+                216,
             ),
             (
                 size_of_val(&treeindex_large.remove_range_async(vec![]..vec![1])),
-                248,
+                256,
             ),
         ]
         .into_iter()
@@ -1289,7 +1340,7 @@ mod hashmap {
         fn check<T, H, L, F, const TYPE: char>(table: &T, insert: impl Fn(Key, Value) -> F)
         where
             T: HashTable<Key, Value, H, L, TYPE>,
-            H: std::hash::BuildHasher,
+            H: BuildHasher,
             L: crate::hash_table::bucket::LruList,
             F: Future,
         {
@@ -1298,7 +1349,7 @@ mod hashmap {
             let values = Arc::new(AtomicUsize::new(0));
             let key = || Key(hashes.clone(), keys.clone());
             let value = || Value(values.clone());
-            let guard = crate::Guard::new();
+            let guard = Guard::new();
             let array = table.get_or_create_array(&guard);
             let hash = table.hash(&key());
             hashes.store(0, Relaxed);
@@ -1330,7 +1381,7 @@ mod hashmap {
             let panic = insert(key(), value());
             assert!(
                 catch_unwind(AssertUnwindSafe(|| {
-                    let mut panic = Box::pin(panic);
+                    let mut panic = pin!(panic);
                     panic.as_mut().poll(&mut cx)
                 }))
                 .is_err()

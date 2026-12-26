@@ -886,8 +886,8 @@ where
         // The unbounded node is replaced with the maximum key node if retired.
         let unbounded_ptr = self.unbounded_child.load(Acquire, guard);
         let fully_empty = if let Some(unbounded) = deref_unchecked(unbounded_ptr) {
-            if unbounded.is_retired() {
-                if let Some((max_key_child, pos)) = max_key_entry {
+            unbounded.is_retired()
+                && if let Some((max_key_child, pos)) = max_key_entry {
                     self.unbounded_child
                         .store(max_key_child.load(Acquire, guard), Release);
                     retire::<K, _>(unbounded_ptr, private_collector, guard);
@@ -900,9 +900,6 @@ where
                     retire::<K, _>(unbounded_ptr, private_collector, guard);
                     true
                 }
-            } else {
-                false
-            }
         } else {
             true
         };

@@ -1848,8 +1848,9 @@ mod tests {
     static_assertions::assert_eq_size!(Bucket<String, String, (), MAP>, [u8; BUCKET_LEN * 2]);
     #[cfg(not(miri))]
     static_assertions::assert_eq_size!(Bucket<String, String, (), INDEX>, [u8; BUCKET_LEN * 2]);
-    #[cfg(not(miri))]
-    static_assertions::assert_eq_size!(Metadata<String, String, BUCKET_LEN>, [u8; BUCKET_LEN + 8 + size_of::<usize>()]);
+    static_assertions::assert_eq_size!(
+        Metadata<String, String, BUCKET_LEN>,
+        [u8; BUCKET_LEN + 8 + size_of::<usize>()]);
     #[cfg(not(miri))]
     static_assertions::assert_eq_size!(Metadata<String, String, LINKED_BUCKET_LEN>, [u8; LINKED_BUCKET_LEN + 8 + size_of::<usize>()]);
     #[cfg(not(miri))]
