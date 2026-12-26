@@ -11,7 +11,7 @@ use sdd::{AtomicRaw, Epoch, Owned, RawPtr, Tag};
 
 use crate::data_block::DataBlock;
 use crate::utils::{
-    AsyncGuard, deref_unchecked, fake_ref, get_owned, into_non_null, likely, map_future,
+    AsyncGuard, deref_unchecked, fake_ref, get_owned, into_non_null, likely, map_future_protected,
 };
 use crate::{Equivalent, Guard};
 
@@ -985,7 +985,7 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
         bucket: &'g Bucket<K, V, L, TYPE>,
         async_guard: &'g AsyncGuard,
     ) -> impl Future<Output = Option<Writer<K, V, L, TYPE>>> {
-        map_future(
+        map_future_protected(
             bucket.rw_lock.lock_async_with(|| async_guard.reset()),
             move |acquired| {
                 if likely(acquired) {
@@ -1115,7 +1115,7 @@ impl<'g, K, V, L: LruList, const TYPE: char> Reader<K, V, L, TYPE> {
         bucket: &'g Bucket<K, V, L, TYPE>,
         async_guard: &AsyncGuard,
     ) -> impl Future<Output = Option<Reader<K, V, L, TYPE>>> {
-        map_future(
+        map_future_protected(
             bucket.rw_lock.share_async_with(|| async_guard.reset()),
             move |acquired| {
                 if likely(acquired) {
