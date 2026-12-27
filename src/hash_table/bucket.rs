@@ -1961,7 +1961,6 @@ mod tests {
         }
     }
 
-    #[cfg_attr(miri, ignore)] // TODO Fix me.
     #[test]
     fn bucket_lock_cancellation() {
         #[derive(Clone, Copy)]

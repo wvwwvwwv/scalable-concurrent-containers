@@ -79,11 +79,7 @@ pub(crate) fn map_future<F: Future, M: FnOnce(F::Output) -> R, R>(
     }
 }
 
-/// Identical to [`map_future`], except that it further allows the [`Future`] to access retired
-/// values when it is cancelled.
-///
-/// It is specifically needed for hash containers where a cancelled [`Future`] may access locks in
-/// a retired bucket array.
+/// [`map_future`] with further epoch protection during [`Future`] cancellation.
 #[inline]
 pub(crate) fn map_future_protected<F: Future, M: FnOnce(F::Output) -> R, R>(
     future: F,
@@ -98,17 +94,17 @@ pub(crate) fn map_future_protected<F: Future, M: FnOnce(F::Output) -> R, R>(
         #[cold]
         #[inline(never)]
         fn protected_drop(&mut self) {
-            // The guard protects against the following data race.
+            // The `Guard`, for example, prevents the following data race.
             //
             // - T2: `Lock::lock_async` -> wait.
             // - T1: `Bucket::kill` -> `Lock::poison_lock`.
             // - T2: cancelled.
-            // - T1: In `Lock::poison_lock` -> drain the wait queue.
-            // - T2: result not materialized -> try to scan the wait queue.
-            // - T1: advance the global epoch two more times and deallocate the bucket array.
-            // - T2: use-after-free.
+            // - T1: `Lock::poison_lock` -> drain the wait queue.
+            // - T2: `try_consume_result` -> `force_remove_wait_queue_entry`.
+            // - T1: observed multiple global epoch changes, thus free the bucket array.
+            // - T2: `force_remove_wait_queue_entry` -> use-after-free.
             //
-            // In the above scenario, the guard is instantiated before checking the result,
+            // In the above scenario, the `Guard` is instantiated before `try_consume_result`,
             // effectively preventing T1 from deallocating the bucket array.
             let _guard = Guard::new();
             unsafe {
@@ -120,7 +116,11 @@ pub(crate) fn map_future_protected<F: Future, M: FnOnce(F::Output) -> R, R>(
     impl<F, M> Drop for MapFuture<F, M> {
         #[inline]
         fn drop(&mut self) {
-            if self.mapper.is_some() {
+            if likely(self.mapper.is_none()) {
+                unsafe {
+                    ManuallyDrop::drop(&mut self.future);
+                }
+            } else {
                 self.protected_drop();
             }
         }
@@ -404,6 +404,14 @@ impl AsyncPager {
         let mut pinned_pager = unsafe { Pin::new_unchecked(&mut this.get_unchecked_mut().pager) };
         let _result = pinned_pager.poll_async().await;
     }
+
+    #[cold]
+    #[inline(never)]
+    fn protected_drop(mut pinned_pager: Pin<&mut Pager<'static, Lock>>) {
+        // Pin the lock in memory.
+        let _guard = Guard::new();
+        pinned_pager.set(Pager::default());
+    }
 }
 
 impl Default for AsyncPager {
@@ -412,6 +420,17 @@ impl Default for AsyncPager {
         Self {
             pager: unsafe { transmute::<Pager<'_, Lock>, Pager<'static, Lock>>(Pager::default()) },
         }
+    }
+}
+
+impl Drop for AsyncPager {
+    #[inline]
+    fn drop(&mut self) {
+        let mut pinned_pager = unsafe { Pin::new_unchecked(&mut self.pager) };
+        if likely(!pinned_pager.is_registered()) {
+            return;
+        }
+        Self::protected_drop(pinned_pager);
     }
 }
 
@@ -470,9 +489,21 @@ impl LockPager for () {
     }
 }
 
+#[cfg(not(feature = "loom"))]
 #[cfg(test)]
 mod tests {
-    use super::is_known_immutable;
+    use std::{
+        pin::pin,
+        ptr::NonNull,
+        sync::{Arc, Barrier},
+        task::Context,
+        thread,
+    };
+
+    use futures::task::noop_waker_ref;
+    use sdd::{Guard, Owned};
+
+    use super::*;
 
     #[test]
     fn known_immutable() {
@@ -534,5 +565,45 @@ mod tests {
         assert!(!is_known_immutable::<std::cell::Cell<u32>>());
         assert!(!is_known_immutable::<std::sync::atomic::AtomicUsize>());
         assert!(!is_known_immutable::<&std::sync::atomic::AtomicUsize>());
+    }
+
+    #[test]
+    fn async_pager_lock_cancellation() {
+        #[derive(Clone, Copy)]
+        struct SendPtr(NonNull<Lock>);
+        unsafe impl Send for SendPtr {}
+
+        let num_iter = if cfg!(miri) { 4 } else { 16 };
+        for _ in 0..num_iter {
+            let num_threads = if cfg!(miri) { 4 } else { 16 };
+            let lock = Owned::new(Lock::new());
+            assert!(lock.lock_sync());
+            let barrier = Arc::new(Barrier::new(num_threads + 1));
+            let bucket_ptr = SendPtr(into_non_null(&*lock));
+            let threads = (0..num_threads)
+                .map(|_| {
+                    let barrier_clone = barrier.clone();
+                    thread::spawn(move || {
+                        let lock_ptr = bucket_ptr;
+                        let mut async_pager = pin!(AsyncPager::default());
+                        assert!(!async_pager.try_wait::<false>(unsafe { lock_ptr.0.as_ref() }));
+                        let mut context = Context::from_waker(noop_waker_ref());
+                        let mut pinned = pin!(async_pager.wait());
+                        assert!(pinned.as_mut().poll(&mut context).is_pending());
+                        barrier_clone.wait();
+                    })
+                })
+                .collect::<Vec<_>>();
+
+            barrier.wait();
+            assert!(lock.release_lock());
+            drop(lock);
+
+            for _ in 0..16 {
+                Guard::new().accelerate();
+            }
+
+            assert!(threads.into_iter().all(|t| t.join().is_ok()));
+        }
     }
 }

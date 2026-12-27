@@ -515,12 +515,12 @@ impl<K, V> Array<K, V> {
     /// instance, when a writer is splitting a node where a reader tries to read an entry in the
     /// affected key range.
     ///
-    ///  - Writer: start to insert an intermediate low key leaf.
-    ///  - Reader: read the metadata that does not contain the intermediate low key leaf.
-    ///  - Writer: insert the intermediate low key leaf.
-    ///  - Writer: replace the high key leaf pointer.
-    ///  - Reader: read the new high key leaf pointer.
-    ///  - Reader: *cannot read keys in the intermediate low key leaf*.
+    /// - Writer: start to insert an intermediate low key leaf.
+    /// - Reader: read the metadata that does not contain the intermediate low key leaf.
+    /// - Writer: insert the intermediate low key leaf.
+    /// - Writer: replace the high key leaf pointer.
+    /// - Reader: read the new high key leaf pointer.
+    /// - Reader: *cannot read keys in the intermediate low key leaf*.
     ///
     /// This kind of data race can be resolved by the reader validating the metadata after reading
     /// the pointer.
@@ -1237,9 +1237,10 @@ impl<'l, K, V> Iter<'l, K, V> {
             self.array_iter = ArrayIter::with_metadata(metadata);
 
             // Data race resolution:
-            //  - T1:                remove(L1) -> range(L0) ->              traverse(L1)
-            //  - T2: unlink(L0) ->                             delete(L0)
-            //  - T3:                                                        insertSmall(L1)
+            //
+            // - T1:                remove(L1) -> range(L0) ->              traverse(L1)
+            // - T2: unlink(L0) ->                             delete(L0)
+            // - T3:                                                        insertSmall(L1)
             //
             // T1 must not see T3's insertion while it still needs to observe its own deletion.
             // Therefore, keys that are smaller than the max key in the current leaf should be
