@@ -653,6 +653,7 @@ where
         }
 
         // Data race with iterators if the following code is executed without new leaves locked.
+        //
         // - T1 and T2 both observe, L1 -> L2.
         // - T2 splits L1 into L1_1 and L1_2: L1_1 <-> L1_2 (not reachable via tree) <-> L2.
         // - T1 splits L2 into L2_1 and L2_2: L1_1 <-> L1_2 <-> L2_1 <-> L2_2.

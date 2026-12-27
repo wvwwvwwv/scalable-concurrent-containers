@@ -3,7 +3,7 @@ use std::cell::UnsafeCell;
 use std::future::Future;
 use std::hint::unreachable_unchecked;
 use std::marker::PhantomData;
-use std::mem::{needs_drop, transmute};
+use std::mem::{ManuallyDrop, needs_drop, transmute};
 use std::pin::{Pin, pin};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering;
@@ -25,41 +25,6 @@ pub(crate) struct AsyncGuard {
     guard: UnsafeCell<Option<Guard>>,
 }
 
-/// Maps a future's output without a second async frame holding its initial arguments.
-#[inline]
-pub(crate) fn map_future<F: Future, M: FnOnce(F::Output) -> R, R>(
-    future: F,
-    mapper: M,
-) -> impl Future<Output = R> {
-    MapFuture {
-        future,
-        mapper: Some(mapper),
-    }
-}
-
-struct MapFuture<F, M> {
-    future: F,
-    mapper: Option<M>,
-}
-
-impl<F: Future, M: FnOnce(F::Output) -> R, R> Future for MapFuture<F, M> {
-    type Output = R;
-
-    #[inline]
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
-        let this = unsafe { self.get_unchecked_mut() };
-        let future = unsafe { Pin::new_unchecked(&mut this.future) };
-        match future.poll(cx) {
-            Poll::Ready(output) => {
-                Poll::Ready(this.mapper.take().expect("future already completed")(
-                    output,
-                ))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
 pub(crate) struct AsyncPager {
     /// Allows the user to await the lock anywhere in the code.
     pager: Pager<'static, Lock>,
@@ -77,6 +42,112 @@ pub(crate) trait LockPager {
     /// Tries to acquire the [`Lock`] synchronously, or registers the [`Pager`] in the [`Lock`] and
     /// returns an error.
     fn try_acquire<const READ: bool>(&mut self, lock: &Lock) -> Result<bool, ()>;
+}
+
+/// Maps a future's output without a second async frame holding its initial arguments.
+#[inline]
+pub(crate) fn map_future<F: Future, M: FnOnce(F::Output) -> R, R>(
+    future: F,
+    mapper: M,
+) -> impl Future<Output = R> {
+    struct MapFuture<F, M> {
+        future: F,
+        mapper: Option<M>,
+    }
+
+    impl<F: Future, M: FnOnce(F::Output) -> R, R> Future for MapFuture<F, M> {
+        type Output = R;
+
+        #[inline]
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
+            let this = unsafe { self.get_unchecked_mut() };
+            let future = unsafe { Pin::new_unchecked(&mut this.future) };
+            match future.poll(cx) {
+                Poll::Ready(output) => {
+                    Poll::Ready(this.mapper.take().expect("future already completed")(
+                        output,
+                    ))
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+
+    MapFuture {
+        future,
+        mapper: Some(mapper),
+    }
+}
+
+/// [`map_future`] with further epoch protection during [`Future`] cancellation.
+#[inline]
+pub(crate) fn map_future_protected<F: Future, M: FnOnce(F::Output) -> R, R>(
+    future: F,
+    mapper: M,
+) -> impl Future<Output = R> {
+    struct MapFuture<F, M> {
+        future: ManuallyDrop<F>,
+        mapper: Option<M>,
+    }
+
+    impl<F, M> MapFuture<F, M> {
+        #[cold]
+        #[inline(never)]
+        fn protected_drop(&mut self) {
+            // The `Guard`, for example, prevents the following data race.
+            //
+            // - T2: `Lock::lock_async` -> wait.
+            // - T1: `Bucket::kill` -> `Lock::poison_lock`.
+            // - T2: cancelled.
+            // - T1: `Lock::poison_lock` -> drain the wait queue.
+            // - T2: `try_consume_result` -> `force_remove_wait_queue_entry`.
+            // - T1: observed multiple global epoch changes, thus free the bucket array.
+            // - T2: `force_remove_wait_queue_entry` -> use-after-free.
+            //
+            // In the above scenario, the `Guard` is instantiated before `try_consume_result`,
+            // effectively preventing T1 from deallocating the bucket array.
+            let _guard = Guard::new();
+            unsafe {
+                ManuallyDrop::drop(&mut self.future);
+            }
+        }
+    }
+
+    impl<F, M> Drop for MapFuture<F, M> {
+        #[inline]
+        fn drop(&mut self) {
+            if likely(self.mapper.is_none()) {
+                unsafe {
+                    ManuallyDrop::drop(&mut self.future);
+                }
+            } else {
+                self.protected_drop();
+            }
+        }
+    }
+
+    impl<F: Future, M: FnOnce(F::Output) -> R, R> Future for MapFuture<F, M> {
+        type Output = R;
+
+        #[inline]
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
+            let this = unsafe { self.get_unchecked_mut() };
+            let future = unsafe { Pin::new_unchecked(&mut *this.future) };
+            match future.poll(cx) {
+                Poll::Ready(output) => {
+                    Poll::Ready(this.mapper.take().expect("future already completed")(
+                        output,
+                    ))
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+
+    MapFuture {
+        future: ManuallyDrop::new(future),
+        mapper: Some(mapper),
+    }
 }
 
 /// Dereferences a pointer without checking the tag bits.
@@ -97,40 +168,40 @@ pub(crate) const fn snapshot<T>(v: &T) -> T {
     unsafe { ptr::from_ref(v).read() }
 }
 
-/// Returns a lifetime-erased [`TypeId`]
-///
-/// The code was copied from the [`typeid`](https://crates.io/crates/typeid) crate.
-#[allow(clippy::inline_always)]
-#[inline(always)]
-fn type_id<T: ?Sized>() -> TypeId {
-    trait NonStaticAny {
-        /// Returns a [`TypeId`].
-        fn type_id(&self) -> TypeId
-        where
-            Self: 'static;
-    }
-
-    impl<T: ?Sized> NonStaticAny for PhantomData<T> {
-        /// Returns the [`TypeId`] of `T`.
-        #[inline(always)]
-        fn type_id(&self) -> TypeId
-        where
-            Self: 'static,
-        {
-            TypeId::of::<T>()
-        }
-    }
-
-    let phantom_data = PhantomData::<T>;
-    NonStaticAny::type_id(unsafe {
-        // Erase the lifetime.
-        transmute::<&dyn NonStaticAny, &(dyn NonStaticAny + 'static)>(&phantom_data)
-    })
-}
-
 /// Returns `true` for explicitly recognized types in [`std`] without interior mutability.
 #[inline]
 pub(crate) fn is_known_immutable<T: ?Sized>() -> bool {
+    /// Returns a lifetime-erased [`TypeId`]
+    ///
+    /// The code was copied from the [`typeid`](https://crates.io/crates/typeid) crate.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn type_id<T: ?Sized>() -> TypeId {
+        trait NonStaticAny {
+            /// Returns a [`TypeId`].
+            fn type_id(&self) -> TypeId
+            where
+                Self: 'static;
+        }
+
+        impl<T: ?Sized> NonStaticAny for PhantomData<T> {
+            /// Returns the [`TypeId`] of `T`.
+            #[inline(always)]
+            fn type_id(&self) -> TypeId
+            where
+                Self: 'static,
+            {
+                TypeId::of::<T>()
+            }
+        }
+
+        let phantom_data = PhantomData::<T>;
+        NonStaticAny::type_id(unsafe {
+            // Erase the lifetime.
+            transmute::<&dyn NonStaticAny, &(dyn NonStaticAny + 'static)>(&phantom_data)
+        })
+    }
+
     let id = type_id::<T>();
     id == TypeId::of::<()>()
         || id == TypeId::of::<i8>()
@@ -231,18 +302,18 @@ pub(crate) const fn fake_ref<'l, T, U>(v: &T) -> &'l U {
 
 /// Turns a reference into a [`NonNull`] pointer.
 #[inline]
-pub const fn into_non_null<T: Sized>(t: &T) -> NonNull<T> {
+pub(crate) const fn into_non_null<T: Sized>(t: &T) -> NonNull<T> {
     unsafe { NonNull::new_unchecked(ptr::from_ref(t).cast_mut()) }
 }
 
 /// Hint indicating that the code path is cold.
 #[cold]
-pub const fn cold_path() {}
+pub(crate) const fn cold_path() {}
 
 /// Hint indicating that the condition is likely to be true.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub const fn likely(cond: bool) -> bool {
+pub(crate) const fn likely(cond: bool) -> bool {
     if cond {
         true
     } else {
@@ -333,6 +404,14 @@ impl AsyncPager {
         let mut pinned_pager = unsafe { Pin::new_unchecked(&mut this.get_unchecked_mut().pager) };
         let _result = pinned_pager.poll_async().await;
     }
+
+    #[cold]
+    #[inline(never)]
+    fn protected_drop(mut pinned_pager: Pin<&mut Pager<'static, Lock>>) {
+        // Pin the lock in memory.
+        let _guard = Guard::new();
+        pinned_pager.set(Pager::default());
+    }
 }
 
 impl Default for AsyncPager {
@@ -341,6 +420,17 @@ impl Default for AsyncPager {
         Self {
             pager: unsafe { transmute::<Pager<'_, Lock>, Pager<'static, Lock>>(Pager::default()) },
         }
+    }
+}
+
+impl Drop for AsyncPager {
+    #[inline]
+    fn drop(&mut self) {
+        let mut pinned_pager = unsafe { Pin::new_unchecked(&mut self.pager) };
+        if likely(!pinned_pager.is_registered()) {
+            return;
+        }
+        Self::protected_drop(pinned_pager);
     }
 }
 
@@ -399,9 +489,21 @@ impl LockPager for () {
     }
 }
 
+#[cfg(not(feature = "loom"))]
 #[cfg(test)]
 mod tests {
-    use super::is_known_immutable;
+    use std::{
+        pin::pin,
+        ptr::NonNull,
+        sync::{Arc, Barrier},
+        task::Context,
+        thread,
+    };
+
+    use futures::task::noop_waker_ref;
+    use sdd::{Guard, Owned};
+
+    use super::*;
 
     #[test]
     fn known_immutable() {
@@ -463,5 +565,45 @@ mod tests {
         assert!(!is_known_immutable::<std::cell::Cell<u32>>());
         assert!(!is_known_immutable::<std::sync::atomic::AtomicUsize>());
         assert!(!is_known_immutable::<&std::sync::atomic::AtomicUsize>());
+    }
+
+    #[test]
+    fn async_pager_lock_cancellation() {
+        #[derive(Clone, Copy)]
+        struct SendPtr(NonNull<Lock>);
+        unsafe impl Send for SendPtr {}
+
+        let num_iter = if cfg!(miri) { 4 } else { 16 };
+        for _ in 0..num_iter {
+            let num_threads = if cfg!(miri) { 4 } else { 16 };
+            let lock = Owned::new(Lock::new());
+            assert!(lock.lock_sync());
+            let barrier = Arc::new(Barrier::new(num_threads + 1));
+            let bucket_ptr = SendPtr(into_non_null(&*lock));
+            let threads = (0..num_threads)
+                .map(|_| {
+                    let barrier_clone = barrier.clone();
+                    thread::spawn(move || {
+                        let lock_ptr = bucket_ptr;
+                        let mut async_pager = pin!(AsyncPager::default());
+                        assert!(!async_pager.try_wait::<false>(unsafe { lock_ptr.0.as_ref() }));
+                        let mut context = Context::from_waker(noop_waker_ref());
+                        let mut pinned = pin!(async_pager.wait());
+                        assert!(pinned.as_mut().poll(&mut context).is_pending());
+                        barrier_clone.wait();
+                    })
+                })
+                .collect::<Vec<_>>();
+
+            barrier.wait();
+            assert!(lock.release_lock());
+            drop(lock);
+
+            for _ in 0..16 {
+                Guard::new().accelerate();
+            }
+
+            assert!(threads.into_iter().all(|t| t.join().is_ok()));
+        }
     }
 }
