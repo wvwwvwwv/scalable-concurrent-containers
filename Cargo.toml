@@ -19,7 +19,7 @@ members = [".", "extended_benches"]
 equivalent = { version = "1.0", optional = true }
 loom = { version = "0.7", optional = true, features = ["checkpoint"] }
 saa = "5.6"
-sdd = "4.10"
+sdd = "4.11"
 serde = { version = "1.0", optional = true }
 
 [features]

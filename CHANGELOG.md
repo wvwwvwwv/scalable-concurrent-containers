@@ -3,6 +3,10 @@
 
 ## Version 3
 
+## 3.9.9
+
+* Fix a rare use-after-free problem when a `Future` is cancelled: [`#239`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/239).
+
 ## 3.9.8
 
 * Fix `FusedIterator` implementations of `hash_index::Iter`, `tree_index::Iter`, and `tree_index::Range`.
