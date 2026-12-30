@@ -4830,6 +4830,35 @@ mod treeindex {
     }
 
     #[test]
+    fn remove_range_async_cancelled() {
+        let num_keys = if cfg!(miri) { 1024 } else { 16384 };
+        let range = num_keys / 4..num_keys / 4 * 3;
+        let tree = (0..num_keys)
+            .map(|k| (k, AtomicUsize::new(k)))
+            .collect::<TreeIndex<_, _>>();
+
+        // `read_sync` holds the lock on the leaf node that contains the end of the range.
+        tree.read_sync(&range.end, |_, _| {
+            let future = tree.remove_range_async(range.clone());
+            assert!(future.now_or_never().is_none());
+        });
+
+        // Every key in the linked list of leaves must be reachable through the tree.
+        let guard = Guard::new();
+        assert!(tree.iter(&guard).all(|(k, _)| tree.contains(k)));
+        assert!(
+            (0..range.start)
+                .chain(range.end..num_keys)
+                .all(|k| tree.contains(&k))
+        );
+
+        // Retire the leaf node that contains the start of the range before the next attempt.
+        assert!((0..range.start).all(|k| tree.remove_sync(&k)));
+        tree.remove_range_sync(range.clone());
+        assert!(tree.iter(&guard).map(|(k, _)| *k).eq(range.end..num_keys));
+    }
+
+    #[test]
     fn insert_peek_iter_sync() {
         let range = if cfg!(miri) { 64 } else { 4096 };
         let num_threads = if cfg!(miri) { 2 } else { 16 };
@@ -4972,6 +5001,22 @@ mod treeindex {
         stopped.store(true, Release);
         for thread in threads {
             assert!(thread.join().is_ok());
+        }
+    }
+
+    #[test]
+    fn remove_range_contains_sync() {
+        let num_keys = if cfg!(miri) { 512 } else { 8192 };
+        let range = num_keys / 8..num_keys / 8 * 7;
+        for _ in 0..if cfg!(miri) { 1 } else { 256 } {
+            let tree = (0..num_keys).map(|k| (k, k)).collect::<TreeIndex<_, _>>();
+            thread::scope(|scope| {
+                let remover = scope.spawn(|| tree.remove_range_sync(range.clone()));
+                while !remover.is_finished() {
+                    assert!(tree.contains(&(range.start - 1)));
+                    assert!(tree.contains(&range.end));
+                }
+            });
         }
     }
 

@@ -614,8 +614,8 @@ where
 
     /// Removes keys in the specified range.
     ///
-    /// Removes internal nodes fully contained in the specified range first, then removes the
-    /// remaining entries individually.
+    /// Removes the entries at both ends of the specified range individually, then the nodes that
+    /// are fully contained in the range.
     ///
     /// # Note
     ///
@@ -666,6 +666,7 @@ where
                             start_unbounded,
                             None,
                             None,
+                            &|| (),
                             &self.private_collector,
                             &mut pinned_pager,
                             &guard,
@@ -686,7 +687,7 @@ where
                             Node::cleanup_root(
                                 &self.root,
                                 &self.private_collector,
-                                &mut (),
+                                &mut pinned_pager,
                                 &guard,
                             );
                         }
@@ -702,8 +703,8 @@ where
 
     /// Removes keys in the specified range.
     ///
-    /// Removes internal nodes fully contained in the specified range first, then removes the
-    /// remaining entries individually.
+    /// Removes the entries at both ends of the specified range individually, then the nodes that
+    /// are fully contained in the range.
     ///
     /// # Note
     ///
@@ -743,6 +744,7 @@ where
                 start_unbounded,
                 None,
                 None,
+                &|| (),
                 &self.private_collector,
                 &mut (),
                 &guard,

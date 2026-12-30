@@ -409,6 +409,7 @@ where
         start_unbounded: bool,
         valid_lower_max_leaf: Option<&'g Leaf<K, V>>,
         valid_upper_min_node: Option<&'g Node<K, V>>,
+        detach_parents: &dyn Fn(),
         private_collector: &PrivateCollector,
         pager: &mut P,
         guard: &'g Guard,
@@ -435,6 +436,7 @@ where
         let mut num_children = 1;
         let mut lower_border = None;
         let mut upper_border = None;
+        let mut contained = 0_u32;
 
         for pos in ArrayIter::new(&self.children) {
             let key = self.children.key(pos);
@@ -450,22 +452,12 @@ where
                     lower_border.replace((Some(pos), node));
                 }
                 RemoveRangeState::FullyContained => {
-                    // There can be another thread inserting keys into the node, and this may
-                    // render those concurrent operations completely ineffective.
-                    self.children
-                        .remove_unchecked(self.children.metadata(), pos);
-                    let node_ptr = node.load(Acquire, guard);
-                    node.store(RawPtr::null(), Release);
-                    retire::<(K, V), _>(node_ptr, private_collector, guard);
+                    contained |= 1 << pos;
                 }
                 RemoveRangeState::MaybeAbove => {
                     if valid_upper_min_node.is_some() {
                         // `valid_upper_min_node` is not in this subtree.
-                        self.children
-                            .remove_unchecked(self.children.metadata(), pos);
-                        let node_ptr = node.load(Acquire, guard);
-                        node.store(RawPtr::null(), Release);
-                        retire::<(K, V), _>(node_ptr, private_collector, guard);
+                        contained |= 1 << pos;
                     } else {
                         num_children += 1;
                         upper_border.replace(node);
@@ -500,6 +492,36 @@ where
             }
         }
 
+        // Detach the nodes in the range when all the locks are held: until then, the operation may
+        // be retried or cancelled. Do it before the leaves on both sides are connected: the leaves
+        // in between must not be reachable through the tree afterwards.
+        let detach = || {
+            detach_parents();
+            for pos in ArrayIter::new(&self.children) {
+                if contained & (1 << pos) != 0 {
+                    // There can be another thread inserting keys into the node, and this may render
+                    // those concurrent operations completely ineffective.
+                    self.children
+                        .remove_unchecked(self.children.metadata(), pos);
+                    let node = self.children.val(pos);
+                    let node_ptr = node.load(Acquire, guard);
+                    node.store(RawPtr::null(), Release);
+                    retire::<(K, V), _>(node_ptr, private_collector, guard);
+                }
+            }
+            if let (Some(_), Some((Some(pos), lower_node))) = (valid_upper_min_node, lower_border) {
+                // `lower_node` replaces the unbounded child before its key is removed, because keys
+                // below the range must be reachable all the time.
+                let retired = self.unbounded_child.load(Acquire, guard);
+                self.unbounded_child
+                    .store(lower_node.load(Acquire, guard), Release);
+                self.children
+                    .remove_unchecked(self.children.metadata(), pos);
+                lower_node.store(RawPtr::null(), Release);
+                retire::<(K, V), _>(retired, private_collector, guard);
+            }
+        };
+
         if let Some(lower_leaf) = valid_lower_max_leaf {
             // It is currently in the middle of a recursive call: pass `lower_leaf` to connect leaves.
             debug_assert!(start_unbounded && lower_border.is_none() && upper_border.is_some());
@@ -511,6 +533,7 @@ where
                     true,
                     Some(lower_leaf),
                     None,
+                    &detach,
                     private_collector,
                     pager,
                     guard,
@@ -520,21 +543,15 @@ where
             // Pass `upper_node` to the lower leaf to connect leaves, so that this method can be
             // recursively invoked on `upper_node`.
             debug_assert!(lower_border.is_some());
-            if let Some((Some(pos), lower_node)) = lower_border {
-                self.children
-                    .remove_unchecked(self.children.metadata(), pos);
-                let retired = self.unbounded_child.load(Acquire, guard);
-                self.unbounded_child
-                    .store(lower_node.load(Acquire, guard), Release);
-                lower_node.store(RawPtr::null(), Release);
-                retire::<(K, V), _>(retired, private_collector, guard);
-            }
-            if let Some(lower_node) = deref_unchecked(self.unbounded_child.load(Acquire, guard)) {
+            if let Some(lower_node) =
+                lower_border.and_then(|n| deref_unchecked(n.1.load(Acquire, guard)))
+            {
                 lower_node.remove_range(
                     range,
                     start_unbounded,
                     None,
                     Some(upper_node),
+                    &detach,
                     private_collector,
                     pager,
                     guard,
@@ -551,6 +568,7 @@ where
                         start_unbounded,
                         None,
                         None,
+                        &detach,
                         private_collector,
                         pager,
                         guard,
@@ -563,6 +581,7 @@ where
                         start_unbounded,
                         None,
                         Some(upper_node),
+                        &detach,
                         private_collector,
                         pager,
                         guard,

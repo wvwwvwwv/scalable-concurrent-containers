@@ -456,6 +456,7 @@ where
         start_unbounded: bool,
         valid_lower_max_leaf: Option<&'g Leaf<K, V>>,
         valid_upper_min_node: Option<&'g Node<K, V>>,
+        detach_parents: &dyn Fn(),
         private_collector: &PrivateCollector,
         pager: &mut P,
         guard: &'g Guard,
@@ -526,6 +527,7 @@ where
             let min_max = min_max_leaf
                 .unwrap_or(&self.unbounded_child)
                 .load(Acquire, guard);
+            detach_parents();
             Leaf::<K, V>::splice_link(Some(valid_lower_max_leaf), deref_unchecked(min_max), guard);
         } else if let Some(valid_upper_min_node) = valid_upper_min_node {
             // Connect the unbounded child with the minimum valid leaf in the node.
@@ -534,6 +536,7 @@ where
                 true,
                 deref_unchecked(self.unbounded_child.load(Acquire, guard)),
                 None,
+                detach_parents,
                 private_collector,
                 pager,
                 guard,
@@ -543,6 +546,7 @@ where
             let min_max = min_max_leaf
                 .unwrap_or(&self.unbounded_child)
                 .load(Acquire, guard);
+            detach_parents();
             Leaf::<K, V>::splice_link(None, deref_unchecked(min_max), guard);
         }
 
