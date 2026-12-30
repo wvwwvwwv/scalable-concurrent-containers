@@ -218,17 +218,16 @@ impl<K, V> Leaf<K, V> {
 
         // Check consistency before modifying the linked list, because this leaf may have been
         // deleted by `remove_range` operations and `prev` and `next` may have connected to other
-        // leaves.
-        if prev.is_none_or(|p| ptr::eq(p.next.load(Relaxed), self))
-            && next.is_none_or(|n| ptr::eq(n.prev.load(Relaxed), self))
-        {
-            f(
-                prev.map(|p| &p.next),
-                next.map(|n| &n.prev),
-                prev_ptr,
-                next_ptr,
-            );
-        }
+        // leaves. New leaves have to point to `prev` and `next` even then: iterators may still
+        // reach them through the retired leaf node.
+        f(
+            prev.map(|p| &p.next)
+                .filter(|p| ptr::eq(p.load(Relaxed), self)),
+            next.map(|n| &n.prev)
+                .filter(|n| ptr::eq(n.load(Relaxed), self)),
+            prev_ptr,
+            next_ptr,
+        );
 
         if let Some(prev_link) = prev {
             let released = prev_link.lock.release_lock();

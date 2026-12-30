@@ -3694,6 +3694,7 @@ mod hashcache {
 
 mod treeindex {
     use std::borrow::Borrow;
+    use std::cell::RefCell;
     use std::cmp::Ordering;
     use std::collections::BTreeSet;
     use std::iter::empty;
@@ -3705,6 +3706,7 @@ mod treeindex {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
+    use futures::FutureExt;
     use futures::future::join_all;
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
@@ -3975,6 +3977,69 @@ mod treeindex {
                 }
                 let drops: Vec<_> = DROPS.iter().map(|count| count.load(Relaxed)).collect();
                 assert_eq!(drops, vec![1; LEAF_LEN + 2]);
+            }
+        }
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn split_leaf_in_removed_range() {
+        type Hook = Option<(usize, Box<dyn FnOnce()>)>;
+        thread_local!(static HOOK: RefCell<Hook> = const { RefCell::new(None) });
+
+        #[derive(Clone, Eq, PartialEq)]
+        struct Key(usize);
+        impl PartialOrd for Key {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+        impl Ord for Key {
+            fn cmp(&self, other: &Self) -> Ordering {
+                let hook = HOOK.with_borrow_mut(|hook| match hook {
+                    Some((0, _)) => hook.take(),
+                    Some((num_cmps, _)) => {
+                        *num_cmps -= 1;
+                        None
+                    }
+                    None => None,
+                });
+                if let Some((_, hook)) = hook {
+                    hook();
+                }
+                self.0.cmp(&other.0)
+            }
+        }
+
+        let (start, end) = (704, 1536);
+        for offset in (1..256).step_by(8) {
+            for (key, num_cmps) in (0..16).flat_map(|n| [(start + offset, n), (end - offset, n)]) {
+                let keys = (0..2048).step_by(2).map(|k| (Key(k), ()));
+                let tree = Rc::new(keys.collect::<TreeIndex<_, _>>());
+
+                // The range is removed while `insert_sync` is searching for the leaf, and all of
+                // that happens while the iterator is doing the same. `now_or_never`: `insert_sync`
+                // may already hold a lock.
+                let (inserter, remover) = (tree.clone(), tree.clone());
+                let insert = move || {
+                    let remove = move || {
+                        let range = Key(start)..Key(end);
+                        let _result = remover.remove_range_async(range).now_or_never();
+                    };
+                    HOOK.set(Some((num_cmps, Box::new(remove))));
+                    assert!(inserter.insert_sync(Key(key), ()).is_ok());
+                };
+                HOOK.set(Some((num_cmps, Box::new(insert))));
+
+                let guard = Guard::new();
+                if key - start < 256 {
+                    let iter = tree.range(..Key(key), &guard).rev();
+                    assert_eq!(iter.filter(|(k, ())| k.0 < start).count(), start / 2);
+                } else {
+                    let iter = tree.range(Key(key).., &guard);
+                    assert_eq!(iter.filter(|(k, ())| k.0 >= end).count(), (2048 - end) / 2);
+                }
+                HOOK.take();
             }
         }
     }
