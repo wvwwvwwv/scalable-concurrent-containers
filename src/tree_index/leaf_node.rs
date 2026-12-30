@@ -164,6 +164,8 @@ where
         loop {
             match pager.try_acquire::<true>(&self.lock) {
                 Ok(true) => break,
+                // The leaf node was emptied: it may stay linked until the next insertion.
+                Ok(false) if self.unbounded_child.is_null(Acquire) => return Ok(None),
                 Ok(false) => return Err(reader),
                 Err(()) => {
                     if !pager.try_wait::<true>(&self.lock) {

@@ -5046,6 +5046,21 @@ mod treeindex {
     }
 
     #[test]
+    fn read_emptied() {
+        let tree: TreeIndex<usize, AtomicUsize> = TreeIndex::new();
+        for num_keys in [1, 16, if cfg!(miri) { 64 } else { 4096 }] {
+            for key in 0..num_keys {
+                assert!(tree.insert_sync(key, AtomicUsize::new(key)).is_ok());
+            }
+            for key in 0..num_keys {
+                assert!(tree.remove_sync(&key));
+            }
+            assert!(tree.read_sync(&0, |_, _| ()).is_none());
+            assert!(futures::executor::block_on(tree.read_async(&0, |_, _| ())).is_none());
+        }
+    }
+
+    #[test]
     fn insert_read_remove_sync() {
         let num_threads = if cfg!(miri) { 2 } else { 16 };
         let tree: Arc<TreeIndex<usize, AtomicUsize>> = Arc::new(TreeIndex::new());
