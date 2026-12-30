@@ -1843,7 +1843,10 @@ where
         };
         if leaf_iter.is_none() {
             if let Some(mut iter) = root.min(guard) {
-                iter.next();
+                if iter.next().is_none() {
+                    // The first leaf is empty.
+                    iter.jump(guard)?;
+                }
                 leaf_iter.replace(iter);
             }
         }
@@ -1880,7 +1883,10 @@ where
         };
         if leaf_iter.is_none() {
             if let Some(mut iter) = root.max(guard) {
-                iter.next();
+                if iter.next().is_none() {
+                    // The last leaf is empty.
+                    iter.jump(guard)?;
+                }
                 leaf_iter.replace(iter);
             }
         }

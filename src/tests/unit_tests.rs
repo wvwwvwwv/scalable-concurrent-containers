@@ -4589,6 +4589,26 @@ mod treeindex {
         );
     }
 
+    #[test]
+    fn range_empty_leaf() {
+        let num_keys = if cfg!(miri) { 32 } else { 64 };
+        for removed in (0..=num_keys).step_by(if cfg!(miri) { 8 } else { 1 }) {
+            let tree = (0..num_keys).map(|k| (k, k)).collect::<TreeIndex<_, _>>();
+            assert!((num_keys - removed..num_keys).all(|k| tree.remove_sync(&k)));
+            let guard = Guard::new();
+            let expected = (0..num_keys - removed).rev();
+            let range = tree.range(..num_keys, &guard);
+            assert!(range.rev().map(|(k, _)| *k).eq(expected));
+
+            let tree = (0..num_keys).map(|k| (k, k)).collect::<TreeIndex<_, _>>();
+            // The first leaf stays in the tree if its maximum key is not in the range.
+            tree.remove_sync(&removed);
+            tree.remove_range_sync(..removed);
+            let range = tree.range(0.., &guard);
+            assert!(range.map(|(k, _)| *k).eq((0..num_keys).skip(removed + 1)));
+        }
+    }
+
     #[cfg_attr(miri, ignore)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
     async fn insert_peek_remove_async() {
