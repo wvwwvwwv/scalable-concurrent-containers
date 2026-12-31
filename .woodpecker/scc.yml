@@ -1,0 +1,82 @@
+steps:
+  test:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+    commands:
+      - cargo test
+      - cargo test -p extended_benches
+      - cargo test --release
+  test-32-bit:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+    commands:
+      - apt-get update
+      - apt-get -y install gcc-multilib
+      - rustup target add i686-unknown-linux-gnu
+      - cargo test --target i686-unknown-linux-gnu
+  linter:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - rustup component add rustfmt
+      - rustup component add clippy
+      - cargo fmt --check
+      - cargo clippy --all
+      - cargo clippy -p scc --all-targets -- -D warnings
+      - cargo doc --document-private-items
+  msrv:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - cargo install cargo-msrv --locked
+      - cargo msrv verify
+  miri:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+      MIRIFLAGS: "-Zmiri-strict-provenance"
+    commands:
+      - rustup default nightly
+      - rustup component add miri
+      - cargo miri test
+  loom:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - rustup default $RUST
+      - cargo test --features loom --release --lib
+  equivalent:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - cargo test --features equivalent --release --lib
+  serde:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - cargo test --features serde --release --lib
