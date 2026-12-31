@@ -1,7 +1,6 @@
 # Scalable Concurrent Containers
 
 [![Cargo](https://img.shields.io/crates/v/scc)](https://crates.io/crates/scc)
-[![SCC](https://github.com/wvwwvwwv/scalable-concurrent-containers/actions/workflows/scc.yml/badge.svg)](https://github.com/wvwwvwwv/scalable-concurrent-containers/actions/workflows/scc.yml)
 ![Crates.io](https://img.shields.io/crates/l/scc)
 
 A collection of high-performance asynchronous/concurrent containers with both asynchronous and synchronous interfaces.
