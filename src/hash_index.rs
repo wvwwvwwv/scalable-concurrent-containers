@@ -1779,11 +1779,10 @@ where
     pub async fn remove_and_async(self) -> Option<OccupiedEntry<'h, K, V, H>> {
         let hashindex = self.hashindex;
         let mut entry_ptr = self.entry_ptr.clone();
-        let guard = Guard::new();
         self.locked_bucket.writer.mark_removed(
             &mut entry_ptr,
             self.locked_bucket.array().len(),
-            &guard,
+            &Guard::new(),
         );
         if let Some(locked_bucket) = self
             .locked_bucket

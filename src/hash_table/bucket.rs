@@ -1,6 +1,6 @@
 use std::cell::UnsafeCell;
 use std::future::Future;
-use std::mem::{forget, needs_drop, replace, size_of};
+use std::mem::{ManuallyDrop, forget, needs_drop, replace, size_of};
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -985,12 +985,15 @@ impl<K, V, L: LruList, const TYPE: char> Writer<K, V, L, TYPE> {
         bucket: &'g Bucket<K, V, L, TYPE>,
         async_guard: &'g AsyncGuard,
     ) -> impl Future<Output = Option<Writer<K, V, L, TYPE>>> {
+        // Do not capture the reference: the bucket may have been reclaimed when the closure is
+        // called. A `Writer` is captured instead, because `NonNull` is not `Send`.
+        let writer = ManuallyDrop::new(Self::from_bucket(bucket));
         map_future_protected(
             bucket.rw_lock.lock_async_with(|| async_guard.reset()),
             move |acquired| {
                 if likely(acquired) {
                     // The bucket and its array survive while the Writer holds the lock.
-                    Some(Self::from_bucket(bucket))
+                    Some(ManuallyDrop::into_inner(writer))
                 } else {
                     None
                 }
@@ -1115,14 +1118,16 @@ impl<'g, K, V, L: LruList, const TYPE: char> Reader<K, V, L, TYPE> {
         bucket: &'g Bucket<K, V, L, TYPE>,
         async_guard: &AsyncGuard,
     ) -> impl Future<Output = Option<Reader<K, V, L, TYPE>>> {
+        // Do not capture the reference; see `Writer::lock_async`.
+        let reader = ManuallyDrop::new(Reader {
+            bucket_ptr: into_non_null(bucket),
+        });
         map_future_protected(
             bucket.rw_lock.share_async_with(|| async_guard.reset()),
             move |acquired| {
                 if likely(acquired) {
                     // The bucket and its array survive while the Reader holds the lock.
-                    Some(Reader {
-                        bucket_ptr: into_non_null(bucket),
-                    })
+                    Some(ManuallyDrop::into_inner(reader))
                 } else {
                     None
                 }
@@ -1841,7 +1846,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::{Arc, Barrier};
-    use std::task::Context;
+    use std::task::{Context, Poll};
     use std::thread;
 
     use futures::task::noop_waker_ref;
@@ -2002,6 +2007,29 @@ mod tests {
 
             assert!(threads.into_iter().all(|t| t.join().is_ok()));
         }
+    }
+
+    #[test]
+    fn bucket_lock_reclaimed() {
+        let bucket = Owned::new(Bucket::<usize, usize, (), MAP>::new());
+        let bucket_ref = unsafe { into_non_null(&*bucket).as_ref() };
+        let writer = Writer::lock_sync(bucket_ref).unwrap();
+        let async_guard = AsyncGuard::default();
+        let mut context = Context::from_waker(noop_waker_ref());
+        let mut lock = pin!(Writer::lock_async(bucket_ref, &async_guard));
+        let mut share = pin!(Reader::lock_async(bucket_ref, &async_guard));
+        assert!(lock.as_mut().poll(&mut context).is_pending());
+        assert!(share.as_mut().poll(&mut context).is_pending());
+
+        writer.kill();
+        drop(bucket);
+        for _ in 0..16 {
+            Guard::new().accelerate();
+        }
+
+        // The futures must not access the bucket.
+        assert!(matches!(lock.poll(&mut context), Poll::Ready(None)));
+        assert!(matches!(share.poll(&mut context), Poll::Ready(None)));
     }
 
     proptest! {

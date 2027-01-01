@@ -603,7 +603,7 @@ where
                 };
                 prev_len = current_array.len();
 
-                while start_index < current_array.len() {
+                while start_index < prev_len {
                     if current_array.has_linked_array()
                         && (!self
                             .incremental_rehash_async(current_array, &async_guard)
@@ -644,7 +644,7 @@ where
                     start_index += 1;
                 }
 
-                if start_index == current_array.len() {
+                if start_index == prev_len {
                     break;
                 }
             }
@@ -1242,7 +1242,11 @@ where
         let rehashing_metadata = old_array.rehashing_metadata();
         if success {
             // Keep the index as it is.
-            let metadata = rehashing_metadata.fetch_sub(1, Release) - 1;
+            //
+            // `Acquire`: the thread that unlinks the bucket array has to be synchronized with all
+            // the threads that relocated its buckets. Otherwise, a lock-free reader may not see
+            // those entries, although it does not find the old bucket array anymore.
+            let metadata = rehashing_metadata.fetch_sub(1, AcqRel) - 1;
             let index = (metadata >> REF_COUNT_BITS) * REHASHING_UNIT_LEN;
             (metadata & REHASHING_CONCURRENCY == 0) && index >= old_array.len()
         } else {

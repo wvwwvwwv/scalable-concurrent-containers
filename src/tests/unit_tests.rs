@@ -760,7 +760,7 @@ mod hashmap {
     use std::collections::BTreeSet;
     use std::future::Future;
     use std::hash::{BuildHasher, Hash, Hasher};
-    use std::mem::size_of;
+    use std::mem::{forget, size_of};
     use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
     use std::pin::pin;
     use std::rc::Rc;
@@ -1769,6 +1769,36 @@ mod hashmap {
     }
 
     #[test]
+    fn iter_async_bucket_array_reclaimed() {
+        let hashmap: HashMap<usize, usize> = HashMap::with_capacity(BUCKET_LEN * 2);
+        let key = (0..64).find(|k| hashmap.bucket_index(k) == 0).unwrap();
+        assert!(hashmap.insert_sync(key, 0).is_ok());
+        let mut context = Context::from_waker(noop_waker_ref());
+
+        // `iter` waits for the old bucket behind a task that relocates it.
+        let locked = hashmap.get_sync(&key);
+        forget(hashmap.reserve(BUCKET_LEN * 8));
+        let mut task = pin!(hashmap.contains_async(&key));
+        assert!(task.as_mut().poll(&mut context).is_pending());
+        let count = AtomicUsize::new(0);
+        let mut iter = pin!(hashmap.iter_async(|_, _| count.fetch_add(1, Relaxed) == 0));
+        for _ in 0..4 {
+            assert!(iter.as_mut().poll(&mut context).is_pending());
+        }
+        drop(locked);
+        assert!(task.as_mut().poll(&mut context).is_ready());
+
+        // Replace the bucket array that `iter` has seen.
+        forget(hashmap.reserve(BUCKET_LEN * 64));
+        for _ in 0..64 {
+            assert!(hashmap.contains_sync(&key));
+            Guard::new().accelerate();
+        }
+        while iter.as_mut().poll(&mut context).is_pending() {}
+        assert_eq!(count.load(Relaxed), 1);
+    }
+
+    #[test]
     fn insert_sync() {
         let num_threads = if cfg!(miri) { 2 } else { 8 };
         let num_iter = if cfg!(miri) { 1 } else { 64 };
@@ -2365,6 +2395,7 @@ mod hashmap {
 }
 
 mod hashindex {
+    use std::cell::Cell;
     use std::collections::BTreeSet;
     use std::hash::{BuildHasherDefault, Hasher};
     use std::hint::black_box;
@@ -2392,6 +2423,78 @@ mod hashindex {
     static_assertions::assert_impl_all!(Iter<'static, String, String>: UnwindSafe);
     static_assertions::assert_not_impl_any!(HashIndex<String, *const String>: Send, Sync);
     static_assertions::assert_not_impl_any!(Iter<'static, String, *const String>: Send, Sync);
+
+    #[test]
+    fn peek_relocated_entries() {
+        // - T1: starts to relocate the first half of the old buckets.
+        // - T2: relocates the other half.
+        // - T1: unlinks the old bucket array.
+        // - T3: does not see the old bucket array anymore -> must see the relocated entries.
+        static STEP: AtomicUsize = AtomicUsize::new(0);
+        thread_local! {
+            static PAUSE: Cell<bool> = const { Cell::new(false) };
+        }
+        fn wait(step: usize) {
+            while STEP.load(Relaxed) != step {
+                thread::yield_now();
+            }
+        }
+
+        #[derive(Default)]
+        struct IdentityHasher(u64);
+        impl Hasher for IdentityHasher {
+            fn finish(&self) -> u64 {
+                if self.0 == 0 && PAUSE.replace(false) {
+                    STEP.store(4, Relaxed);
+                    wait(5);
+                }
+                self.0
+            }
+            fn write(&mut self, _: &[u8]) {
+                unreachable!()
+            }
+            fn write_u64(&mut self, i: u64) {
+                self.0 = i;
+            }
+        }
+
+        // The upper seven bits of a key are the index of its bucket.
+        let keys = [64_u64 << 57, 65 << 57, 66 << 57, 67 << 57];
+        let hashindex: HashIndex<u64, u64, BuildHasherDefault<IdentityHasher>> =
+            HashIndex::with_capacity_and_hasher(2049, BuildHasherDefault::default());
+        assert_eq!(hashindex.capacity(), 4096);
+        assert!(hashindex.insert_sync(0, 0).is_ok());
+        assert!(keys.iter().all(|k| hashindex.insert_sync(*k, 0).is_ok()));
+        let _reserve = hashindex.reserve(4096).unwrap();
+
+        let ready = || {
+            // Allocate the thread-local garbage collector.
+            drop(Guard::new());
+            STEP.fetch_add(1, Relaxed);
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                ready();
+                wait(3);
+                PAUSE.set(true);
+                assert!(!hashindex.contains(&1));
+                STEP.store(6, Relaxed);
+                wait(7);
+            });
+            scope.spawn(|| {
+                ready();
+                wait(4);
+                assert!(!hashindex.contains(&1));
+                STEP.store(5, Relaxed);
+                wait(7);
+            });
+            ready();
+            wait(6);
+            let found = keys.iter().filter(|k| hashindex.contains(*k)).count();
+            STEP.store(7, Relaxed);
+            assert_eq!(found, keys.len());
+        });
+    }
 
     #[test]
     fn boxed_peek_resize() {
@@ -3032,6 +3135,16 @@ mod hashindex {
 
             assert_eq!(hashindex.len(), 0);
         }
+    }
+
+    #[test]
+    fn remove_and_async_send() {
+        fn check<T: Send>(_: T) {}
+
+        let hashindex: HashIndex<usize, usize> = HashIndex::default();
+        assert!(hashindex.insert_sync(0, 0).is_ok());
+        check(hashindex.get_sync(&0).unwrap().remove_and_async());
+        assert!(hashindex.peek_with(&0, |_, _| ()).is_some());
     }
 
     #[test]
