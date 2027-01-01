@@ -3,6 +3,13 @@
 
 ## Version 3
 
+## 3.9.10
+
+* Fix an issue with `TreeIndex::read*` when the methods do not return if the tree is emptied: [`PR240`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/pulls/240) by [`earnify`](https://codeberg.org/earnify).
+* Fix an issue with `TreeIndex::range` when range iterators return early if a leaf is empty: [`PR243`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/pulls/243) by [`earnify`](https://codeberg.org/earnify).
+* Fix an issue with `TreeIndex::iter` when iterators miss keys if the leaf is being split: [`PR244`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/pulls/244) by [`earnify`](https://codeberg.org/earnify).
+* Fix an issue with `TreeIndex::remove_range*` when removed leaves are accessible to iterators: [`PR245`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/pulls/245) by [`earnify`](https://codeberg.org/earnify).
+
 ## 3.9.9
 
 * Fix a rare use-after-free problem when a `Future` is cancelled: [`#239`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/issues/239).
@@ -96,7 +103,7 @@
 
 ## 3.8.0
 
-* Add `hash_set::OccupiedEntry` and `hash_set::HashSet::begin_*`: [`PR #231`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/pulls/231) by [`hackermondev`](https://codeberg.org/hackermondev).
+* Add `hash_set::OccupiedEntry` and `hash_set::HashSet::begin_*`: [`PR231`](https://codeberg.org/wvwwvwwv/scalable-concurrent-containers/pulls/231) by [`hackermondev`](https://codeberg.org/hackermondev).
 
 ## 3.7.3
 
