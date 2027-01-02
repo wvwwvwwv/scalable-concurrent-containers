@@ -320,10 +320,12 @@ where
                 return result;
             }
             let async_guard = AsyncGuard::default();
-            while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
+            while let Some(mut current_array) =
+                async_guard.load_unchecked(self.array_var(), Acquire)
+            {
                 if current_array.has_linked_array()
                     && (!self
-                        .incremental_rehash_async(current_array, &async_guard)
+                        .incremental_rehash_async(&mut current_array, &async_guard)
                         .await
                         || !self
                             .dedup_bucket_async(current_array, hash, &async_guard)
@@ -394,10 +396,10 @@ where
                 return locked_bucket;
             }
             loop {
-                let current_array = self.get_or_create_array(async_guard.guard());
+                let mut current_array = self.get_or_create_array(async_guard.guard());
                 if current_array.has_linked_array()
                     && (!self
-                        .incremental_rehash_async(current_array, &async_guard)
+                        .incremental_rehash_async(&mut current_array, &async_guard)
                         .await
                         || !self
                             .dedup_bucket_async(current_array, hash, &async_guard)
@@ -493,10 +495,12 @@ where
             {
                 return Some(locked_bucket);
             }
-            while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
+            while let Some(mut current_array) =
+                async_guard.load_unchecked(self.array_var(), Acquire)
+            {
                 if current_array.has_linked_array()
                     && (!self
-                        .incremental_rehash_async(current_array, &async_guard)
+                        .incremental_rehash_async(&mut current_array, &async_guard)
                         .await
                         || !self
                             .dedup_bucket_async(current_array, hash, &async_guard)
@@ -593,7 +597,9 @@ where
             let async_guard = AsyncGuard::default();
             let mut start_index = 0;
             let mut prev_len = 0;
-            while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
+            while let Some(mut current_array) =
+                async_guard.load_unchecked(self.array_var(), Acquire)
+            {
                 // In case the method is repeating the routine, iterate over entries from the middle of
                 // the array.
                 start_index = if prev_len == 0 || prev_len == current_array.len() {
@@ -606,7 +612,7 @@ where
                 while start_index < prev_len {
                     if current_array.has_linked_array()
                         && (!self
-                            .incremental_rehash_async(current_array, &async_guard)
+                            .incremental_rehash_async(&mut current_array, &async_guard)
                             .await
                             || !self
                                 .dedup_bucket_async_with(
@@ -722,7 +728,9 @@ where
             let async_guard = AsyncGuard::default();
             let mut prev_len = expected_array_len;
             let mut removed = false;
-            while let Some(current_array) = async_guard.load_unchecked(self.array_var(), Acquire) {
+            while let Some(mut current_array) =
+                async_guard.load_unchecked(self.array_var(), Acquire)
+            {
                 // In case the method is repeating the routine, iterate over entries from the middle of
                 // the array.
                 start_index = if prev_len == 0 || prev_len == current_array.len() {
@@ -735,7 +743,7 @@ where
                 while start_index < prev_len {
                     if current_array.has_linked_array()
                         && (!self
-                            .incremental_rehash_async(current_array, &async_guard)
+                            .incremental_rehash_async(&mut current_array, &async_guard)
                             .await
                             || !self
                                 .dedup_bucket_async_with(
@@ -1274,10 +1282,12 @@ where
     /// Once this method has successfully started rehashing, there is no possibility that the bucket
     /// array is deallocated.
     ///
-    /// Returns `false` if the whole operation has to be retried due to an ABA problem.
+    /// Returns `false` if the whole operation has to be retried due to an ABA problem; in this case,
+    /// `current_array` must not be used anymore. If it had to yield, `current_array` is reloaded,
+    /// because the bucket array may have been reclaimed.
     fn incremental_rehash_async<'g>(
         &self,
-        current_array: &'g BucketArray<K, V, L, TYPE>,
+        current_array: &mut &'g BucketArray<K, V, L, TYPE>,
         async_guard: &'g AsyncGuard,
     ) -> impl Future<Output = bool> {
         // Capture references directly instead of retaining duplicate async-function parameter slots.
@@ -1335,11 +1345,15 @@ where
                     async_guard.reset();
                     yield_task().await;
 
-                    // Recheck the length of the current array again to prevent a subsequent call to
-                    // `dedup_bucket_async` from seeing an outdated state of the current array.
-                    return async_guard
+                    // Reload the current array, since it may have been reclaimed. Its length must be the
+                    // same, because the caller may hold the index of a bucket.
+                    let Some(array) = async_guard
                         .load_unchecked(self.array_var(), Acquire)
-                        .is_some_and(|array| array.len() == array_size);
+                        .filter(|array| array.len() == array_size)
+                    else {
+                        return false;
+                    };
+                    *current_array = array;
                 }
             }
             true

@@ -896,14 +896,16 @@ mod hashmap {
                 drop(writer);
                 let async_guard = AsyncGuard::default();
                 let rehash = || {
-                    let dedup =
-                        hashmap.dedup_bucket_async(current, hashmap.hash(&key), &async_guard);
-                    let rehash = hashmap.incremental_rehash_async(current, &async_guard);
+                    let (hashmap, async_guard, mut array) = (&hashmap, &async_guard, current);
                     async move {
                         if incremental {
-                            rehash.await
+                            hashmap
+                                .incremental_rehash_async(&mut array, async_guard)
+                                .await
                         } else {
-                            dedup.await
+                            hashmap
+                                .dedup_bucket_async(array, hashmap.hash(&key), async_guard)
+                                .await
                         }
                     }
                 };
@@ -1058,7 +1060,7 @@ mod hashmap {
             ("reader", size_of_val(&table.reader_async(&0, |_, v| *v))),
             (
                 "rehash",
-                size_of_val(&table.incremental_rehash_async(array, &async_guard)),
+                size_of_val(&table.incremental_rehash_async(&mut { array }, &async_guard)),
             ),
             (
                 "dedup",
@@ -1796,6 +1798,37 @@ mod hashmap {
         }
         while iter.as_mut().poll(&mut context).is_pending() {}
         assert_eq!(count.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn read_async_bucket_array_reclaimed() {
+        let hashmap: HashMap<usize, usize> = HashMap::with_capacity(BUCKET_LEN * 2);
+        let key = (0..64).find(|k| hashmap.bucket_index(k) == 0).unwrap();
+        assert!(hashmap.insert_sync(key, 0).is_ok());
+        let mut context = Context::from_waker(noop_waker_ref());
+
+        // `read` yields, because `task` has already started to relocate the only range of buckets.
+        let locked = hashmap.get_sync(&key);
+        forget(hashmap.reserve(BUCKET_LEN * 8));
+        let mut task = pin!(hashmap.contains_async(&key));
+        assert!(task.as_mut().poll(&mut context).is_pending());
+        let mut read = pin!(hashmap.read_async(&key, |_, v| *v));
+        assert!(read.as_mut().poll(&mut context).is_pending());
+        drop(locked);
+        assert!(task.as_mut().poll(&mut context).is_ready());
+
+        // Replace the bucket array that `read` has seen with a new one of the same length.
+        let capacity = hashmap.capacity();
+        let reserve = hashmap.reserve(BUCKET_LEN * 64);
+        assert_ne!(hashmap.capacity(), capacity);
+        assert!(hashmap.contains_sync(&key));
+        drop(reserve);
+        for _ in 0..64 {
+            assert!(hashmap.contains_sync(&key));
+            Guard::new().accelerate();
+        }
+        assert_eq!(hashmap.capacity(), capacity);
+        assert_eq!(futures::executor::block_on(read), Some(0));
     }
 
     #[test]
