@@ -4,7 +4,7 @@ use std::mem::{ManuallyDrop, forget, needs_drop, replace, size_of};
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering, fence};
 
 use saa::{Lock, TryLockError};
 use sdd::{AtomicRaw, Epoch, Owned, RawPtr, Tag};
@@ -763,6 +763,10 @@ impl<K, V, L: LruList, const TYPE: char> Bucket<K, V, L, TYPE> {
         if u8::from(epoch) & 3 != removed_epoch.wrapping_sub(1) & 3 {
             return (occupied, true);
         }
+
+        // `Guard::epoch` does not synchronize, and readers do not lock the bucket: their last
+        // accesses must happen before the entries are dropped.
+        fence(Acquire);
 
         // Store order: `occupied_bitmap` -> `release` -> `removed_bitmap`.
         let occupied = occupied & !removed;

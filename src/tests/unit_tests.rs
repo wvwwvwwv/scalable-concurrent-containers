@@ -2619,6 +2619,61 @@ mod hashindex {
     }
 
     #[test]
+    fn peek_removed_entry() {
+        // - T1: a guard in epoch 0.
+        // - T2: epoch: 0 -> 1 -> a guard in epoch 1 -> `peek`.
+        // - T1: remove the entry in epoch 0 -> epoch: 1 -> 2 -> a guard in epoch 2.
+        // - T2: read the value -> drop the guard -> epoch: 2 -> 3.
+        // - T1: load epoch 3 in `insert_sync` -> drop the value.
+        #[derive(Default)]
+        struct CollidingHasher;
+        impl Hasher for CollidingHasher {
+            fn finish(&self) -> u64 {
+                0
+            }
+            fn write(&mut self, _: &[u8]) {}
+        }
+
+        // The guard of the other thread prevents more than one update.
+        let advance = || (0..8).for_each(|_| Guard::new().accelerate());
+
+        let index = HashIndex::<u64, Box<u64>, BuildHasherDefault<CollidingHasher>>::default();
+        index.insert_sync(0, Box::new(0)).unwrap();
+        index.insert_sync(1, Box::new(1)).unwrap();
+        // `Relaxed`: the threads must only be synchronized by the guards and the bucket lock.
+        let step = AtomicUsize::new(0);
+        let wait = |target| {
+            while step.load(Relaxed) < target {
+                thread::yield_now();
+            }
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let guard = Guard::new();
+                step.store(1, Relaxed);
+                wait(2);
+                assert!(index.remove_sync(&0));
+                drop(guard);
+                advance();
+                let _guard = Guard::new();
+                step.store(3, Relaxed);
+                wait(4);
+                index.insert_sync(2, Box::new(2)).unwrap();
+            });
+            wait(1);
+            advance();
+            let guard = Guard::new();
+            let value = index.peek(&0, &guard).unwrap();
+            step.store(2, Relaxed);
+            wait(3);
+            assert_eq!(**value, 0);
+            drop(guard);
+            advance();
+            step.store(4, Relaxed);
+        });
+    }
+
+    #[test]
     fn peek_update() {
         #[derive(Default)]
         struct CollidingHasher;
